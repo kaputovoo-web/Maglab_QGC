@@ -193,3 +193,11 @@ Qt*-linux*.tar.*
 # not used by the current CMake build. Keep headers; provide libraries separately.
 src/Maglab/Video/RTSPCapture/ffmpeg/lib/
 **/.DS_Store
+
+# MagLab local test/reference data (not part of the application source)
+/exedata/
+
+# Large branding source files; runtime uses the exported PNG/SVG assets.
+/src/Maglab/Images/*.psd
+/src/Maglab/Images/白背景HYH.png
+/src/Maglab/Images/透明HYH.png

@@ -15,12 +15,16 @@ Item {
     property string emptyText:   qsTr("暂无预览")
     property real   zoom:        1.0
     property real   minZoom:     0.1
-    property real   maxZoom:     10.0
+    property real   maxZoom:     5.0
+    property real   maxZoomFactor: 5.0
     property size   originalSize: Qt.size(0, 0)
     property string coordinateText: ""
     property real   markerX:    -1
     property real   markerY:    -1
     property bool   autoFit:    true
+    /// When true, transient UI chrome (zoom badge / coordinate bar) is hidden
+    /// so grabToImage() captures only the chart, axes and legend.
+    property bool   captureFrame: false
     property bool   showGeo:     false
     property double geoMinLon:   0
     property double geoMaxLon:   0
@@ -36,19 +40,46 @@ Item {
     property var    surveyImagePolygon: []
     /// Survey transect lines already projected into raw-image pixels.
     property var    surveyImageRouteLines: []
+    property var    trajectoryPoints: []
     /// While true, dragging on the image selects a survey rectangle.
     property bool   regionSelectionActive: false
     property string coordinateActionText: ""
+    property bool planningEnabled: false
+    property bool planningActive: false
+    signal planningToggled(bool enabled)
     property string secondaryCoordinateActionText: ""
-    property real   _selectionX: -1
-    property real   _selectionY: -1
+    property bool rangeSelectionEnabled: false
+    signal rangeSelectionToggled(bool enabled)
+    // Selection geometry is stored in original image pixels. Keeping the
+    // model in source coordinates makes handles stable across pan/zoom.
+    property real   _selectionCX: 0
+    property real   _selectionCY: 0
     property real   _selectionW: 0
     property real   _selectionH: 0
+    property real   _selectionAngle: 0
+    property bool   _selectionVisible: false
+    property string _selectionMode: ""
+    property string _resizeHandle: ""
+    property real   _pressImageX: 0
+    property real   _pressImageY: 0
+    property real   _pressCenterX: 0
+    property real   _pressCenterY: 0
+    property real   _pressWidth: 0
+    property real   _pressHeight: 0
+    property real   _pressAngle: 0
+    property real   _pressPointerAngle: 0
+    property real   _drawStartX: 0
+    property real   _drawStartY: 0
+    readonly property real _imageScale: (originalSize.width > 0 && originalSize.height > 0)
+                                          ? previewImage.width / originalSize.width : 1.0
 
-    readonly property real plotLeft:   showGeo ? 142 : 4
-    readonly property real plotRight:  showGeo ? 168 : 4
+    // Reserve space from the actual viewport size, not a fixed pixel budget.
+    // This keeps rotated longitude labels and the vertical latitude label
+    // clear when the preview card grows or shrinks.
+    readonly property real plotLeft:   showGeo ? Math.max(120, Math.min(160, width * 0.11)) : 4
+    readonly property real plotRight:  showGeo ? Math.max(175, Math.min(230, width * 0.15)) : 4
     readonly property real plotTop:    showGeo ? 30 : 4
-    readonly property real plotBottom: showGeo ? 108 : 4
+    readonly property real plotBottom: showGeo ? Math.max(140, Math.min(190, height * 0.17)) : 4
     readonly property real _availableW: Math.max(1, width - plotLeft - plotRight)
     readonly property real _availableH: Math.max(1, height - plotTop - plotBottom)
     readonly property real _imageAspect: (originalSize.width > 0 && originalSize.height > 0)
@@ -66,9 +97,11 @@ Item {
 
     signal imageClicked(real x, real y, real width, real height)
     signal regionSelected(real x1, real y1, real x2, real y2, real width, real height)
+    signal selectionCommitted(var points, real width, real height)
     signal coordinateActionClicked()
     signal secondaryCoordinateActionClicked()
     function resetView() {
+        maxZoom = Math.max(0.1, fitZoom * maxZoomFactor)
         zoom = fitZoom
         Qt.callLater(function() {
             flick.contentX = Math.max(0, (previewImage.width - flick.width) / 2)
@@ -76,6 +109,90 @@ Item {
         })
         markerX = -1
         markerY = -1
+    }
+
+    function _selectionPoints() {
+        const hw = _selectionW * 0.5
+        const hh = _selectionH * 0.5
+        const c = Math.cos(_selectionAngle)
+        const s = Math.sin(_selectionAngle)
+        const local = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]
+        const points = []
+        for (let i = 0; i < local.length; ++i) {
+            points.push(Qt.point(_selectionCX + local[i][0] * c - local[i][1] * s,
+                                 _selectionCY + local[i][0] * s + local[i][1] * c))
+        }
+        return points
+    }
+
+    function _insideSelection(imageX, imageY, tolerance) {
+        if (!_selectionVisible || _selectionW <= 1 || _selectionH <= 1) return false
+        const c = Math.cos(-_selectionAngle)
+        const s = Math.sin(-_selectionAngle)
+        const dx = imageX - _selectionCX
+        const dy = imageY - _selectionCY
+        const lx = dx * c - dy * s
+        const ly = dx * s + dy * c
+        return Math.abs(lx) <= _selectionW * 0.5 + tolerance &&
+               Math.abs(ly) <= _selectionH * 0.5 + tolerance
+    }
+
+    function _hitHandle(imageX, imageY) {
+        if (!_selectionVisible) return ""
+        const c = Math.cos(-_selectionAngle)
+        const s = Math.sin(-_selectionAngle)
+        const dx = imageX - _selectionCX
+        const dy = imageY - _selectionCY
+        const lx = dx * c - dy * s
+        const ly = dx * s + dy * c
+        const hw = _selectionW * 0.5
+        const hh = _selectionH * 0.5
+        const tol = Math.max(4.0, 9.0 / Math.max(0.01, _imageScale))
+        if (Math.hypot(lx, ly + hh + 24 / Math.max(0.01, _imageScale)) <= tol)
+            return "rotate"
+        const nearL = Math.abs(lx + hw) <= tol
+        const nearR = Math.abs(lx - hw) <= tol
+        const nearT = Math.abs(ly + hh) <= tol
+        const nearB = Math.abs(ly - hh) <= tol
+        if (nearL && nearT) return "tl"
+        if (nearR && nearT) return "tr"
+        if (nearL && nearB) return "bl"
+        if (nearR && nearB) return "br"
+        if (nearL) return "left"
+        if (nearR) return "right"
+        if (nearT) return "top"
+        if (nearB) return "bottom"
+        return _insideSelection(imageX, imageY, tol) ? "move" : ""
+    }
+
+    function _commitSelection() {
+        if (_selectionW < 3 || _selectionH < 3) return
+        const points = _selectionPoints()
+        selectionCommitted(points, _selectionW, _selectionH)
+    }
+
+    function _resizeSelection(imageX, imageY) {
+        const c = Math.cos(-_pressAngle)
+        const s = Math.sin(-_pressAngle)
+        const dx = imageX - _pressCenterX
+        const dy = imageY - _pressCenterY
+        const lx = dx * c - dy * s
+        const ly = dx * s + dy * c
+        let left = -_pressWidth * 0.5
+        let right = _pressWidth * 0.5
+        let top = -_pressHeight * 0.5
+        let bottom = _pressHeight * 0.5
+        const h = _resizeHandle
+        if (h === "tl" || h === "left" || h === "bl") left = Math.min(lx, right - 3)
+        if (h === "tr" || h === "right" || h === "br") right = Math.max(lx, left + 3)
+        if (h === "tl" || h === "top" || h === "tr") top = Math.min(ly, bottom - 3)
+        if (h === "bl" || h === "bottom" || h === "br") bottom = Math.max(ly, top + 3)
+        const centerLocalX = (left + right) * 0.5
+        const centerLocalY = (top + bottom) * 0.5
+        _selectionW = right - left
+        _selectionH = bottom - top
+        _selectionCX = _pressCenterX + centerLocalX * Math.cos(_pressAngle) - centerLocalY * Math.sin(_pressAngle)
+        _selectionCY = _pressCenterY + centerLocalX * Math.sin(_pressAngle) + centerLocalY * Math.cos(_pressAngle)
     }
 
     onOriginalSizeChanged: if (autoFit) resetView()
@@ -147,7 +264,9 @@ Item {
                     }
                 }
                 asynchronous: true
-                cache: false
+                // Cache the decoded source while panning/zooming instead of
+                // re-decoding a large RTSP screenshot on every interaction.
+                cache: true
                 smooth: true
                 fillMode: Image.PreserveAspectFit
                 onStatusChanged: {
@@ -177,8 +296,8 @@ Item {
                     id: clickMarker
                     visible: root.markerX >= 0 && root.markerY >= 0 &&
                              root.originalSize.width > 0 && root.originalSize.height > 0
-                    width: 22
-                    height: 22
+                    width: 14
+                    height: 14
                     x: root.markerX * previewImage.width / Math.max(1, root.originalSize.width) - width / 2
                     y: root.markerY * previewImage.height / Math.max(1, root.originalSize.height) - height / 2
 
@@ -240,10 +359,14 @@ Item {
                 y: previewImage.y
                 width: previewImage.width
                 height: previewImage.height
-                visible: root.surveyImagePolygon.length >= 3 ||
-                         (root.surveyGeoPolygon.length >= 3 &&
-                          root.geoMaxLon > root.geoMinLon &&
-                          root.geoMaxLat > root.geoMinLat)
+                // While the editable selection is active the selection canvas
+                // owns the frame (and its drag handles); otherwise show the
+                // committed survey outline for the planning view.
+                visible: !root.regionSelectionActive &&
+                         (root.surveyImagePolygon.length >= 3 ||
+                          (root.surveyGeoPolygon.length >= 3 &&
+                           root.geoMaxLon > root.geoMinLon &&
+                           root.geoMaxLat > root.geoMinLat))
                 z: 2
                 onPaint: {
                     const ctx = getContext("2d")
@@ -266,26 +389,13 @@ Item {
                         }
                     }
                     ctx.closePath()
-                    ctx.fillStyle = "rgba(220, 38, 38, 0.16)"
+                    ctx.fillStyle = "rgba(0, 0, 255, 0.10)"
                     ctx.fill()
-                    ctx.strokeStyle = "#DC2626"
-                    ctx.lineWidth = 3
+                    ctx.strokeStyle = "rgba(220, 38, 38, 0.90)"
+                    ctx.lineWidth = 1.1
+                    ctx.setLineDash([5, 4])
                     ctx.stroke()
-
-                    // Projected transect lines (the "comb" pattern).
-                    ctx.strokeStyle = "rgba(220, 38, 38, 0.85)"
-                    ctx.lineWidth = 2
-                    for (let lineIndex = 0;
-                         lineIndex < root.surveyImageRouteLines.length; ++lineIndex) {
-                        const line = root.surveyImageRouteLines[lineIndex]
-                        if (line.length < 2) continue
-                        ctx.beginPath()
-                        ctx.moveTo(line[0].x, line[0].y)
-                        for (let pointIndex = 1; pointIndex < line.length; ++pointIndex) {
-                            ctx.lineTo(line[pointIndex].x, line[pointIndex].y)
-                        }
-                        ctx.stroke()
-                    }
+                    ctx.setLineDash([])
                 }
                 Connections {
                     target: root
@@ -304,17 +414,127 @@ Item {
                 }
             }
 
-            // Drag selection rectangle, in previewImage-local pixels.
-            Rectangle {
-                x: previewImage.x + root._selectionX
-                y: previewImage.y + root._selectionY
-                width: root._selectionW
-                height: root._selectionH
-                visible: root.regionSelectionActive && width > 2 && height > 2
-                color: Qt.rgba(0.86, 0.15, 0.15, 0.12)
-                border.width: 2
-                border.color: "#DC2626"
+            // Survey flight track from the generated overlay, including
+            // explicit start/end markers in the preview window.
+            Canvas {
+                id: trajectoryCanvas
+                x: previewImage.x
+                y: previewImage.y
+                width: previewImage.width
+                height: previewImage.height
+                visible: root.trajectoryPoints.length >= 2
+                z: 3
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (root.trajectoryPoints.length < 2) return
+                    const sx = width / Math.max(1, root.originalSize.width)
+                    const sy = height / Math.max(1, root.originalSize.height)
+                    ctx.strokeStyle = "rgba(20, 20, 20, 0.92)"
+                    ctx.lineWidth = 2
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    for (let i = 0; i < root.trajectoryPoints.length; ++i) {
+                        const p = root.trajectoryPoints[i]
+                        const x = p.x * sx, y = p.y * sy
+                        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                    }
+                    ctx.stroke()
+                    const start = root.trajectoryPoints[0]
+                    const end = root.trajectoryPoints[root.trajectoryPoints.length - 1]
+                    ctx.fillStyle = "#1E9E6A"
+                    ctx.beginPath()
+                    ctx.moveTo(start.x * sx, start.y * sy - 8)
+                    ctx.lineTo(start.x * sx - 7, start.y * sy + 5)
+                    ctx.lineTo(start.x * sx + 7, start.y * sy + 5)
+                    ctx.closePath()
+                    ctx.fill()
+                    ctx.fillStyle = "#D64545"
+                    ctx.fillRect(end.x * sx - 6, end.y * sy - 6, 12, 12)
+                    ctx.strokeStyle = "#FFFFFF"
+                    ctx.lineWidth = 1
+                    ctx.strokeRect(end.x * sx - 6, end.y * sy - 6, 12, 12)
+                }
+                Connections {
+                    target: root
+                    function onTrajectoryPointsChanged() { trajectoryCanvas.requestPaint() }
+                }
+                Connections {
+                    target: previewImage
+                    function onWidthChanged() { trajectoryCanvas.requestPaint() }
+                    function onHeightChanged() { trajectoryCanvas.requestPaint() }
+                }
+            }
+
+            // Persistent survey selection. After the first drag the rectangle
+            // remains editable: drag the interior to move, drag handles to
+            // resize, and use the circular handle to rotate it.
+            Canvas {
+                id: selectionCanvas
+                x: previewImage.x
+                y: previewImage.y
+                width: previewImage.width
+                height: previewImage.height
+                visible: root.regionSelectionActive && root._selectionVisible
                 z: 8
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (!root._selectionVisible ||
+                            root._selectionW <= 0 || root._selectionH <= 0) return
+                    const scale = root._imageScale
+                    const cx = root._selectionCX * scale
+                    const cy = root._selectionCY * scale
+                    const sw = root._selectionW * scale
+                    const sh = root._selectionH * scale
+                    ctx.save()
+                    ctx.translate(cx, cy)
+                    ctx.rotate(root._selectionAngle)
+                    ctx.fillStyle = "rgba(0, 0, 255, 0.10)"
+                    ctx.fillRect(-sw / 2, -sh / 2, sw, sh)
+                    ctx.strokeStyle = "rgba(220, 38, 38, 0.90)"
+                    ctx.lineWidth = 1.1
+                    ctx.setLineDash([5, 4])
+                    ctx.strokeRect(-sw / 2, -sh / 2, sw, sh)
+                    ctx.setLineDash([])
+                    const hs = 7
+                    ctx.fillStyle = "#FFFFFF"
+                    ctx.strokeStyle = "#465A70"
+                    ctx.lineWidth = 1.2
+                    const handles = [
+                        [-sw / 2, -sh / 2], [sw / 2, -sh / 2],
+                        [sw / 2, sh / 2], [-sw / 2, sh / 2],
+                        [0, -sh / 2], [sw / 2, 0],
+                        [0, sh / 2], [-sw / 2, 0]
+                    ]
+                    for (let i = 0; i < handles.length; ++i) {
+                        ctx.fillRect(handles[i][0] - hs / 2, handles[i][1] - hs / 2, hs, hs)
+                        ctx.strokeRect(handles[i][0] - hs / 2, handles[i][1] - hs / 2, hs, hs)
+                    }
+                    // rotation handle
+                    const rotY = -sh / 2 - 24
+                    ctx.beginPath()
+                    ctx.moveTo(0, -sh / 2)
+                    ctx.lineTo(0, rotY)
+                    ctx.strokeStyle = "rgba(220, 38, 38, 0.75)"
+                    ctx.stroke()
+                    ctx.beginPath()
+                    ctx.arc(0, rotY, 5, 0, Math.PI * 2)
+                    ctx.fillStyle = "#FFFFFF"
+                    ctx.fill()
+                    ctx.strokeStyle = "#465A70"
+                    ctx.stroke()
+                    ctx.restore()
+                }
+                Connections {
+                    target: root
+                    function onRegionSelectionActiveChanged() { selectionCanvas.requestPaint() }
+                }
+                Connections {
+                    target: previewImage
+                    function onWidthChanged() { selectionCanvas.requestPaint() }
+                    function onHeightChanged() { selectionCanvas.requestPaint() }
+                }
             }
 
             MouseArea {
@@ -325,39 +545,111 @@ Item {
                 enabled: root.regionSelectionActive
                 visible: enabled
                 z: 9
-                cursorShape: Qt.CrossCursor
+                cursorShape: root._selectionMode === "rotate" ? Qt.CrossCursor : Qt.SizeAllCursor
                 onPressed: (mouse) => {
-                    root._selectionX = mouse.x
-                    root._selectionY = mouse.y
-                    root._selectionW = 0
-                    root._selectionH = 0
+                    const scale = Math.max(0.0001, root._imageScale)
+                    const ix = mouse.x / scale
+                    const iy = mouse.y / scale
+                    root._pressImageX = ix
+                    root._pressImageY = iy
+                    const hit = root._hitHandle(ix, iy)
+                    if (hit === "move" || hit === "rotate" ||
+                            hit === "tl" || hit === "tr" || hit === "bl" || hit === "br" ||
+                            hit === "left" || hit === "right" || hit === "top" || hit === "bottom") {
+                        root._selectionMode = hit === "move" ? "move" :
+                                              (hit === "rotate" ? "rotate" : "resize")
+                        root._resizeHandle = hit
+                        root._pressCenterX = root._selectionCX
+                        root._pressCenterY = root._selectionCY
+                        root._pressWidth = root._selectionW
+                        root._pressHeight = root._selectionH
+                        root._pressAngle = root._selectionAngle
+                        root._pressPointerAngle = Math.atan2(
+                                    mouse.y - root._selectionCY * scale,
+                                    mouse.x - root._selectionCX * scale)
+                    } else {
+                        root._selectionMode = "draw"
+                        root._drawStartX = ix
+                        root._drawStartY = iy
+                        root._selectionCX = ix
+                        root._selectionCY = iy
+                        root._selectionW = 0
+                        root._selectionH = 0
+                        root._selectionAngle = 0
+                        root._selectionVisible = true
+                    }
+                    selectionCanvas.requestPaint()
                 }
                 onPositionChanged: (mouse) => {
                     if (!pressed) return
-                    root._selectionW = mouse.x - root._selectionX
-                    root._selectionH = mouse.y - root._selectionY
+                    const scale = Math.max(0.0001, root._imageScale)
+                    const ix = mouse.x / scale
+                    const iy = mouse.y / scale
+                    if (root._selectionMode === "draw") {
+                        root._selectionCX = (root._drawStartX + ix) * 0.5
+                        root._selectionCY = (root._drawStartY + iy) * 0.5
+                        root._selectionW = Math.abs(ix - root._drawStartX)
+                        root._selectionH = Math.abs(iy - root._drawStartY)
+                    } else if (root._selectionMode === "move") {
+                        root._selectionCX = root._pressCenterX + (ix - root._pressImageX)
+                        root._selectionCY = root._pressCenterY + (iy - root._pressImageY)
+                    } else if (root._selectionMode === "rotate") {
+                        const angle = Math.atan2(mouse.y - root._selectionCY * scale,
+                                                 mouse.x - root._selectionCX * scale)
+                        root._selectionAngle = root._pressAngle + angle - root._pressPointerAngle
+                    } else if (root._selectionMode === "resize") {
+                        root._resizeSelection(ix, iy)
+                    }
+                    selectionCanvas.requestPaint()
                 }
                 onReleased: {
-                    const x1 = Math.min(root._selectionX, root._selectionX + root._selectionW)
-                    const y1 = Math.min(root._selectionY, root._selectionY + root._selectionH)
-                    const x2 = Math.max(root._selectionX, root._selectionX + root._selectionW)
-                    const y2 = Math.max(root._selectionY, root._selectionY + root._selectionH)
-                    root._selectionW = x2 - x1
-                    root._selectionH = y2 - y1
-                    root._selectionX = x1
-                    root._selectionY = y1
-                    root.regionSelectionActive = false
-                    if (root._selectionW >= 4 && root._selectionH >= 4) {
-                        const sx1 = x1 / Math.max(1, previewImage.width) * root.originalSize.width
-                        const sy1 = y1 / Math.max(1, previewImage.height) * root.originalSize.height
-                        const sx2 = x2 / Math.max(1, previewImage.width) * root.originalSize.width
-                        const sy2 = y2 / Math.max(1, previewImage.height) * root.originalSize.height
-                        root.regionSelected(sx1, sy1, sx2, sy2,
-                                            root.originalSize.width, root.originalSize.height)
+                    if (root._selectionMode === "draw" &&
+                            (root._selectionW < 3 || root._selectionH < 3)) {
+                        root._selectionVisible = false
                     }
+                    root._selectionMode = ""
+                    root._resizeHandle = ""
+                    if (root._selectionVisible) root._commitSelection()
+                    selectionCanvas.requestPaint()
+                }
+                onCanceled: {
+                    root._selectionMode = ""
+                    root._resizeHandle = ""
+                    selectionCanvas.requestPaint()
                 }
             }
         }
+        }
+
+        // Start/end legend for the generated flight track.
+        Column {
+            id: trajectoryLegend
+            visible: root.showGeo || root.trajectoryPoints.length >= 2
+            x: root.plotX + root.plotWidth - implicitWidth - 12
+            y: root.plotY + 10
+            width: implicitWidth
+            height: implicitHeight
+            spacing: 5
+            z: 13
+            Row {
+                spacing: 7
+                Canvas {
+                    width: 16; height: 16
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.fillStyle = "#1E9E6A"
+                        ctx.beginPath()
+                        ctx.moveTo(8, 1); ctx.lineTo(1, 14); ctx.lineTo(15, 14); ctx.closePath(); ctx.fill()
+                    }
+                }
+                QGCLabel { text: qsTr("起点"); color: "#102A43"; font.family: "Times New Roman"; font.bold: true; style: Text.Outline; styleColor: "#FFFFFF" }
+            }
+            Row {
+                spacing: 7
+                Rectangle { width: 14; height: 14; color: "#D64545"; border.width: 1; border.color: "#FFFFFF" }
+                QGCLabel { text: qsTr("终点"); color: "#102A43"; font.family: "Times New Roman"; font.bold: true; style: Text.Outline; styleColor: "#FFFFFF" }
+            }
         }
 
         WheelHandler {
@@ -369,8 +661,14 @@ Item {
                     // Keep the cursor position roughly stationary while zooming.
                     const px = event.x / Math.max(1, flick.width)
                     const py = event.y / Math.max(1, flick.height)
-                    flick.contentX = Math.max(0, px * previewImage.width - event.x)
-                    flick.contentY = Math.max(0, py * previewImage.height - event.y)
+                    Qt.callLater(function() {
+                        flick.contentX = Math.max(0, Math.min(
+                            Math.max(0, flick.contentWidth - flick.width),
+                            px * previewImage.width - event.x))
+                        flick.contentY = Math.max(0, Math.min(
+                            Math.max(0, flick.contentHeight - flick.height),
+                            py * previewImage.height - event.y))
+                    })
                 }
             }
         }
@@ -386,10 +684,34 @@ Item {
             }
         }
 
+        Rectangle {
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 8
+            visible: !root.captureFrame
+            width: zoomLabel.implicitWidth + 14
+            height: 24
+            radius: 5
+            color: Qt.rgba(0.06, 0.12, 0.17, 0.78)
+            border.width: 0
+            z: 12
+
+            QGCLabel {
+                id: zoomLabel
+                anchors.centerIn: parent
+                text: Math.round(root.zoom / Math.max(0.0001, root.fitZoom) * 100) + "%"
+                color: "#E8F4F7"
+                font.family: "Times New Roman"
+                font.bold: true
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+        }
+
         Row {
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             anchors.margins: 8
+            visible: !root.captureFrame
             spacing: 8
 
             QGCLabel {
@@ -403,16 +725,19 @@ Item {
                 styleColor: "#FFFFFF"
             }
 
-            QGCButton {
-                text: root.coordinateActionText
+            Switch {
+                text: qsTr("规划扫测")
                 visible: root.coordinateActionText !== ""
-                onClicked: root.coordinateActionClicked()
+                enabled: root.planningEnabled
+                checked: root.planningActive
+                onToggled: root.planningToggled(checked)
             }
 
-            QGCButton {
+            Switch {
                 text: root.secondaryCoordinateActionText
                 visible: root.secondaryCoordinateActionText !== ""
-                onClicked: root.secondaryCoordinateActionClicked()
+                checked: root.rangeSelectionEnabled
+                onToggled: root.rangeSelectionToggled(checked)
             }
         }
 
@@ -446,7 +771,9 @@ Item {
                 const bmax = root.geoMaxLat - latSpan * visTop
                 const bmin = root.geoMaxLat - latSpan * visBottom
 
-                ctx.font = "bold 18px 'Times New Roman'"
+                const axisPx = Math.max(14, Math.min(20, width / 68))
+                const titlePx = Math.max(18, Math.min(24, width / 58))
+                ctx.font = "bold " + axisPx + "px 'Times New Roman'"
                 ctx.fillStyle = "#17324D"
                 ctx.strokeStyle = "#17324D"
                 ctx.lineWidth = 1.2
@@ -467,13 +794,20 @@ Item {
                     const y = top + t * (bottom - top)
                     ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + 5, y); ctx.stroke()
                     ctx.textAlign = "right"
-                    ctx.fillText((bmax - (bmax - bmin) * t).toFixed(6), left - 8, y + 5)
+                    ctx.fillText((bmax - (bmax - bmin) * t).toFixed(6), left - 8, y + axisPx * 0.3)
                     ctx.textAlign = "left"
                 }
-                ctx.font = "bold 22px 'Times New Roman'"
-                ctx.fillText("Longitude", (left + right) / 2 - 52, height - 22)
+                ctx.font = "bold " + titlePx + "px 'Times New Roman'"
+                // Keep the x label above the rotated tick labels, and let its
+                // y position follow the reserved bottom margin.
+                const xLabelY = Math.min(height - 10, bottom + 88)
+                ctx.fillText("Longitude", (left + right) / 2, xLabelY)
                 ctx.save()
-                ctx.translate(18, (top + bottom) / 2 + 35)
+                // Place Latitude immediately left of the widest latitude
+                // tick, rather than in a fixed empty gutter.
+                const latSampleWidth = ctx.measureText("35.761463").width
+                const yLabelX = Math.max(8, left - 8 - latSampleWidth - 14)
+                ctx.translate(yLabelX, (top + bottom) / 2 + titlePx)
                 ctx.rotate(-Math.PI / 2)
                 ctx.fillText("Latitude", 0, 0)
                 ctx.restore()
@@ -506,6 +840,8 @@ Item {
                 function onGeoMinLonChanged() { geoCanvas.requestPaint() }
                 function onGeoMaxLonChanged() { geoCanvas.requestPaint() }
                 function onMetersPerPixelChanged() { geoCanvas.requestPaint() }
+                function onWidthChanged() { geoCanvas.requestPaint() }
+                function onHeightChanged() { geoCanvas.requestPaint() }
             }
             Connections {
                 target: flick
@@ -517,7 +853,7 @@ Item {
         // Fixed colour bar for the magnetic range.
         Rectangle {
             visible: root.showGeo && root.mapMaxValue > root.mapMinValue
-            x: root.plotX + root.plotWidth + 22
+            x: root.plotX + root.plotWidth + 30
             y: root.plotY
             width: 20
             height: Math.max(80, root.plotHeight)
@@ -535,7 +871,7 @@ Item {
         QGCLabel {
             visible: root.showGeo && root.mapMaxValue > root.mapMinValue
             x: root.plotX + root.plotWidth + 4
-            y: root.plotY - 26
+            y: root.plotY - 32
             text: "B (nT)"
             color: "#17324D"
             font.family: "Times New Roman"

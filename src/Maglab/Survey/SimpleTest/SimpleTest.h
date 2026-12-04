@@ -142,6 +142,10 @@ public:
     Q_INVOKABLE     void saveStart();
     Q_INVOKABLE QVariantMap magSeries(int windowSeconds, bool removeMean);
     Q_INVOKABLE QVariantMap magVectorSeries(int windowSeconds, bool removeMean);
+    /// Load a saved scalar/vector CSV for the history plot.
+    /// columnIndex is the Y column; the first column is used as the X label
+    /// (time). Returns headers/time/values and optional mean removal.
+    Q_INVOKABLE QVariantMap surveyFileSeries(const QString& path, int columnIndex, bool removeMean);
 
 
 signals:
@@ -189,6 +193,7 @@ private:
     QTcpSocket* _serverClient = nullptr;
     QTimer _requestTimer;
     QTimer _statsTimer;
+    QTimer _tcpReconnectTimer;
     bool _manualCollection = false;
     bool _autoSaveTriggered = false;
     int _heartbeatCount = 0;

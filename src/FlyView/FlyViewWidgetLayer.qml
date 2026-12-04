@@ -23,6 +23,7 @@ Item {
     property var    totalToolInsets:        _totalToolInsets
     property var    mapControl
     property var    viewer3DCameraController
+    property var    viewer3DView
 
     property var    _activeVehicle:         QGroundControl.multiVehicleManager.activeVehicle
     property var    _planMasterController:  globals.planMasterControllerFlyView
@@ -204,7 +205,7 @@ Item {
             // Letting Button toggle itself breaks that binding and can make
             // the button and map disagree while the vehicle is moving.
             checkable:              false
-            checked:                mapControl ? mapControl.followVehicle : false
+            checked:                QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D && viewer3DView ? viewer3DView.followVehicle : (mapControl ? mapControl.followVehicle : false)
             padding:                0
 
             property color _accent: "#008C9E"
@@ -212,7 +213,9 @@ Item {
             property color _bg:     checked ? Qt.rgba(0.91, 0.97, 0.98, 0.70) : Qt.rgba(1, 1, 1, 0.60)
 
             onClicked: {
-                if (mapControl) {
+                if (QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D && viewer3DView) {
+                    viewer3DView.setFollowVehicle(!viewer3DView.followVehicle)
+                } else if (mapControl) {
                     mapControl.followVehicle = !mapControl.followVehicle
                 }
             }
@@ -250,7 +253,13 @@ Item {
             padding:                0
 
             onClicked: {
-                if (mapControl && _activeVehicle && _activeVehicle.coordinate.isValid) {
+                if (!_activeVehicle || !_activeVehicle.coordinate.isValid) {
+                    return
+                }
+                if (QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D && viewer3DView) {
+                    viewer3DView.setFollowVehicle(true)
+                    viewer3DView.centerVehicle()
+                } else if (mapControl) {
                     // The centre button is a persistent "keep the vehicle
                     // centred" action, not a one-shot jump. Follow mode owns
                     // the centre until the operator pans the map or disables it.
@@ -289,6 +298,7 @@ Item {
 
     MapCompass {
         id:                 mapCompass
+        visible:            QGCViewer3DManager.displayMode !== QGCViewer3DManager.View3D
         anchors.right:      parent.right
         anchors.rightMargin: _toolsMargin
         anchors.top:        topRightPanel.visible ? topRightPanel.bottom : topRightColumnLayout.bottom
@@ -360,6 +370,7 @@ Item {
         anchors.leftMargin: _toolsMargin
         anchors.top:        parent.top
         controller:         _root.viewer3DCameraController
+        metersPerPixel:     _root.viewer3DView ? _root.viewer3DView.metersPerPixel : NaN
         autoHide:           true
         visible:            !ScreenTools.isTinyScreen && QGroundControl.corePlugin.options.flyView.showMapScale && QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D && !!_root.viewer3DCameraController
     }

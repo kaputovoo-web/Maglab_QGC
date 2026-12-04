@@ -151,11 +151,15 @@ ApplicationWindow {
 
     /// Photo overlay can request a centred survey plan. Defer creation until
     /// Plan View is visible and its offline controller has been started.
-    function createSurveyPlan(center, width, height, spacing) {
+    function createSurveyPlan(center, width, height, spacing, polygon, keepAfterUpload) {
         showPlanView()
         Qt.callLater(function() {
-            planView.createSurveyAt(center, width, height, spacing)
+            planView.createSurveyAt(center, width, height, spacing, polygon, keepAfterUpload)
         })
+    }
+
+    function updatePhotoPlanCenter(center, polygon, keepAfterUpload) {
+        planView.setPhotoPlanOverlay(center, polygon, keepAfterUpload)
     }
 
     function showFlyView() {
@@ -456,9 +460,9 @@ ApplicationWindow {
         property var toolIcon
 
         onVisibleChanged: {
-            if (!toolDrawer.visible) {
-                toolDrawerLoader.source = ""
-            }
+            // Keep the current tool alive when the drawer is hidden. The next
+            // showTool() call replaces the source explicitly; clearing here
+            // destroys the photo/magnetic overlay state on every Plan View jump.
         }
 
         // This need to block click event leakage to underlying map.

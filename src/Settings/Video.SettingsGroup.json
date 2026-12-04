@@ -57,6 +57,49 @@
             "keywords": "aspect ratio"
         },
         {
+            "name": "cameraFovVisible",
+            "shortDesc": "Show the camera field-of-view volume below the vehicle in the 3D View.",
+            "type": "bool",
+            "default": true,
+            "label": "Show camera FOV in 3D View",
+            "keywords": "camera,fov,field of view,3d,drone"
+        },
+        {
+            "name": "cameraFovVertical",
+            "shortDesc": "Vertical camera field of view used for the 3D camera footprint.",
+            "type": "double",
+            "units": "deg",
+            "min": 1,
+            "max": 170,
+            "default": 71,
+            "decimalPlaces": 1,
+            "label": "Camera vertical FOV",
+            "keywords": "camera,fov,vertical,field of view"
+        },
+        {
+            "name": "cameraFovHorizontal",
+            "shortDesc": "Horizontal camera field of view used for the 3D camera footprint.",
+            "type": "double",
+            "units": "deg",
+            "min": 1,
+            "max": 170,
+            "default": 45,
+            "decimalPlaces": 1,
+            "label": "Camera horizontal FOV",
+            "keywords": "camera,fov,horizontal,field of view"
+        },
+        {
+            "name": "cameraFovOpacity",
+            "shortDesc": "Opacity of the purple camera FOV volume in the 3D View.",
+            "type": "double",
+            "min": 0.02,
+            "max": 0.8,
+            "default": 0.22,
+            "decimalPlaces": 2,
+            "label": "Camera FOV opacity",
+            "keywords": "camera,fov,opacity,3d"
+        },
+        {
             "name": "gridLines",
             "shortDesc": "Video Grid Lines",
             "longDesc": "Displays a grid overlaid over the video view.",

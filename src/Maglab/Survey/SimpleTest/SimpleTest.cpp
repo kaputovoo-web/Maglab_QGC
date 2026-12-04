@@ -2,6 +2,8 @@
 #include "ScalarFrameParser.h"
 #include <qdebug.h>
 #include <QString>
+#include <QRegularExpression>
+#include <cmath>
 #include <QHostAddress>
 #include <QUdpSocket>
 #include "DataRecorder.h"
@@ -23,6 +25,26 @@ SimpleTest::SimpleTest()
         _errorString = tr("TCP connection failed: %1").arg(_tcp->errorString());
         emit errorStringChanged();
         emit udpStatusChanged();
+        // A probe or the Wi-Fi/Ethernet network may not be available during
+        // startup. Keep retrying the TCP client instead of requiring the
+        // operator to reopen the survey page or restart MagLab.
+        if (_transport == MagSurveySettings::TcpClient && !_saveFlag && _tcpReconnectTimer.isActive() == false) {
+            _tcpReconnectTimer.start();
+        }
+    });
+    _tcpReconnectTimer.setInterval(3000);
+    connect(&_tcpReconnectTimer, &QTimer::timeout, this, [this]() {
+        if (_transport != MagSurveySettings::TcpClient || _saveFlag) {
+            _tcpReconnectTimer.stop();
+            return;
+        }
+        if (_tcp->state() == QAbstractSocket::ConnectedState ||
+                _tcp->state() == QAbstractSocket::ConnectingState) {
+            return;
+        }
+        _tcp->abort();
+        _tcp->connectToHost(MagSurveySettings::instance()->remoteAddress(),
+                            quint16(MagSurveySettings::instance()->remotePort()));
     });
     _recordingTimer.setInterval(1000);
     connect(&_recordingTimer, &QTimer::timeout, this, &SimpleTest::recordingElapsedChanged);
@@ -43,6 +65,7 @@ void SimpleTest::reloadConnection()
         return;
     }
     _requestTimer.stop();
+    _tcpReconnectTimer.stop();
     _listening = false;
     _heartbeatCount = 0;
     _lastHeartbeatMs = 0;
@@ -119,6 +142,7 @@ void SimpleTest::stopCollection()
 {
     _manualCollection = false;
     _requestTimer.stop();
+    _tcpReconnectTimer.stop();
     _listening = false;
     buffer.clear();
     if (client) client->abort();
@@ -201,6 +225,7 @@ QString SimpleTest::connectionState() const
 void SimpleTest::_onTcpConnected()
 {
     if (_transport != MagSurveySettings::TcpClient) return;
+    _tcpReconnectTimer.stop();
     _listening = true;
     _errorString.clear();
     emit errorStringChanged();
@@ -213,6 +238,9 @@ void SimpleTest::_onTcpDisconnected()
     if (_transport != MagSurveySettings::TcpClient) return;
     _listening = false;
     emit udpStatusChanged();
+    if (!_saveFlag) {
+        _tcpReconnectTimer.start();
+    }
 }
 
 void SimpleTest::_updateStatistics()
@@ -227,6 +255,79 @@ void SimpleTest::_updateStatistics()
     _lastStatsMs = nowMs;
     _lastStatsCount = _sampleCount;
     emit statisticsChanged();
+}
+
+QVariantMap SimpleTest::surveyFileSeries(const QString& path, int columnIndex, bool removeMean)
+{
+    QVariantMap out;
+    out[QStringLiteral("ok")] = false;
+    out[QStringLiteral("headers")] = QVariantList();
+    out[QStringLiteral("time")] = QVariantList();
+    out[QStringLiteral("values")] = QVariantList();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        out[QStringLiteral("error")] = tr("无法读取数据文件：%1").arg(path);
+        return out;
+    }
+    QTextStream stream(&file);
+    const QString headerLine = stream.readLine().trimmed();
+    if (headerLine.isEmpty()) {
+        out[QStringLiteral("error")] = tr("数据文件为空");
+        return out;
+    }
+    QString cleaned = headerLine;
+    if (cleaned.startsWith(QChar(0xFEFF))) cleaned.remove(0, 1);
+    const QRegularExpression separator(QStringLiteral("[,;\t]"));
+    QStringList headers = cleaned.split(separator, Qt::KeepEmptyParts);
+    for (QString& header : headers) header = header.trimmed();
+    if (columnIndex < 0 || columnIndex >= headers.size()) {
+        out[QStringLiteral("error")] = tr("数据列索引无效");
+        out[QStringLiteral("headers")] = headers;
+        return out;
+    }
+    QVariantList times;
+    QList<double> values;
+    while (!stream.atEnd()) {
+        const QString line = stream.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        const QStringList fields = line.split(separator, Qt::KeepEmptyParts);
+        if (fields.size() <= columnIndex) continue;
+        bool ok = false;
+        const double value = fields.at(columnIndex).trimmed().toDouble(&ok);
+        if (!ok || !std::isfinite(value)) continue;
+        times.append(fields.at(0).trimmed());
+        values.append(value);
+    }
+    if (values.size() < 2) {
+        out[QStringLiteral("headers")] = headers;
+        out[QStringLiteral("error")] = tr("数据点不足，无法绘图");
+        return out;
+    }
+    double mean = 0.0;
+    for (double value : values) mean += value;
+    mean /= values.size();
+    if (removeMean) {
+        for (double& value : values) value -= mean;
+    }
+    // Bound the QML payload; the history plot only needs a few thousand points.
+    const int stride = qMax(1, (values.size() + 1999) / 2000);
+    QVariantList sampledTimes;
+    QVariantList sampledValues;
+    for (int i = 0; i < values.size(); i += stride) {
+        sampledTimes.append(times.at(i));
+        sampledValues.append(values.at(i));
+    }
+    if (sampledValues.size() < 2) {
+        sampledTimes.append(times.last());
+        sampledValues.append(values.last());
+    }
+    out[QStringLiteral("ok")] = true;
+    out[QStringLiteral("headers")] = headers;
+    out[QStringLiteral("time")] = sampledTimes;
+    out[QStringLiteral("values")] = sampledValues;
+    out[QStringLiteral("mean")] = mean;
+    out[QStringLiteral("count")] = values.size();
+    return out;
 }
 
 void SimpleTest::_maybeAutoSave()

@@ -2,6 +2,8 @@
 
 #include <QObject>
 #include <QImage>
+#include <QVector>
+#include <QPointF>
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QSettings>
@@ -25,6 +27,7 @@ struct PhotoOverlayResult
     QImage image;
     int outputWidth = 0;
     int outputHeight = 0;
+    QVector<QPointF> trajectoryPoints;
 };
 
 /// Refactored photo/magnetic-map overlay controller.
@@ -51,6 +54,7 @@ class PhotoOverlayController : public QObject
     Q_PROPERTY(double metersPerPixel READ metersPerPixel NOTIFY previewPathChanged)
     Q_PROPERTY(int outputWidth READ outputWidth NOTIFY outputSizeChanged)
     Q_PROPERTY(int outputHeight READ outputHeight NOTIFY outputSizeChanged)
+    Q_PROPERTY(QVariantList trajectoryPoints READ trajectoryPoints NOTIFY previewPathChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(double hfov READ hfov WRITE setHfov NOTIFY settingsChanged)
@@ -76,6 +80,7 @@ public:
     double metersPerPixel() const { return _metersPerPixel; }
     int outputWidth() const { return _outputWidth; }
     int outputHeight() const { return _outputHeight; }
+    QVariantList trajectoryPoints() const { return _trajectoryPoints; }
     QString errorString() const { return _errorString; }
     QString statusText() const { return _statusText; }
     double hfov() const { return _hfov; }
@@ -107,7 +112,13 @@ public:
     Q_INVOKABLE QVariantMap mapPixelToGeo(const QString& magImagePath, double x, double y) const;
     Q_INVOKABLE QVariantMap mapGeoInfo(const QString& magImagePath) const;
     Q_INVOKABLE QString saveOutput();
+    /// Saves the rendered QML preview (including axes, legend and scale bar)
+    /// exactly as displayed. 300 DPI is stored in the PNG metadata.
+    Q_INVOKABLE QString savePreviewImage(const QImage& image);
     Q_INVOKABLE double readSurveyAgl(const QString& surveyPath) const;
+    /// AGL stored beside the captured photo (line 4, or the second field of
+    /// line 3). This is the value that should populate the calibration field.
+    Q_INVOKABLE double readPhotoAgl(const QString& photoPath) const;
     Q_INVOKABLE void generate(const QString& photoPath, const QString& magImagePath,
                               double minValue = std::numeric_limits<double>::quiet_NaN(),
                               double maxValue = std::numeric_limits<double>::quiet_NaN(),
@@ -145,6 +156,7 @@ private:
     double _lastMinValue = std::numeric_limits<double>::quiet_NaN();
     double _lastMaxValue = std::numeric_limits<double>::quiet_NaN();
     int _outputHeight = 0;
+    QVariantList _trajectoryPoints;
     QString _errorString;
     QString _statusText;
     double _hfov = 71.9;

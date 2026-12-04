@@ -243,6 +243,11 @@ find_package(Qt6
         Test
 )
 
+if(QGC_ENABLE_CESIUM_3D AND NOT ANDROID AND NOT IOS)
+    find_package(Qt6 ${QGC_QT_MINIMUM_VERSION}...${QGC_QT_MAXIMUM_VERSION}
+        REQUIRED COMPONENTS WebEngineQuick WebChannel)
+endif()
+
 if(LINUX AND NOT ANDROID)
     find_package(Qt6 ${QGC_QT_MINIMUM_VERSION}...${QGC_QT_MAXIMUM_VERSION} COMPONENTS WaylandClient)
 endif()

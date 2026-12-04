@@ -9,9 +9,26 @@
 #include "Viewer3DMapProvider.h"
 #include "Viewer3DSettings.h"
 
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QVariant>
 
 QGC_LOGGING_CATEGORY(Viewer3DManagerLog, "Viewer3d.Viewer3DManager")
+
+QUrl Viewer3DManager::cesiumIndexUrl() const
+{
+    // Cesium is shipped as external files so its XHR/worker/asset URLs can use
+    // the same local origin as an imported offline map. qrc:/// cannot serve
+    // those long-lived asset requests reliably in Qt WebEngine.
+    QDir root(QCoreApplication::applicationDirPath());
+#if defined(Q_OS_MACOS)
+    root.cdUp(); // Contents/MacOS -> Contents
+    root.cd(QStringLiteral("Resources"));
+#endif
+    const QString path = root.filePath(QStringLiteral("cesium/index.html"));
+    return QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath());
+}
 
 Viewer3DManager::Viewer3DManager(QObject *parent)
     : QObject(parent)

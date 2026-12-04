@@ -316,7 +316,14 @@ void CameraCalc::setCameraBrand(const QString& cameraBrand)
         _cameraBrand = cameraBrand;
         _cameraModel.clear();
 
-        if (_cameraBrand != xlatManualCameraName() && _cameraBrand != xlatCustomCameraName()) {
+        if (_cameraBrand == xlatManualCameraName()) {
+            // The brand combo shows a translated label. CameraCalc stores the
+            // canonical, untranslated name so isManualCamera stays true for
+            // non-English locales.
+            newCameraName = canonicalManualCameraName();
+        } else if (_cameraBrand == xlatCustomCameraName()) {
+            newCameraName = canonicalCustomCameraName();
+        } else {
             CameraMetaData* firstCameraMetaData = nullptr;
             for (int cameraIndex=0; cameraIndex<_knownCameraList.count(); cameraIndex++) {
                 firstCameraMetaData = _knownCameraList[cameraIndex].value<CameraMetaData*>();
@@ -359,7 +366,11 @@ void CameraCalc::_setBrandModelFromCanonicalName(const QString& cameraName)
     _cameraModel.clear();
     _cameraModelList.clear();
 
-    if (cameraName != canonicalManualCameraName() && cameraName != canonicalCustomCameraName()) {
+    if (cameraName == canonicalManualCameraName()) {
+        _cameraBrand = xlatManualCameraName();
+    } else if (cameraName == canonicalCustomCameraName()) {
+        _cameraBrand = xlatCustomCameraName();
+    } else {
         for (int cameraIndex=0; cameraIndex<_knownCameraList.count(); cameraIndex++) {
             CameraMetaData* cameraMetaData = _knownCameraList[cameraIndex].value<CameraMetaData*>();
             if (cameraMetaData->canonicalName == cameraName) {

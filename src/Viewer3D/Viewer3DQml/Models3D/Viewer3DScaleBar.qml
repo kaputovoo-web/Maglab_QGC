@@ -13,6 +13,7 @@ Item {
     height: rightEnd.y + rightEnd.height
 
     property Viewer3DCameraController controller
+    property real metersPerPixel: NaN
     property bool autoHide: false ///< true: disappears after a timeout on scale change
 
     // Scene units are meters x 10
@@ -76,13 +77,16 @@ Item {
     }
 
     function calculateScale() {
-        if (!controller) {
-            return
-        }
-
         var scaleLinePixelLength = 100
-        var scaleLineMeters = controller.sceneUnitsPerPixel() * scaleLinePixelLength * _sceneToMeters
-        if (scaleLineMeters <= 0) {
+        var scaleLineMeters = NaN
+        if (Number.isFinite(metersPerPixel) && metersPerPixel > 0) {
+            // Web-based 3D backends (AMap / offline Three.js) report the
+            // ground-plane scale of their own perspective camera.
+            scaleLineMeters = metersPerPixel * scaleLinePixelLength
+        } else if (controller) {
+            scaleLineMeters = controller.sceneUnitsPerPixel() * scaleLinePixelLength * _sceneToMeters
+        }
+        if (!Number.isFinite(scaleLineMeters) || scaleLineMeters <= 0) {
             return
         }
 
@@ -106,6 +110,7 @@ Item {
 
     Component.onCompleted: triggerRecalc()
     onControllerChanged: triggerRecalc()
+    onMetersPerPixelChanged: triggerRecalc()
 
     Connections {
         target: control.controller

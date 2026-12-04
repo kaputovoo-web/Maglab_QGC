@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QObject>
+#include <QtCore/QUrl>
 #include <QtPositioning/QGeoCoordinate>
 #include <QtQmlIntegration/QtQmlIntegration>
 
@@ -19,6 +20,7 @@ class Viewer3DManager : public QObject
     Q_PROPERTY(QGeoCoordinate       gpsRef      READ gpsRef       NOTIFY gpsRefChanged)
     Q_PROPERTY(DisplayMode          displayMode READ displayMode  NOTIFY displayModeChanged)
     Q_PROPERTY(bool vehicleOutsideMapRegion READ vehicleOutsideMapRegion NOTIFY vehicleOutsideMapRegionChanged)
+    Q_PROPERTY(QUrl cesiumIndexUrl READ cesiumIndexUrl CONSTANT)
 
 public:
     enum DisplayMode {
@@ -33,6 +35,7 @@ public:
     QGeoCoordinate gpsRef() const { return _gpsRef; }
     DisplayMode displayMode() const { return _displayMode; }
     bool vehicleOutsideMapRegion() const { return _vehicleOutsideMapRegion; }
+    QUrl cesiumIndexUrl() const;
 
     /// Returns true if the coordinate lies within the lat/lon bounding box. Invalid inputs return false.
     static bool coordinateWithinRegion(const QGeoCoordinate &coordinate, const QGeoCoordinate &bbMin, const QGeoCoordinate &bbMax);

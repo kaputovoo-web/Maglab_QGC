@@ -425,9 +425,11 @@ bool PlanMasterController::_loadPlanJson(const QByteArray& bytes, QString& error
 QJsonDocument PlanMasterController::saveToJson()
 {
 #ifdef MAGLAB_MODULES_ENABLED
+    // Saving is an editor operation: an incomplete LLM item must still be
+    // writable so the operator can close/reopen the plan and continue editing.
+    // Upload remains guarded by the same validation in sendToVehicle().
     if (!MaglabMissionValidation::validate(_missionController.visualItems())) {
-        QGC::showAppMessage(tr("LLM mission output is invalid. Save was cancelled."));
-        return {};
+        qCWarning(PlanMasterControllerLog) << "Saving plan with incomplete/invalid LLM output";
     }
 #endif
     QJsonObject planJson;

@@ -122,6 +122,7 @@ Item {
             parentToolInsets:       _toolInsets
             mapControl:             _mapControl
             viewer3DCameraController: viewer3DLoader.item ? viewer3DLoader.item.cameraController : null
+            viewer3DView:             viewer3DLoader.item ? viewer3DLoader.item : null
             visible:                !QGroundControl.videoManager.fullScreen
         }
 
@@ -170,13 +171,25 @@ Item {
             visible:      _is3DMode
         }
 
+        Loader {
+            id:           viewer3DHudLoader
+            z:            QGroundControl.zOrderWidgets + 1
+            anchors.fill: parent
+            active:       _is3DMode
+            source:       active ? "qrc:/qml/QGroundControl/Viewer3D/Viewer3DQml/Models3D/Viewer3DHUD.qml" : ""
+            onLoaded: if (item) item.externalAgl = Qt.binding(function() {
+                return viewer3DLoader.item ? viewer3DLoader.item.vehicleAgl : NaN
+            })
+        }
+
         Connections {
             target: QGCViewer3DManager
             function onDisplayModeChanged() {
                 if (QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D) {
                     if (!viewer3DLoader.item) {
                         viewer3DLoader.setSource("qrc:/qml/QGroundControl/Viewer3D/Models3D/Viewer3DModel.qml", {
-                            "topOverlayInset": Qt.binding(function() { return toolbar.visible ? toolbar.height : 0; })
+                            "topOverlayInset": Qt.binding(function() { return toolbar.visible ? toolbar.height : 0; }),
+                            "planMasterController": _planController
                         })
                     }
                 } else if (!_keepSceneAlive) {

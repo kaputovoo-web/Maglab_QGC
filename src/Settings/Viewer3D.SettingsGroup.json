@@ -11,6 +11,125 @@
             "keywords": "3d view,3d map,enable 3d"
         },
         {
+            "name": "cesiumEnabled",
+            "shortDesc": "Use the CesiumJS WebEngine map when the 3D view is opened.",
+            "type": "bool",
+            "default": false,
+            "label": "Use Cesium 3D map",
+            "keywords": "3d map,cesium,webengine,offline 3d"
+        },
+        {
+            "name": "map3DMode",
+            "shortDesc": "Select the 3D map backend used by the 3D View.",
+            "type": "uint32",
+            "enumStrings": "QGC Native 3D,AMap Online 3D,Cesium Offline 3D,Three.js Offline 3D",
+            "enumValues": "0,1,2,3",
+            "default": 0,
+            "label": "3D map backend",
+            "keywords": "3d map,backend,amap,cesium,native"
+        },
+        {
+            "name": "amapKeyLabel",
+            "shortDesc": "Display name for the configured AMap API key.",
+            "type": "string",
+            "default": "",
+            "label": "AMap key name",
+            "keywords": "amap,gaode,api key,name"
+        },
+        {
+            "name": "amapEnabled",
+            "shortDesc": "Use the online AMap 3D map in the 3D viewer.",
+            "type": "bool",
+            "default": false,
+            "label": "Use AMap 3D map",
+            "keywords": "3d map,amap,gaode,online 3d"
+        },
+        {
+            "name": "amapKey",
+            "shortDesc": "AMap Web JS API key.",
+            "type": "string",
+            "default": "",
+            "label": "AMap API key",
+            "keywords": "amap,gaode,api key"
+        },
+        {
+            "name": "amapSecurityCode",
+            "shortDesc": "AMap Web JS API security code.",
+            "type": "string",
+            "default": "",
+            "label": "AMap security code",
+            "keywords": "amap,gaode,security code"
+        },
+        {
+            "name": "amapTerrainScale",
+            "shortDesc": "Visual vertical exaggeration for the AMap DEM terrain and route altitude.",
+            "type": "double",
+            "units": "x",
+            "min": 0.2,
+            "max": 5.0,
+            "default": 1.5,
+            "decimalPlaces": 2,
+            "label": "AMap terrain height scale",
+            "keywords": "amap,terrain,height,exaggeration"
+        },
+        {
+            "name": "amapTerrainOpacity",
+            "shortDesc": "Opacity of the custom DEM terrain over the AMap satellite layer.",
+            "type": "double",
+            "min": 0.1,
+            "max": 1.0,
+            "default": 0.55,
+            "decimalPlaces": 2,
+            "label": "AMap terrain opacity",
+            "keywords": "amap,terrain,opacity"
+        },
+        {
+            "name": "amapDemVerticalOffset",
+            "shortDesc": "Vertical offset added to DEM elevations to align them with AMSL route and vehicle altitudes.",
+            "type": "double",
+            "units": "m",
+            "min": -1000,
+            "max": 1000,
+            "default": 0,
+            "decimalPlaces": 2,
+            "label": "AMap DEM vertical offset",
+            "keywords": "amap,dem,altitude,datum,vertical,offset,amsl"
+        },
+        {
+            "name": "amapFollowHeading",
+            "shortDesc": "Rotate the map so the vehicle heading points up while following the vehicle.",
+            "type": "bool",
+            "default": true,
+            "label": "Follow vehicle heading in 3D View",
+            "keywords": "amap,follow,heading,attitude,3d"
+        },
+        {
+            "name": "amapTerrainMode",
+            "shortDesc": "Select the imagery source draped over the AMap DEM terrain.",
+            "type": "uint32",
+            "enumStrings": "DEM colors only,Tianditu satellite,QD01 Huangdao imagery",
+            "enumValues": "0,1,2",
+            "default": 0,
+            "label": "AMap terrain imagery",
+            "keywords": "amap,terrain,satellite,tianditu,sentinel,imagery"
+        },
+        {
+            "name": "amapTiandituKey",
+            "shortDesc": "Tianditu browser-side key used for the AMap terrain imagery layer.",
+            "type": "string",
+            "default": "d1615e4b0d136148cf8682fd86d51147",
+            "label": "Tianditu key for AMap terrain",
+            "keywords": "tianditu,key,satellite,amap"
+        },
+        {
+            "name": "cesiumMapPath",
+            "shortDesc": "Folder containing manifest.json, imagery, terrain and 3D Tiles for the offline Cesium map.",
+            "type": "string",
+            "default": "",
+            "label": "Cesium offline map folder",
+            "keywords": "3d map,cesium,offline,3d tiles,imagery,terrain"
+        },
+        {
             "name": "mapProvider",
             "shortDesc": "Data source for 3D map terrain and building information.",
             "type": "uint32",

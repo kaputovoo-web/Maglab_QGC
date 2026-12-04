@@ -11,6 +11,28 @@ View3D {
     objectName: "viewer3DView"
 
     property real topOverlayInset: 0
+    property var planMasterController: null
+    readonly property int _map3DMode: QGroundControl.settingsManager.viewer3DSettings.map3DMode.rawValue
+    readonly property bool _cesiumEnabled: _map3DMode === 2
+    readonly property bool _amapEnabled: _map3DMode === 1
+    readonly property bool _offlineEnabled: _map3DMode === 3
+    readonly property var _terrainMapView: _amapEnabled ? amapLoader.item : (_offlineEnabled ? offlineLoader.item : null)
+    readonly property bool followVehicle: _terrainMapView ? _terrainMapView.followVehicle : false
+
+    function centerVehicle() {
+        if (_terrainMapView) {
+            _terrainMapView._centerVehicle()
+        }
+    }
+
+    readonly property real vehicleAgl: _terrainMapView ? _terrainMapView.vehicleAgl : NaN
+    readonly property real metersPerPixel: _terrainMapView ? _terrainMapView.metersPerPixel : NaN
+
+    function setFollowVehicle(enabled) {
+        if (_terrainMapView) {
+            _terrainMapView.followVehicle = enabled
+        }
+    }
 
     readonly property real _viewDistance: 50000
     readonly property var _gpsRef: QGCViewer3DManager.gpsRef
@@ -246,6 +268,60 @@ View3D {
 
         active: false
         sourceComponent: buildingsGeometryComponent
+    }
+
+    Loader {
+        id: cesiumLoader
+        anchors.fill: parent
+        active: topView._cesiumEnabled && !topView._amapEnabled
+        z: 5
+        source: active ? "qrc:/qml/QGroundControl/Viewer3D/Viewer3DQml/Models3D/CesiumView.qml" : ""
+        onLoaded: if (item) item.active = true
+        onStatusChanged: {
+            if (status === Loader.Error) {
+                console.log("Cesium view failed to load")
+            }
+        }
+    }
+
+    Loader {
+        id: amapLoader
+        anchors.fill: parent
+        active: topView._amapEnabled
+        z: 6
+        source: active ? "qrc:/qml/QGroundControl/Viewer3D/Viewer3DQml/Models3D/AmapView.qml" : ""
+        onLoaded: {
+            if (item) {
+                item.active = true
+                item.planController = topView.planMasterController
+                item._pushRoute()
+            }
+        }
+        onStatusChanged: {
+            if (status === Loader.Error) {
+                console.log("AMap view failed to load")
+            }
+        }
+    }
+
+    Loader {
+        id: offlineLoader
+        anchors.fill: parent
+        active: topView._offlineEnabled
+        z: 7
+        source: active ? "qrc:/qml/QGroundControl/Viewer3D/Viewer3DQml/Models3D/OfflineView.qml" : ""
+        onLoaded: {
+            if (item) {
+                item.active = true
+                item.planController = topView.planMasterController
+                item._pushRoute()
+            }
+        }
+        onStatusChanged: {
+            if (status === Loader.Error) {
+                console.log("Offline Three.js view failed to load")
+            }
+        }
     }
 
     Component {

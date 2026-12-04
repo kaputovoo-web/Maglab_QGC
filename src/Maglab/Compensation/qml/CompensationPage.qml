@@ -18,6 +18,23 @@ Item {
     readonly property real _pad: ScreenTools.defaultFontPixelWidth * 1.1
     readonly property real _radius: ScreenTools.defaultFontPixelWidth * 0.9
 
+    readonly property var sensor: SimpleTest
+    property var savedFiles: []
+    property string historyPath: ""
+    property var historyData: ({})
+    property int historyColumn: 1
+    property bool historyRemoveMean: false
+
+    function refreshFiles() {
+        savedFiles = MagLabPaths.surveyFiles()
+        if (historyPath === "" && savedFiles.length > 0) historyPath = savedFiles[0].path
+    }
+    function loadHistory() {
+        if (historyPath !== "") historyData = sensor.surveyFileSeries(historyPath, historyColumn, historyRemoveMean)
+        historyChart.requestPaint()
+    }
+    Component.onCompleted: { refreshFiles(); loadHistory() }
+
     QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
     component Card: Rectangle {
@@ -76,6 +93,110 @@ Item {
                         color: root._muted
                         font.pointSize: ScreenTools.smallFontPointSize
                     }
+                }
+            }
+
+            Card {
+                QGCLabel {
+                    text: qsTr("历史数据与原始曲线")
+                    color: root._ink
+                    font.bold: true
+                    font.pointSize: ScreenTools.mediumFontPointSize
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: root._gap * 0.6
+                    QGCComboBox {
+                        Layout.fillWidth: true
+                        model: root.savedFiles
+                        textRole: "name"
+                        onActivated: (index) => {
+                            if (index >= 0 && index < root.savedFiles.length) {
+                                root.historyPath = root.savedFiles[index].path
+                                root.loadHistory()
+                            }
+                        }
+                    }
+                    QGCLabel { text: qsTr("Y 轴"); color: root._muted }
+                    QGCComboBox {
+                        Layout.preferredWidth: 200
+                        model: root.historyData.headers || []
+                        currentIndex: root.historyColumn
+                        onActivated: (index) => { root.historyColumn = index; root.loadHistory() }
+                    }
+                    QGCCheckBox {
+                        text: qsTr("去均值")
+                        checked: root.historyRemoveMean
+                        onClicked: { root.historyRemoveMean = checked; root.loadHistory() }
+                    }
+                    QGCButton { text: qsTr("刷新"); onClicked: { root.refreshFiles(); root.loadHistory() } }
+                }
+                Canvas {
+                    id: historyChart
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 230
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        var values = root.historyData.values || []
+                        var times = root.historyData.time || []
+                        var w = width, h = height
+                        ctx.clearRect(0, 0, w, h)
+                        var left = 56, right = 14, top = 12, bottom = 26
+                        var pw = Math.max(1, w - left - right)
+                        var ph = Math.max(1, h - top - bottom)
+                        ctx.strokeStyle = "#E1E8F0"; ctx.lineWidth = 1
+                        for (var g = 0; g <= 4; ++g) {
+                            var gy = top + ph * g / 4
+                            ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(left + pw, gy); ctx.stroke()
+                        }
+                        if (values.length < 2) {
+                            ctx.fillStyle = root._muted; ctx.font = "bold 13px 'Times New Roman'"
+                            ctx.textAlign = "center"
+                            ctx.fillText(root.historyData.error || qsTr("载入数据后显示原始曲线"), w/2, h/2)
+                            return
+                        }
+                        var minV = Infinity, maxV = -Infinity
+                        for (var i=0;i<values.length;i++) { minV=Math.min(minV,Number(values[i])); maxV=Math.max(maxV,Number(values[i])) }
+                        if (maxV-minV<1e-9) { minV-=0.5; maxV+=0.5 }
+                        var pad=(maxV-minV)*0.08; minV-=pad; maxV+=pad
+                        ctx.strokeStyle = root._teal; ctx.lineWidth = 2; ctx.lineJoin="round"
+                        ctx.beginPath()
+                        for (var p=0;p<values.length;p++) {
+                            var px=left+pw*p/(values.length-1)
+                            var py=top+ph*(1-(Number(values[p])-minV)/(maxV-minV))
+                            if (p===0) ctx.moveTo(px,py); else ctx.lineTo(px,py)
+                        }
+                        ctx.stroke()
+                        ctx.fillStyle=root._muted; ctx.font="bold 11px 'Times New Roman'"; ctx.textAlign="right"
+                        ctx.fillText(maxV.toFixed(2),left-6,top+10); ctx.fillText(minV.toFixed(2),left-6,top+ph)
+                        ctx.textAlign="left"; ctx.fillText(times.length?String(times[0]):"--",left,h-8)
+                        ctx.textAlign="right"; ctx.fillText(times.length?String(times[times.length-1]):"--",left+pw,h-8)
+                        ctx.textAlign="center"; ctx.fillText(qsTr("时间"),left+pw/2,h-8)
+                    }
+                }
+                QGCLabel {
+                    Layout.fillWidth: true
+                    text: qsTr("原始数据：%1  点数：%2  均值：%3")
+                          .arg(root.historyPath).arg(root.historyData.count || 0).arg(root.historyData.mean || 0)
+                    color: root._muted; elide: Text.ElideMiddle
+                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: root._gap
+                Card {
+                    Layout.fillWidth: true
+                    QGCLabel { text: qsTr("标量补偿"); color: root._ink; font.bold: true; font.pointSize: ScreenTools.mediumFontPointSize }
+                    QGCLabel { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: qsTr("使用总场标量数据进行零点、日变和飞行方向干扰补偿。后续先加载原始曲线，再选择补偿区间与基准。"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                    QGCButton { Layout.fillWidth: true; text: qsTr("标量补偿（待启用）"); enabled: false }
+                }
+                Card {
+                    Layout.fillWidth: true
+                    QGCLabel { text: qsTr("矢量补偿"); color: root._ink; font.bold: true; font.pointSize: ScreenTools.mediumFontPointSize }
+                    QGCLabel { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: qsTr("使用三轴磁通门、姿态和总场约束进行 Tolles-Lawson 或在线矢量补偿，保留原始数据。"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                    QGCButton { Layout.fillWidth: true; text: qsTr("矢量补偿（待启用）"); enabled: false }
                 }
             }
 

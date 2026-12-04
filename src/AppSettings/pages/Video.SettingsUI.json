@@ -89,6 +89,26 @@
                     "enableWhen": "QGroundControl.settingsManager.videoSettings.enableStorageLimit.rawValue"
                 }
             ]
+        },
+        {
+            "heading": "3D Camera FOV",
+            "keywords": ["camera", "fov", "field of view", "3d", "drone"],
+            "headingDescription": "qsTr(\"Purple camera FOV volume shown below the vehicle in the 3D View\")",
+            "controls": [
+                {
+                    "setting": "videoSettings.cameraFovVisible"
+                },
+                {
+                    "setting": "videoSettings.cameraFovVertical"
+                },
+                {
+                    "setting": "videoSettings.cameraFovHorizontal"
+                },
+                {
+                    "setting": "videoSettings.cameraFovOpacity"
+                }
+            ]
         }
+
     ]
 }

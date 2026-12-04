@@ -43,6 +43,10 @@ Rectangle {
     property var _liveSeries: null
     property var savedFiles: []
     property string importError: ""
+    property string historyPath: ""
+    property var historyData: ({})
+    property int historyColumn: 1
+    property bool historyRemoveMean: false
 
     property real _nowMs: Date.now()
     readonly property bool sensorOnline: sensor.lastSampleMs > 0 && (_nowMs - sensor.lastSampleMs) < 3000
@@ -58,7 +62,10 @@ Rectangle {
         root.refreshSavedFiles()
     }
     onModuleChanged: {
-        if (root.module === 2) root.refreshSavedFiles()
+        if (root.module === 2) {
+            root.refreshSavedFiles()
+            if (root.historyPath !== "") root.loadHistory()
+        }
     }
     Connections {
         target: root.sensor
@@ -70,8 +77,26 @@ Rectangle {
         }
     }
 
+    function loadHistory() {
+        if (root.historyPath === "") return
+        root.historyData = root.sensor.surveyFileSeries(root.historyPath,
+                                                        root.historyColumn,
+                                                        root.historyRemoveMean)
+        historyChart.requestPaint()
+    }
+    function openHistory(path) {
+        root.historyPath = path
+        root.historyColumn = 1
+        root.historyRemoveMean = false
+        root.loadHistory()
+        historyDialog.open()
+    }
+
     function refreshSavedFiles() {
         root.savedFiles = MagLabPaths.surveyFiles()
+        if (root.historyPath === "" && root.savedFiles.length > 0) {
+            root.historyPath = root.savedFiles[0].path
+        }
     }
 
     Timer {
@@ -1263,6 +1288,102 @@ Rectangle {
             wrapMode: Text.WordWrap
             text: qsTr("停止后当前 CSV 将完成写入并关闭。确认停止录制？")
         }
+    }
+
+    Dialog {
+        id: historyDialog
+        parent: Overlay.overlay
+        title: qsTr("历史数据曲线")
+        modal: true
+        width: Math.min(parent ? parent.width * 0.82 : 900, 980)
+
+        contentItem: ColumnLayout {
+            spacing: root._margin
+            RowLayout {
+                Layout.fillWidth: true
+                QGCLabel { text: qsTr("Y 轴") }
+                QGCComboBox {
+                    id: historyColumnCombo
+                    Layout.fillWidth: true
+                    model: root.historyData.headers || []
+                    currentIndex: root.historyColumn
+                    onActivated: (index) => {
+                        root.historyColumn = index
+                        root.loadHistory()
+                    }
+                }
+                QGCCheckBox {
+                    text: qsTr("去均值")
+                    checked: root.historyRemoveMean
+                    onClicked: {
+                        root.historyRemoveMean = checked
+                        root.loadHistory()
+                    }
+                }
+            }
+            Canvas {
+                id: historyChart
+                Layout.fillWidth: true
+                Layout.preferredHeight: 320
+                onPaint: {
+                    var ctx = getContext("2d")
+                    var w = width, h = height
+                    ctx.clearRect(0, 0, w, h)
+                    var values = (root.historyData.values || [])
+                    var times = (root.historyData.time || [])
+                    var left = 52, right = 12, top = 14, bottom = 28
+                    var pw = Math.max(1, w - left - right)
+                    var ph = Math.max(1, h - top - bottom)
+                    if (values.length < 2) {
+                        ctx.fillStyle = "#627D98"
+                        ctx.font = "bold 13px 'Times New Roman'"
+                        ctx.textAlign = "center"
+                        ctx.fillText(root.historyData.error || qsTr("无有效数据"), w / 2, h / 2)
+                        return
+                    }
+                    var minV = Infinity, maxV = -Infinity
+                    for (var i = 0; i < values.length; ++i) {
+                        minV = Math.min(minV, Number(values[i]))
+                        maxV = Math.max(maxV, Number(values[i]))
+                    }
+                    if (maxV - minV < 1e-9) { minV -= 0.5; maxV += 0.5 }
+                    var pad = (maxV - minV) * 0.08
+                    minV -= pad; maxV += pad
+                    ctx.strokeStyle = "#E1E8F0"; ctx.lineWidth = 1
+                    for (var g = 0; g <= 4; ++g) {
+                        var gy = top + ph * g / 4
+                        ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(left + pw, gy); ctx.stroke()
+                    }
+                    ctx.strokeStyle = "#008C9E"; ctx.lineWidth = 2
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    for (var p = 0; p < values.length; ++p) {
+                        var px = left + pw * p / (values.length - 1)
+                        var v = Number(values[p])
+                        var py = top + ph * (1 - (v - minV) / (maxV - minV))
+                        if (p === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+                    }
+                    ctx.stroke()
+                    ctx.fillStyle = "#334E68"; ctx.font = "bold 12px 'Times New Roman'"
+                    ctx.textAlign = "right"
+                    ctx.fillText(maxV.toFixed(2), left - 6, top + 12)
+                    ctx.fillText(minV.toFixed(2), left - 6, top + ph)
+                    ctx.textAlign = "left"
+                    ctx.fillText(times.length ? String(times[0]) : "--", left, h - 8)
+                    ctx.textAlign = "right"
+                    ctx.fillText(times.length ? String(times[times.length - 1]) : "--", left + pw, h - 8)
+                    ctx.textAlign = "center"
+                    ctx.fillText(qsTr("时间"), left + pw / 2, h - 8)
+                }
+            }
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("点数：%1    均值：%2").arg(root.historyData.count || 0).arg(root.historyData.mean || 0)
+                color: root._muted
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+        }
+        onOpened: historyChart.requestPaint()
     }
 
     QGCFileDialog {

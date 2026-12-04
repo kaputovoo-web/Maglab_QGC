@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MagLab Cesium 3D</title>
+    <link rel="stylesheet" href="Widgets/widgets.css">
+    <style>
+        html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0b1f33; }
+        #cesiumContainer { position: absolute; inset: 0; }
+        #status { position: absolute; left: 12px; bottom: 12px; z-index: 2; color: #dbeafe; font: 13px sans-serif; background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 4px; }
+    </style>
+</head>
+<body>
+<div id="cesiumContainer"></div>
+<div id="status">CesiumJS local viewer</div>
+<script src="Cesium.js"></script>
+<script>
+    (function () {
+        try {
+            // Cesium's default base URL is the document URL, which makes
+            // relative assets resolve as ".../index.html/Assets/...". Use the
+            // directory containing this page instead.
+            Cesium.buildModuleUrl.setBaseUrl(document.location.href.replace(/[^/]*$/, "").replace(/^qrc:\//, "qrc:///"));
+            Cesium.Ion.defaultAccessToken = undefined;
+            var viewer = new Cesium.Viewer('cesiumContainer', {
+                animation: false,
+                timeline: false,
+                baseLayerPicker: false,
+                geocoder: false,
+                homeButton: false,
+                sceneModePicker: false,
+                navigationHelpButton: false,
+                fullscreenButton: false,
+                infoBox: false,
+                selectionIndicator: false,
+                baseLayer: false,
+                terrainProvider: new Cesium.EllipsoidTerrainProvider()
+            });
+            viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#16324a');
+            viewer.scene.globe.showGroundAtmosphere = true;
+            viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#0b1f33');
+            viewer.camera.setView({
+                destination: Cesium.Cartesian3.fromDegrees(120.05, 35.95, 6000),
+                orientation: { heading: 0, pitch: Cesium.Math.toRadians(-55), roll: 0 }
+            });
+
+            var params = new URLSearchParams(window.location.search);
+            var mapRoot = params.get("map");
+            var status = document.getElementById("status");
+            if (!mapRoot) {
+                status.textContent = "Cesium local viewer (no offline map selected)";
+                console.log("MagLab Cesium viewer initialized without offline map");
+                return;
+            }
+
+            status.textContent = "Loading offline map: " + mapRoot;
+            fetch(mapRoot + "/manifest.json")
+                .then(function(response) {
+                    if (!response.ok) throw new Error("manifest HTTP " + response.status);
+                    return response.json();
+                })
+                .then(function(manifest) {
+                    status.textContent = "Offline map: " + (manifest.name || "unnamed");
+                    if (manifest.imagery) {
+                        var ext = manifest.imageryExtension || "jpg";
+                        var template = mapRoot + "/" + manifest.imagery.replace(/\/$/, "") + "/{z}/{x}/{y}." + ext;
+                        viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+                            url: template,
+                            maximumLevel: manifest.maxZoom || 18,
+                            minimumLevel: manifest.minZoom || 0
+                        }));
+                    }
+                    if (manifest.terrain) {
+                        Cesium.CesiumTerrainProvider.fromUrl(mapRoot + "/" + manifest.terrain)
+                            .then(function(terrain) { viewer.terrainProvider = terrain; })
+                            .catch(function(error) {
+                                status.textContent = "Terrain failed: " + error;
+                                console.error("Cesium terrain:", error);
+                            });
+                    }
+                    if (manifest.buildings) {
+                        Cesium.Cesium3DTileset.fromUrl(mapRoot + "/" + manifest.buildings)
+                            .then(function(tileset) { viewer.scene.primitives.add(tileset); })
+                            .catch(function(error) {
+                                status.textContent = "3D Tiles failed: " + error;
+                                console.error("Cesium 3D Tiles:", error);
+                            });
+                    }
+                    if (manifest.center && manifest.range) {
+                        viewer.camera.setView({
+                            destination: Cesium.Cartesian3.fromDegrees(
+                                manifest.center.longitude, manifest.center.latitude, manifest.range),
+                            orientation: { heading: 0, pitch: Cesium.Math.toRadians(manifest.pitch || -55), roll: 0 }
+                        });
+                    }
+                })
+                .catch(function(error) {
+                    status.textContent = "Offline map failed: " + error;
+                    console.error("Cesium offline map:", error);
+                });
+            console.log('MagLab Cesium viewer initialized');
+        } catch (error) {
+            document.getElementById('status').textContent = 'Cesium error: ' + error;
+            console.error(error);
+        }
+    }());
+</script>
+</body>
+</html>

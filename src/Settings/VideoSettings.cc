@@ -85,6 +85,10 @@ void VideoSettings::_setDefaults()
 }
 
 DECLARE_SETTINGSFACT(VideoSettings, aspectRatio)
+DECLARE_SETTINGSFACT(VideoSettings, cameraFovVisible)
+DECLARE_SETTINGSFACT(VideoSettings, cameraFovVertical)
+DECLARE_SETTINGSFACT(VideoSettings, cameraFovHorizontal)
+DECLARE_SETTINGSFACT(VideoSettings, cameraFovOpacity)
 DECLARE_SETTINGSFACT(VideoSettings, videoFit)
 DECLARE_SETTINGSFACT(VideoSettings, gridLines)
 DECLARE_SETTINGSFACT(VideoSettings, showRecControl)

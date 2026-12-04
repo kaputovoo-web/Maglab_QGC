@@ -22,6 +22,12 @@ Item {
     /// when the Plan View contains a standalone new route.
     property var currentMissionController: null
     property bool _inFlightReplaceActive: false
+    property var photoPlanCenter: null
+    property var photoPlanPolygon: []
+    property var photoPlanDashSegments: []
+    property bool photoPlanKeepAfterUpload: false
+    property string photoPlanCoordinateText: ""
+    property bool photoPlanUploadPending: false
 
     Drawer {
         id: maglabArchiveDrawer
@@ -97,7 +103,54 @@ Item {
 
     /// Create a native Survey centred on @p center and replace the current
     /// mission. Used when the photo-overlay page asks for a centred scan grid.
-    function createSurveyAt(center, width, height, spacing) {
+    function _rebuildPhotoPlanDashes(polygon) {
+        var result = []
+        if (!polygon || polygon.length < 3) {
+            return result
+        }
+        for (var i = 0; i < polygon.length; ++i) {
+            var a = polygon[i]
+            var b = polygon[(i + 1) % polygon.length]
+            if (!a || !b || !a.isValid || !b.isValid) continue
+            var distance = a.distanceTo(b)
+            if (!(distance > 0)) continue
+            var azimuth = a.azimuthTo(b)
+            var dashes = Math.max(4, Math.floor(distance / 32))
+            for (var d = 0; d < dashes; ++d) {
+                var t0 = d / dashes
+                var t1 = Math.min(1.0, t0 + 0.58 / dashes)
+                result.push([
+                    a.atDistanceAndAzimuth(distance * t0, azimuth),
+                    a.atDistanceAndAzimuth(distance * t1, azimuth)
+                ])
+            }
+        }
+        return result
+    }
+
+    function setPhotoPlanOverlay(center, polygon, keepAfterUpload) {
+        _root.photoPlanKeepAfterUpload = !!keepAfterUpload
+        _root.photoPlanPolygon = polygon || []
+        _root.photoPlanDashSegments = _root._rebuildPhotoPlanDashes(_root.photoPlanPolygon)
+        _root.setPhotoPlanCenter(center)
+    }
+
+    function setPhotoPlanCenter(center) {
+        if (!center || !center.isValid) {
+            return
+        }
+        _root.photoPlanCenter = center
+        _root.photoPlanCoordinateText = qsTr("%1, %2")
+                .arg(center.latitude.toFixed(7)).arg(center.longitude.toFixed(7))
+        if (editorMap) {
+            editorMap.center = center
+        }
+    }
+
+    function createSurveyAt(center, width, height, spacing, polygon, keepAfterUpload) {
+        // The marker is an editor overlay and must work even when no vehicle
+        // is connected or the offline controller is not ready yet.
+        _root.setPhotoPlanOverlay(center, polygon, keepAfterUpload)
         if (!_planMasterController || !center || !center.isValid ||
                 !(width > 0) || !(height > 0) || !(spacing > 0)) {
             return
@@ -115,14 +168,22 @@ Item {
         var halfH = height / 2
         var north = center.atDistanceAndAzimuth(halfH, 0)
         var south = center.atDistanceAndAzimuth(halfH, 180)
-        var polygon = item.surveyAreaPolygon
-        polygon.beginReset()
-        polygon.clear()
-        polygon.appendVertex(north.atDistanceAndAzimuth(halfW, -90)) // NW
-        polygon.appendVertex(north.atDistanceAndAzimuth(halfW,  90)) // NE
-        polygon.appendVertex(south.atDistanceAndAzimuth(halfW,  90)) // SE
-        polygon.appendVertex(south.atDistanceAndAzimuth(halfW, -90)) // SW
-        polygon.endReset()
+        var areaPolygon = item.surveyAreaPolygon
+        areaPolygon.beginReset()
+        areaPolygon.clear()
+        // Preserve a rotated / hand-drawn selection instead of replacing it
+        // with an axis-aligned rectangle.
+        if (polygon && polygon.length >= 3) {
+            for (var i = 0; i < polygon.length; ++i) {
+                areaPolygon.appendVertex(polygon[i])
+            }
+        } else {
+            areaPolygon.appendVertex(north.atDistanceAndAzimuth(halfW, -90)) // NW
+            areaPolygon.appendVertex(north.atDistanceAndAzimuth(halfW,  90)) // NE
+            areaPolygon.appendVertex(south.atDistanceAndAzimuth(halfW,  90)) // SE
+            areaPolygon.appendVertex(south.atDistanceAndAzimuth(halfW, -90)) // SW
+        }
+        areaPolygon.endReset()
 
         var camera = item.cameraCalc
         camera.cameraBrand = camera.xlatManualCameraName
@@ -133,6 +194,25 @@ Item {
         item.gridAngle.value = 0
 
         mapFitFunctions.fitMapViewportToMissionItems()
+        // Keep the requested photo/map point at the visual centre of Plan View.
+        _root.setPhotoPlanCenter(center)
+    }
+
+    Connections {
+        target: _planMasterController && _planMasterController.managerVehicle
+                ? _planMasterController.managerVehicle.missionManager : null
+        function onSendComplete(error) {
+            if (!_root.photoPlanUploadPending) {
+                return
+            }
+            _root.photoPlanUploadPending = false
+            if (!error && !_root.photoPlanKeepAfterUpload) {
+                _root.photoPlanCenter = null
+                _root.photoPlanPolygon = []
+                _root.photoPlanDashSegments = []
+                _root.photoPlanCoordinateText = ""
+            }
+        }
     }
 
     InFlightMissionReplaceController {
@@ -226,7 +306,9 @@ Item {
                 return
             }
             switch (_missionController.sendToVehiclePreCheck()) {
-                case MissionController.SendToVehiclePreCheckStateOk: sendToVehicle()
+                case MissionController.SendToVehiclePreCheckStateOk:
+                    _root.photoPlanUploadPending = !!_root.photoPlanCenter
+                    sendToVehicle()
                     break
                 case MissionController.SendToVehiclePreCheckStateActiveMission: QGroundControl.showMessageDialog(_root, qsTr("Send To Vehicle"), qsTr("Current mission must be paused prior to uploading a new Plan"))
                     break
@@ -236,7 +318,10 @@ Item {
                                                       "It is recommended to recreate the Plan for the correct firmware/vehicle type.\n\n" +
                                                       "Click 'Ok' to upload the Plan anyway."),
                                                  Dialog.Ok | Dialog.Cancel,
-                                                 function() { _planMasterController.sendToVehicle() })
+                                                 function() {
+                                                     _root.photoPlanUploadPending = !!_root.photoPlanCenter
+                                                     _planMasterController.sendToVehicle()
+                                                 })
                     break
             }
         }
@@ -499,6 +584,78 @@ Item {
                     target: _missionController.splitSegment
                     function onCoordinate1Changed()   { splitSegmentItem._updateSplitCoord() }
                     function onCoordinate2Changed()   { splitSegmentItem._updateSplitCoord() }
+                }
+            }
+
+            // Range selected in the photo/magnetic overlay. The range is
+            // retained or cleared after upload according to the user's choice.
+            MapPolygon {
+                visible: _root.photoPlanPolygon.length >= 3
+                path: _root.photoPlanPolygon
+                color: Qt.rgba(0.0, 0.0, 1.0, 0.10)
+                border.width: 0
+                opacity: 1.0
+                z: 999998
+            }
+
+            MapItemView {
+                model: _root.photoPlanDashSegments
+                delegate: MapPolyline {
+                    path: modelData
+                    line.color: Qt.rgba(0.86, 0.12, 0.12, 0.90)
+                    line.width: 1.1
+                    opacity: 1.0
+                    z: 999999
+                }
+            }
+
+            // Center selected in the photo/magnetic overlay. It is deliberately
+            // shown only in Plan View and disappears after a successful upload.
+            MapQuickItem {
+                id: photoPlanCenterMarker
+                visible: _root.photoPlanCenter !== null && _root.photoPlanCenter !== undefined &&
+                         _root.photoPlanCenter.isValid
+                coordinate: _root.photoPlanCenter || QtPositioning.coordinate()
+                anchorPoint.x: sourceItem.width / 2
+                anchorPoint.y: 9
+                // This is an editor overlay, not a mission item. Keep it above
+                // all mission paths, waypoint circles and vehicle markers.
+                z: 999999
+                opacity: 0.9
+
+                sourceItem: Item {
+                    width: 260
+                    height: 40
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 0
+                        width: 18
+                        height: 18
+                        radius: 9
+                        color: "#E53935"
+                        border.width: 2
+                        border.color: "#FFFFFF"
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 22
+                        radius: 4
+                        color: Qt.rgba(1, 1, 1, 0.94)
+                        border.width: 1
+                        border.color: "#C9D5E2"
+                        width: photoPlanLabel.implicitWidth + 14
+                        height: photoPlanLabel.implicitHeight + 7
+                        QGCLabel {
+                            id: photoPlanLabel
+                            anchors.centerIn: parent
+                            text: _root.photoPlanCoordinateText
+                            color: "#17324D"
+                            font.family: "Times New Roman"
+                            font.bold: true
+                            font.pointSize: ScreenTools.smallFontPointSize * 0.85
+                        }
+                    }
                 }
             }
 

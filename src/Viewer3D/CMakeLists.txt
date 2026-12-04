@@ -3,6 +3,8 @@
 # 3D visualization with terrain and city geometry
 # ============================================================================
 
+
+
 target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
         Viewer3DManager.cc
@@ -37,6 +39,41 @@ set_source_files_properties(Viewer3DQml/Models3D/Shaders/earthMaterial.frag PROP
 set_source_files_properties(Viewer3DQml/Models3D/Shaders/earthMaterial.vert PROPERTIES QT_RESOURCE_ALIAS ShaderVertex/earthMaterial.vert)
 set_source_files_properties(Viewer3DQml/Models3D/Viewer3DModel.qml PROPERTIES QT_RESOURCE_ALIAS Models3D/Viewer3DModel.qml)
 
+set(VIEWER3D_QML_FILES
+    Viewer3DQml/Models3D/CameraLightModel.qml
+    Viewer3DQml/Models3D/Viewer3DCameraControls.qml
+    Viewer3DQml/Models3D/Viewer3DModel.qml
+    Viewer3DQml/Models3D/Viewer3DHUD.qml
+    Viewer3DQml/Models3D/Viewer3DScaleBar.qml
+    Viewer3DQml/Drones/DronePart.qml
+    Viewer3DQml/Drones/AnimatedPropeller.qml
+    Viewer3DQml/Drones/DroneModelDjiF450.qml
+    Viewer3DQml/Models3D/Viewer3DVehicleItems.qml
+    Viewer3DQml/Viewer3DShowAction.qml
+)
+set(VIEWER3D_QML_IMPORTS
+    QtPositioning
+    QtQuick
+    QtQuick3D
+    QtQuick3D.Helpers
+)
+if(QGC_ENABLE_CESIUM_3D)
+    list(APPEND VIEWER3D_QML_FILES Viewer3DQml/Models3D/CesiumView.qml)
+    list(APPEND VIEWER3D_QML_FILES Viewer3DQml/Models3D/AmapView.qml)
+    list(APPEND VIEWER3D_QML_FILES Viewer3DQml/Models3D/OfflineView.qml)
+    list(APPEND VIEWER3D_QML_IMPORTS QtWebEngine)
+    set_source_files_properties(Amap/index.html PROPERTIES QT_RESOURCE_ALIAS "index.html")
+    set_source_files_properties(Amap/terrain.js PROPERTIES QT_RESOURCE_ALIAS "terrain.js")
+    set_source_files_properties(Amap/drone.png PROPERTIES QT_RESOURCE_ALIAS "drone.png")
+    set_source_files_properties(Amap/sentinel.jpg PROPERTIES QT_RESOURCE_ALIAS "sentinel.jpg")
+    set_source_files_properties(Offline/index.html PROPERTIES QT_RESOURCE_ALIAS "offline/index.html")
+    set_source_files_properties(Offline/three.min.js PROPERTIES QT_RESOURCE_ALIAS "offline/three.min.js")
+    set_source_files_properties(Offline/terrain.js PROPERTIES QT_RESOURCE_ALIAS "offline/terrain.js")
+    set_source_files_properties(Offline/sentinel.jpg PROPERTIES QT_RESOURCE_ALIAS "offline/sentinel.jpg")
+    set_source_files_properties(Amap/qd01.jpg PROPERTIES QT_RESOURCE_ALIAS "qd01.jpg")
+    set_source_files_properties(Offline/qd01.jpg PROPERTIES QT_RESOURCE_ALIAS "offline/qd01.jpg")
+endif()
+
 qt_add_qml_module(Viewer3DModule
     URI QGroundControl.Viewer3D
     VERSION 1.0
@@ -48,16 +85,7 @@ qt_add_qml_module(Viewer3DModule
         Viewer3DGeoCoordinateType.h
         Viewer3DInstancing.cc
         Viewer3DInstancing.h
-    QML_FILES
-        Viewer3DQml/Models3D/CameraLightModel.qml
-        Viewer3DQml/Models3D/Viewer3DCameraControls.qml
-        Viewer3DQml/Models3D/Viewer3DModel.qml
-        Viewer3DQml/Models3D/Viewer3DScaleBar.qml
-        Viewer3DQml/Drones/DronePart.qml
-        Viewer3DQml/Drones/AnimatedPropeller.qml
-        Viewer3DQml/Drones/DroneModelDjiF450.qml
-        Viewer3DQml/Models3D/Viewer3DVehicleItems.qml
-        Viewer3DQml/Viewer3DShowAction.qml
+    QML_FILES ${VIEWER3D_QML_FILES}
     RESOURCES
         Viewer3DQml/Images/city_3d_map_icon.svg
         Viewer3DQml/Models3D/Shaders/earthMaterial.frag
@@ -76,11 +104,7 @@ qt_add_qml_module(Viewer3DModule
         Viewer3DQml/Drones/Djif450/DroneModel_propeller22_2/node.mesh
         Viewer3DQml/Drones/Djif450/DroneModel_Base_bottom_1/node.mesh
         Viewer3DQml/Drones/Djif450/DroneModel_Base_Top_1/node.mesh
-    IMPORTS
-        QtPositioning
-        QtQuick
-        QtQuick3D
-        QtQuick3D.Helpers
+    IMPORTS ${VIEWER3D_QML_IMPORTS}
 )
 
 target_link_libraries(Viewer3DModule
@@ -96,4 +120,37 @@ target_link_libraries(Viewer3DModule
         Qt6::Quick3D
 )
 
+if(QGC_ENABLE_CESIUM_3D)
+    target_link_libraries(Viewer3DModule PRIVATE Qt6::WebEngineQuick Qt6::WebChannel)
+endif()
+
 target_include_directories(Viewer3DModule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(QGC_ENABLE_CESIUM_3D)
+    # Ship Cesium as external files. Loading the page through file:// keeps
+    # Cesium workers/assets and the imported map under one local origin.
+    if(APPLE)
+        set(CESIUM_RUNTIME_DIR "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/../Resources/cesium")
+    else()
+        set(CESIUM_RUNTIME_DIR "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/cesium")
+    endif()
+    add_custom_target(cesium_runtime ALL
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/Cesium"
+            "${CESIUM_RUNTIME_DIR}"
+        COMMENT "Copying Cesium runtime files"
+    )
+    add_dependencies(${CMAKE_PROJECT_NAME} cesium_runtime)
+    qt_add_resources(${CMAKE_PROJECT_NAME} amap_resources
+        PREFIX "/amap"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/Amap/index.html" "${CMAKE_CURRENT_SOURCE_DIR}/Amap/terrain.js" "${CMAKE_CURRENT_SOURCE_DIR}/Amap/drone.png" "${CMAKE_CURRENT_SOURCE_DIR}/Amap/sentinel.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Amap/qd01.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/index.html"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/three.min.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/terrain.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/sentinel.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/qd01.jpg"
+    )
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE QGC_ENABLE_CESIUM_3D)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::WebEngineQuick)
+endif()

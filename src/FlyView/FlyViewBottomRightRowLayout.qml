@@ -16,6 +16,7 @@ RowLayout {
     FlyViewInstrumentPanel {
         id:                 instrumentPanel
         Layout.alignment:   Qt.AlignBottom
-        visible:            QGroundControl.corePlugin.options.flyView.showInstrumentPanel && _showSingleVehicleUI
+        visible:            QGroundControl.corePlugin.options.flyView.showInstrumentPanel && _showSingleVehicleUI &&
+                            QGCViewer3DManager.displayMode !== QGCViewer3DManager.View3D
     }
 }

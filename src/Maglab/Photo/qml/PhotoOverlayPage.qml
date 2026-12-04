@@ -52,14 +52,19 @@ Rectangle {
     property var surveyImageRouteLines: []
     readonly property var mapGeo: selectedMap() !== "" ? overlay.mapGeoInfo(selectedMap()) : ({})
     property int previewMode: 0          // 0 overlay, 1 magnetic map
+    property bool planningEnabled: false // top-level gate: allow plan controls
+    property bool planningActive: false  // preview switch: live center following
+    property bool planningPlanCreated: false
+    property bool keepPlanOverlay: false
+    property bool rangeSelectionEnabled: false
     property string manualMinValue: ""
     property string manualMaxValue: ""
 
     PhotoOverlayController { id: overlay }
     Handle { id: mapGenerator }
 
-    Component.onCompleted: refreshLists()
-    onVisibleChanged: if (visible) refreshLists()
+    Component.onCompleted: { refreshLists(); Qt.callLater(applyPhotoAgl) }
+    onVisibleChanged: if (visible) { refreshLists(); Qt.callLater(applyPhotoAgl) }
     onPreviewModeChanged: updateSurveyPreview()
 
     function refreshLists() {
@@ -86,6 +91,16 @@ Rectangle {
     function selectedMap() {
         if (importedMap.length > 0) return importedMap
         return mapIndex >= 0 && mapIndex < mapModel.length ? mapModel[mapIndex] : ""
+    }
+
+    function applyPhotoAgl() {
+        const photo = selectedPhoto()
+        if (photo === "") return
+        const value = overlay.readPhotoAgl(photo)
+        if (isFinite(value) && value > 0) {
+            overlay.heightAGL = value
+            captureStatus = qsTr("已从照片位姿读取 AGL：%1 m").arg(value.toFixed(2))
+        }
     }
 
     function generateFromData() {
@@ -172,41 +187,11 @@ Rectangle {
     }
 
     function updateSurveyPreview() {
-        surveyGeoPolygon = _rectanglePolygon(selectedCoordinate, surveyWidth, surveyHeight)
+        // Planning is performed by Plan View. Do not draw survey lines or a
+        // bounding polygon inside the photo/magnetic-map image.
+        surveyGeoPolygon = []
         surveyImagePolygon = []
-        if (previewMode === 0 && selectedPhoto() !== "" && surveyGeoPolygon.length >= 3) {
-            const pixels = []
-            for (let i = 0; i < surveyGeoPolygon.length; ++i) {
-                const geo = surveyGeoPolygon[i]
-                const pixel = overlay.geoToPixel(selectedPhoto(), geo.longitude, geo.latitude)
-                if (pixel.valid) pixels.push(Qt.point(pixel.x, pixel.y))
-            }
-            if (pixels.length === surveyGeoPolygon.length) {
-                surveyImagePolygon = pixels
-            }
-        }
-
         surveyImageRouteLines = []
-        if (previewMode === 0 && selectedPhoto() !== "" &&
-                selectedCoordinate && selectedCoordinate.isValid &&
-                surveyWidth > 0 && surveyHeight > 0 && surveySpacing > 0) {
-            const lines = []
-            const halfW = surveyWidth / 2
-            const halfH = surveyHeight / 2
-            const lineCount = Math.max(1, Math.ceil(surveyHeight / surveySpacing))
-            for (let i = 0; i <= lineCount; ++i) {
-                const north = selectedCoordinate.atDistanceAndAzimuth(
-                            -halfH + i * surveyHeight / lineCount, 0)
-                const west = north.atDistanceAndAzimuth(halfW, -90)
-                const east = north.atDistanceAndAzimuth(halfW, 90)
-                const p1 = overlay.geoToPixel(selectedPhoto(), west.longitude, west.latitude)
-                const p2 = overlay.geoToPixel(selectedPhoto(), east.longitude, east.latitude)
-                if (p1.valid && p2.valid) {
-                    lines.push([Qt.point(p1.x, p1.y), Qt.point(p2.x, p2.y)])
-                }
-            }
-            surveyImageRouteLines = lines
-        }
     }
 
     function _setClickedCoordinate(geo, text) {
@@ -237,23 +222,6 @@ Rectangle {
         _setClickedCoordinate(geo, mapCoordinateText)
     }
 
-    function requestSurveyPlan() {
-        if (!selectedCoordinate || !selectedCoordinate.isValid) {
-            captureStatus = qsTr("请先在照片或磁图上点击一个有效位置")
-            return
-        }
-        if (!(surveyWidth > 0) || !(surveyHeight > 0) || !(surveySpacing > 0)) {
-            captureStatus = qsTr("扫测宽高和间距必须大于 0")
-            return
-        }
-        updateSurveyPreview()
-        if (typeof mainWindow !== "undefined" && mainWindow) {
-            mainWindow.createSurveyPlan(selectedCoordinate, surveyWidth, surveyHeight, surveySpacing)
-        } else {
-            captureStatus = qsTr("无法打开航线规划页面")
-        }
-    }
-
     function selectSurveyRegion(x1, y1, x2, y2, width, height) {
         const p1 = previewMode === 0
                 ? overlay.pixelToGeo(selectedPhoto(), x1, y1)
@@ -265,7 +233,6 @@ Rectangle {
             captureStatus = qsTr("框选区域不在有效经纬度范围内")
             return
         }
-
         const center = QtPositioning.coordinate((p1.lat + p2.lat) / 2,
                                                 (p1.lon + p2.lon) / 2)
         const latSpan = Math.abs(p2.lat - p1.lat)
@@ -273,8 +240,6 @@ Rectangle {
         const midLatRad = center.latitude * Math.PI / 180
         surveyWidth = Math.max(1, lonSpan * 111320 * Math.cos(midLatRad))
         surveyHeight = Math.max(1, latSpan * 111320)
-        selectedCoordinate = center
-
         const north = center.atDistanceAndAzimuth(surveyHeight / 2, 0)
         const south = center.atDistanceAndAzimuth(surveyHeight / 2, 180)
         surveyGeoPolygon = [
@@ -283,7 +248,94 @@ Rectangle {
             south.atDistanceAndAzimuth(surveyWidth / 2,  90),
             south.atDistanceAndAzimuth(surveyWidth / 2, -90)
         ]
+        var projected = []
+        if (previewMode === 0 && selectedPhoto() !== "") {
+            for (var i = 0; i < surveyGeoPolygon.length; ++i) {
+                var pixel = overlay.geoToPixel(selectedPhoto(),
+                                              surveyGeoPolygon[i].longitude,
+                                              surveyGeoPolygon[i].latitude)
+                if (!pixel.valid) { projected = []; break; }
+                projected.push(Qt.point(pixel.x, pixel.y))
+            }
+        }
+        surveyImagePolygon = projected.length >= 3
+                ? projected
+                : [Qt.point(x1, y1), Qt.point(x2, y1), Qt.point(x2, y2), Qt.point(x1, y2)]
+        surveyImageRouteLines = []
+        root.planningPlanCreated = true
+        selectedCoordinate = center
         requestSurveyPlan()
+    }
+
+    function selectSurveyPolygon(points, imageWidth, imageHeight) {
+        if (!points || points.length < 3) return
+        var geoPoints = []
+        var lonSum = 0
+        var latSum = 0
+        for (var i = 0; i < points.length; ++i) {
+            const geo = overlay.pixelToGeo(selectedPhoto(), points[i].x, points[i].y)
+            if (!geo.valid) {
+                captureStatus = qsTr("框选区域不在有效经纬度范围内")
+                return
+            }
+            const coordinate = QtPositioning.coordinate(geo.lat, geo.lon)
+            geoPoints.push(coordinate)
+            lonSum += geo.lon
+            latSum += geo.lat
+        }
+        // Keep the exact drag geometry for the preview; do not round-trip it
+        // through a geodesic rectangle, which was causing the box to jump.
+        surveyImagePolygon = points.slice(0)
+        surveyGeoPolygon = geoPoints
+        selectedCoordinate = QtPositioning.coordinate(latSum / geoPoints.length,
+                                                      lonSum / geoPoints.length)
+        surveyWidth = Math.max(1, geoPoints[0].distanceTo(geoPoints[1]))
+        surveyHeight = Math.max(1, geoPoints[1].distanceTo(geoPoints[2]))
+        root.planningPlanCreated = true
+        requestSurveyPlan()
+    }
+
+    function requestSurveyPlan() {
+        if (!planningEnabled) {
+            captureStatus = qsTr("请先开启航点规划，避免误触")
+            root.planningActive = false
+            return
+        }
+        if (!selectedCoordinate || !selectedCoordinate.isValid) {
+            captureStatus = qsTr("请先在照片或磁图上点击一个有效位置")
+            return
+        }
+        if (!(surveyWidth > 0) || !(surveyHeight > 0) || !(surveySpacing > 0)) {
+            captureStatus = qsTr("扫测宽高和间距必须大于 0")
+            return
+        }
+        const windowRef = (typeof mainWindow !== "undefined" && mainWindow)
+                        ? mainWindow
+                        : (typeof globals !== "undefined" ? globals.mainWindow : null)
+        if (windowRef && typeof windowRef.createSurveyPlan === "function") {
+            windowRef.createSurveyPlan(selectedCoordinate, surveyWidth, surveyHeight, surveySpacing,
+                                       surveyGeoPolygon, keepPlanOverlay)
+        } else {
+            captureStatus = qsTr("无法打开航线规划页面")
+        }
+    }
+
+
+    onSelectedCoordinateChanged: {
+        if (root.planningEnabled && root.planningActive &&
+                selectedCoordinate && selectedCoordinate.isValid) {
+            const windowRef = (typeof mainWindow !== "undefined" && mainWindow)
+                            ? mainWindow
+                            : (typeof globals !== "undefined" ? globals.mainWindow : null)
+            if (windowRef && typeof windowRef.updatePhotoPlanCenter === "function") {
+                if (!root.planningPlanCreated) {
+                    root.planningPlanCreated = true
+                    root.requestSurveyPlan()
+                } else {
+                    windowRef.updatePhotoPlanCenter(selectedCoordinate, surveyGeoPolygon, keepPlanOverlay)
+                }
+            }
+        }
     }
 
     Connections {
@@ -307,7 +359,8 @@ Rectangle {
             importedMap = mapGenerator.magmapFilePath
             captureStatus = qsTr("磁图已生成，正在叠加…")
             overlay.generate(selectedPhoto(), mapGenerator.magmapFilePath,
-                             mapGenerator.mapMinValue, mapGenerator.mapMaxValue)
+                             mapGenerator.mapMinValue, mapGenerator.mapMaxValue,
+                             selectedData())
         }
         function onErrorStringChanged() {
             if (mapGenerator.errorString.length > 0) captureStatus = mapGenerator.errorString
@@ -399,6 +452,31 @@ Rectangle {
                 QGCButton { text: qsTr("拍摄照片"); primary: true; enabled: videoManager.hasVideo && !overlay.busy; onClicked: capturePhoto() }
                 QGCButton { text: qsTr("导入任务包"); onClicked: bundleDialog.openForLoad() }
                 QGCButton { text: qsTr("刷新"); onClicked: refreshLists() }
+                RowLayout {
+                    spacing: 5
+                    QGCLabel { text: qsTr("航点规划"); color: root._muted }
+                    Switch {
+                        checked: root.planningEnabled
+                        onToggled: {
+                            root.planningEnabled = checked
+                            if (!checked) {
+                                root.planningActive = false
+                                root.planningPlanCreated = false
+                                root.rangeSelectionEnabled = false
+                                previewView.regionSelectionActive = false
+                            }
+                            previewView.regionSelectionActive = false
+                            captureStatus = checked
+                                    ? qsTr("航点规划已开启：可打开规划扫测")
+                                    : qsTr("航点规划已关闭")
+                        }
+                    }
+                    QGCCheckBox {
+                        text: qsTr("上传后保留范围")
+                        checked: root.keepPlanOverlay
+                        onClicked: root.keepPlanOverlay = checked
+                    }
+                }
             }
         }
 
@@ -428,7 +506,11 @@ Rectangle {
                             Layout.fillWidth: true
                             model: photoModel
                             currentIndex: photoIndex
-                            onActivated: (index) => { importedPhoto = ""; photoIndex = index }
+                            onActivated: (index) => {
+                                importedPhoto = ""
+                                photoIndex = index
+                                applyPhotoAgl()
+                            }
                         }
                         FieldLabel { text: qsTr("磁测数据") }
                         QGCComboBox {
@@ -495,6 +577,13 @@ Rectangle {
                         QGCButton {
                             Layout.columnSpan: 2
                             Layout.fillWidth: true
+                            text: qsTr("从照片位姿读取 AGL")
+                            enabled: selectedPhoto() !== ""
+                            onClicked: applyPhotoAgl()
+                        }
+                        QGCButton {
+                            Layout.columnSpan: 2
+                            Layout.fillWidth: true
                             text: qsTr("从航磁数据读取 AGL")
                             enabled: selectedData() !== ""
                             onClicked: {
@@ -556,8 +645,28 @@ Rectangle {
                         QGCButton { text: qsTr("磁图"); primary: previewMode === 1; onClicked: previewMode = 1 }
                         Item { Layout.fillWidth: true }
 
+                        QGCButton {
+                            text: qsTr("复原")
+                            onClicked: previewView.resetView()
+                            ToolTip.visible: hovered && !ScreenTools.isMobile
+                            ToolTip.text: qsTr("恢复完整照片显示")
+                        }
+                        Slider {
+                            Layout.preferredWidth: 150
+                            from: previewView.fitZoom
+                            to: previewView.fitZoom * previewView.maxZoomFactor
+                            value: previewView.zoom
+                            onMoved: previewView.zoom = value
+                        }
+                        QGCLabel {
+                            text: Math.round(previewView.zoom / Math.max(0.0001, previewView.fitZoom) * 100) + "%"
+                            color: root._muted
+                            font.family: "Times New Roman"
+                            font.bold: true
+                        }
                         Button {
                             id: resetPreviewButton
+                            visible: false
                             width: 40
                             height: 40
                             padding: 0
@@ -622,8 +731,16 @@ Rectangle {
                             primary: true
                             enabled: overlay.hasPreview && !overlay.busy
                             onClicked: {
-                                const path = overlay.saveOutput()
-                                if (path.length > 0) captureStatus = qsTr("已保存叠加图：%1").arg(path)
+                                // Save the actual rendered preview so axes,
+                                // labels, colour bar, legend and route match
+                                // the screen exactly (including current zoom).
+                                if (!overlay.hasPreview) return
+                                previewView.captureFrame = true
+                                previewView.grabToImage(function(result) {
+                                    previewView.captureFrame = false
+                                    const path = overlay.savePreviewImage(result.image)
+                                    if (path.length > 0) captureStatus = qsTr("已保存 300 DPI 叠加图：%1").arg(path)
+                                })
                             }
                         }
                     }
@@ -641,24 +758,39 @@ Rectangle {
                                       : Qt.size(0, 0)
                         emptyText: previewMode === 0 ? qsTr("生成预览后在此显示") : qsTr("选择磁图后在此预览")
                         coordinateText: previewMode === 0 ? overlayCoordinateText : mapCoordinateText
-                        coordinateActionText: root.selectedCoordinate.isValid ? qsTr("规划扫测") : ""
-                        secondaryCoordinateActionText: qsTr("框选扫测")
+                        coordinateActionText: root.planningEnabled && root.selectedCoordinate.isValid ? qsTr("规划扫测") : ""
+                        planningEnabled: root.planningEnabled
+                        planningActive: root.planningActive
+                        onPlanningToggled: (enabled) => {
+                            root.planningActive = enabled
+                            if (enabled && root.selectedCoordinate.isValid) {
+                                root.planningPlanCreated = true
+                                root.requestSurveyPlan()
+                            } else if (!enabled) {
+                                root.planningPlanCreated = false
+                            }
+                        }
+                        secondaryCoordinateActionText: qsTr("圈选范围")
                         surveyGeoPolygon: root.surveyGeoPolygon
                         surveyImagePolygon: root.surveyImagePolygon
                         surveyImageRouteLines: root.surveyImageRouteLines
                         onCoordinateActionClicked: requestSurveyPlan()
-                        onSecondaryCoordinateActionClicked: {
-                            if (previewMode === 0 && selectedPhoto() === "") {
-                                captureStatus = qsTr("请先选择照片")
-                            } else if (previewMode === 1 && selectedMap() === "") {
-                                captureStatus = qsTr("请先选择磁图")
-                            } else {
+                        rangeSelectionEnabled: root.rangeSelectionEnabled
+                        onRangeSelectionToggled: (enabled) => {
+                            if (enabled && root.planningEnabled) {
+                                root.rangeSelectionEnabled = true
                                 previewView.regionSelectionActive = true
-                                captureStatus = qsTr("在预览图上拖动框选扫测区域")
+                                captureStatus = qsTr("在预览图上拖动圈选范围")
+                            } else {
+                                root.rangeSelectionEnabled = false
+                                previewView.regionSelectionActive = false
                             }
                         }
-                        onRegionSelected: (x1, y1, x2, y2, width, height) =>
-                            selectSurveyRegion(x1, y1, x2, y2, width, height)
+                        onSelectionCommitted: (points, width, height) => {
+                            // Keep the range-selection toggle on so the user can
+                            // continue moving/resizing/rotating the same box.
+                            selectSurveyPolygon(points, width, height)
+                        }
                         showGeo: previewMode === 0 ? overlay.hasPreview : selectedMap() !== ""
                         geoMinLon: previewMode === 0 ? overlay.geoMinLon : (mapGeo.minLon || 0)
                         geoMaxLon: previewMode === 0 ? overlay.geoMaxLon : (mapGeo.maxLon || 0)
@@ -667,6 +799,7 @@ Rectangle {
                         mapMinValue: previewMode === 0 ? overlay.mapMinValue : (mapGeo.hasRange ? mapGeo.minValue : 0)
                         mapMaxValue: previewMode === 0 ? overlay.mapMaxValue : (mapGeo.hasRange ? mapGeo.maxValue : 0)
                         metersPerPixel: previewMode === 0 ? overlay.metersPerPixel : (mapGeo.metersPerPixel || 0)
+                        trajectoryPoints: previewMode === 0 ? overlay.trajectoryPoints : []
                         onImageClicked: (x, y, width, height) => {
                             if (previewMode === 0) updateOverlayCoordinate(x, y, width, height)
                             else updateMapCoordinate(x, y, width, height)
@@ -698,7 +831,12 @@ Rectangle {
         title: qsTr("导入照片")
         folder: MagLabPaths.photoDir()
         nameFilters: [qsTr("图片 (*.jpg *.jpeg *.png)"), qsTr("所有文件 (*)")]
-        onAcceptedForLoad: (file) => { importedPhoto = file; captureStatus = qsTr("已导入照片：%1").arg(file); close() }
+        onAcceptedForLoad: (file) => {
+            importedPhoto = file
+            applyPhotoAgl()
+            captureStatus = qsTr("已导入照片：%1").arg(file)
+            close()
+        }
     }
     QGCFileDialog {
         id: poseDialog

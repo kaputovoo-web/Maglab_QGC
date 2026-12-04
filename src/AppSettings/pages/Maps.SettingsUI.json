@@ -26,6 +26,56 @@
             ]
         },
         {
+            "heading": "3D Map",
+            "keywords": ["3d map", "cesium", "webengine", "offline 3d"],
+            "headingDescription": "qsTr(\"Select the 3D map backend, AMap key and offline Cesium data\")",
+            "controls": [
+                {
+                    "setting": "viewer3DSettings.map3DMode"
+                },
+                {
+                    "setting": "viewer3DSettings.amapKeyLabel"
+                },
+                {
+                    "setting": "viewer3DSettings.amapKey"
+                },
+                {
+                    "setting": "viewer3DSettings.amapSecurityCode"
+                },
+                {
+                    "setting": "viewer3DSettings.amapTerrainScale"
+                },
+                {
+                    "setting": "viewer3DSettings.amapTerrainOpacity"
+                },
+                {
+                    "setting": "viewer3DSettings.amapFollowHeading"
+                },
+                {
+                    "setting": "viewer3DSettings.amapDemVerticalOffset"
+                },
+                {
+                    "setting": "viewer3DSettings.amapTerrainMode"
+                },
+                {
+                    "setting": "viewer3DSettings.amapTiandituKey"
+                },
+                {
+                    "setting": "viewer3DSettings.cesiumMapPath",
+                    "control": "browse",
+                    "showWhen": "!ScreenTools.isMobile",
+                    "properties": {
+                        "selectFolder": true
+                    }
+                },
+                {
+                    "setting": "viewer3DSettings.cesiumMapPath",
+                    "control": "textfield",
+                    "showWhen": "ScreenTools.isMobile"
+                }
+            ]
+        },
+        {
             "heading": "Tokens",
             "keywords": ["token", "api key", "tianditu", "mapbox", "esri", "vworld", "openaip"],
             "headingDescription": "qsTr(\"Allows access to additional providers\")",

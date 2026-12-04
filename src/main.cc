@@ -4,6 +4,10 @@
 #include "QGCLoggingCategory.h"
 #include "Platform.h"
 
+#ifdef QGC_ENABLE_CESIUM_3D
+    #include <QtWebEngineQuick/QtWebEngineQuick>
+#endif
+
 #ifdef QGC_UNITTEST_BUILD
     #include "UnitTestList.h"
 #endif
@@ -17,6 +21,12 @@ int main(int argc, char *argv[])
     if (const auto exitCode = QGCCommandLineParser::handleParseResult(args)) {
         return *exitCode;
     }
+
+#ifdef QGC_ENABLE_CESIUM_3D
+    // Qt WebEngine must be initialized before QGuiApplication is constructed.
+    // The Cesium view itself is still created lazily only inside 3D View.
+    QtWebEngineQuick::initialize();
+#endif
 
     // --- Platform initialization ---
     if (const auto exitCode = Platform::initialize(argc, argv, args)) {

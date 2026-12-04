@@ -116,6 +116,16 @@ option(QGC_NO_SERIAL_LINK "Disable serial port communication" OFF)
 
 option(QGC_ENABLE_GST_VIDEOSTREAMING "Enable GStreamer video backend" ON)
 
+# Optional CesiumJS backend for the 3D View. Kept desktop-only; Android
+# builds and the normal 2D/3D map paths must not depend on WebEngine.
+if(ANDROID OR IOS)
+    set(_qgc_cesium_default OFF)
+else()
+    set(_qgc_cesium_default ON)
+endif()
+option(QGC_ENABLE_CESIUM_3D "Enable the optional CesiumJS 3D backend" ${_qgc_cesium_default})
+unset(_qgc_cesium_default)
+
 # ============================================================================
 # MAVLink Configuration
 # ============================================================================

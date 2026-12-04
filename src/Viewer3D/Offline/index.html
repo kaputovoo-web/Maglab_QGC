@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MagLab Offline 3D Terrain</title>
+<style>
+html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#07131d}
+#status{position:absolute;left:12px;bottom:12px;z-index:2;color:#dbeafe;font:13px 'Times New Roman',serif;background:rgba(0,0,0,.55);padding:5px 9px;border-radius:4px}
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="status">MagLab offline terrain loading…</div>
+<script src="three.min.js"></script>
+<script src="terrain.js"></script>
+<script>
+(function () {
+    var status = document.getElementById('status');
+    var terrain = window.maglabTerrain;
+    if (!terrain) { status.textContent = 'Offline DEM data missing'; return; }
+
+    var params = new URLSearchParams(window.location.search);
+    function numberParam(name, fallback) {
+        var value = Number(params.get(name));
+        return isFinite(value) ? value : fallback;
+    }
+    var heightScale = numberParam('heightScale', 1.5);
+    var terrainOpacity = numberParam('terrainOpacity', 0.55);
+    var demVerticalOffset = numberParam('demVerticalOffset', 0);
+    var terrainMode = Number(params.get('terrainMode'));
+    if (!isFinite(terrainMode)) terrainMode = 2;
+    var fovVisible = params.get('fovVisible') !== 'false';
+    var fovVertical = numberParam('fovVertical', 71);
+    var fovHorizontal = numberParam('fovHorizontal', 45);
+    var fovOpacity = numberParam('fovOpacity', 0.22);
+    if (terrainMode === 2) {
+        terrain.centerLon = 120.0;
+        terrain.centerLat = 35.95;
+    }
+    var centerLon = terrain.centerLon || (terrain.minLon + terrain.maxLon) * 0.5;
+    var centerLat = terrain.centerLat || (terrain.minLat + terrain.maxLat) * 0.5;
+    var centerMetersPerLon = 111320 * Math.cos(centerLat * Math.PI / 180);
+    var metersPerLat = 111320;
+
+    var scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x8ec9e8);
+    scene.fog = new THREE.Fog(0x8ec9e8, 18000, 70000);
+    var camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 5, 120000);
+    // The DEM/Three.js scene is Z-up, while Three.js cameras default to Y-up.
+    // Without this the terrain is rendered as a near-vertical wall after a
+    // center/follow operation.
+    camera.up.set(0, 0, 1);
+    var renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.getElementById('view').appendChild(renderer.domElement);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    var sun = new THREE.DirectionalLight(0xdff5ff, 1.0);
+    sun.position.set(-8000, -6000, 10000);
+    scene.add(sun);
+    var fill = new THREE.DirectionalLight(0x5fc7e8, 0.35);
+    fill.position.set(9000, 7000, 4000);
+    scene.add(fill);
+
+    function lngLatToLocal(lon, lat) {
+        return {
+            x: (lon - centerLon) * centerMetersPerLon,
+            y: (lat - centerLat) * metersPerLat
+        };
+    }
+    function terrainElevationAt(lon, lat) {
+        var n = terrain.width;
+        var m = terrain.height;
+        var col = Math.max(0, Math.min(n - 1, Math.round((lon - terrain.minLon) / (terrain.maxLon - terrain.minLon) * (n - 1))));
+        var row = Math.max(0, Math.min(m - 1, Math.round((terrain.maxLat - lat) / (terrain.maxLat - terrain.minLat) * (m - 1))));
+        return terrain.values[row][col] + demVerticalOffset;
+    }
+    function terrainZ(alt) {
+        return alt * heightScale;
+    }
+    function makeTerrainGeometry() {
+        var n = terrain.width;
+        var m = terrain.height;
+        var positions = [], colors = [], uvs = [], indices = [];
+        for (var row = 0; row < m; row++) {
+            var lat = terrain.maxLat - (terrain.maxLat - terrain.minLat) * row / (m - 1);
+            for (var col = 0; col < n; col++) {
+                var lon = terrain.minLon + (terrain.maxLon - terrain.minLon) * col / (n - 1);
+                var local = lngLatToLocal(lon, lat);
+                var rawElevation = terrain.values[row][col];
+                var elevation = rawElevation + demVerticalOffset;
+                positions.push(local.x, local.y, elevation * heightScale);
+                var t = (rawElevation - terrain.minElevation) / Math.max(1, terrain.maxElevation - terrain.minElevation);
+                var color = new THREE.Color();
+                color.setHSL(0.30 - 0.12 * t, 0.42, 0.34 + 0.18 * t);
+                colors.push(color.r, color.g, color.b);
+                uvs.push(col / (n - 1), 1 - row / (m - 1));
+            }
+        }
+        for (var r = 0; r < m - 1; r++) {
+            for (var c = 0; c < n - 1; c++) {
+                var a = r * n + c, b = a + 1, cc = a + n, d = cc + 1;
+                indices.push(a, cc, b, b, cc, d);
+            }
+        }
+        var geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+        geometry.setIndex(indices);
+        geometry.computeVertexNormals();
+        return geometry;
+    }
+
+    var terrainGeometry = makeTerrainGeometry();
+    var terrainMaterial = new THREE.MeshPhongMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: terrainOpacity,
+        depthTest: true,
+        depthWrite: true
+    });
+    var terrainMesh = new THREE.Mesh(terrainGeometry, terrainMaterial);
+    scene.add(terrainMesh);
+
+    var target = new THREE.Vector3(0, 0, 0);
+    var cameraYaw = 0;
+    var cameraPitch = 55 * Math.PI / 180;
+    var requestedZoom = Number(params.get('zoom'));
+    if (!isFinite(requestedZoom)) requestedZoom = 17;
+    var cameraDistance = Math.max(400, 9000 * Math.pow(2, 11 - requestedZoom));
+    var followVehicle = false;
+    var lastVehicle = null;
+    var vehicleGroup = null;
+    var fovGroup = null;
+    var fovMesh = null;
+    var routeGroup = null;
+    var routeLinePoints = [];
+    var routePointSeqs = [];
+    var routeTubeGroup = null;
+    var routeMarkers = [];
+    var groundMarkers = [];
+    var routePositions = [];
+    var routeProgressIndex = -1;
+    var currentWaypoint = -1;
+
+    function cameraUpdate() {
+        var horizontal = cameraDistance * Math.cos(cameraPitch);
+        camera.position.set(
+            target.x + Math.sin(cameraYaw) * horizontal,
+            target.y - Math.cos(cameraYaw) * horizontal,
+            target.z + cameraDistance * Math.sin(cameraPitch));
+        camera.lookAt(target);
+    }
+    cameraUpdate();
+
+    var drag = false, dragX = 0, dragY = 0;
+    renderer.domElement.addEventListener('pointerdown', function (e) {
+        drag = true; dragX = e.clientX; dragY = e.clientY;
+        renderer.domElement.setPointerCapture(e.pointerId);
+        if (followVehicle) {
+            followVehicle = false;
+            console.log('MAGLAB_FOLLOW:false');
+        }
+    });
+    renderer.domElement.addEventListener('pointerup', function (e) {
+        drag = false;
+        try { renderer.domElement.releasePointerCapture(e.pointerId); } catch (e) {}
+    });
+    renderer.domElement.addEventListener('pointermove', function (e) {
+        if (!drag) return;
+        cameraYaw -= (e.clientX - dragX) * 0.005;
+        cameraPitch = Math.max(12 * Math.PI / 180, Math.min(82 * Math.PI / 180, cameraPitch + (e.clientY - dragY) * 0.004));
+        dragX = e.clientX; dragY = e.clientY;
+        cameraUpdate();
+    });
+    renderer.domElement.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        cameraDistance = Math.max(300, Math.min(50000, cameraDistance * (1 + e.deltaY * 0.001)));
+        cameraUpdate();
+    }, { passive: false });
+    renderer.domElement.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+    function setTargetFromVehicle() {
+        if (!lastVehicle) return;
+        target.set(lastVehicle.x, lastVehicle.y, lastVehicle.z);
+        if (followVehicle) {
+            cameraYaw = -lastVehicle.heading * Math.PI / 180;
+        }
+        cameraUpdate();
+    }
+    function centerVehicle() {
+        if (!lastVehicle) return;
+        target.set(lastVehicle.x, lastVehicle.y, lastVehicle.z);
+        if (followVehicle) cameraYaw = -lastVehicle.heading * Math.PI / 180;
+        cameraUpdate();
+    }
+    function setFollowVehicle(enabled) {
+        followVehicle = !!enabled;
+        if (followVehicle) centerVehicle();
+    }
+
+    function addTextureOverlay(geometry) {
+        var size = 2048;
+        var canvas = document.createElement('canvas');
+        canvas.width = canvas.height = size;
+        var ctx = canvas.getContext('2d');
+        var image = new Image();
+        image.onload = function () {
+            var west = 119.849853499, east = 120.256347640, south = 35.648372913, north = 35.942439495;
+            var x0 = (west - terrain.minLon) / (terrain.maxLon - terrain.minLon) * size;
+            var x1 = (east - terrain.minLon) / (terrain.maxLon - terrain.minLon) * size;
+            var y0 = (terrain.maxLat - north) / (terrain.maxLat - terrain.minLat) * size;
+            var y1 = (terrain.maxLat - south) / (terrain.maxLat - terrain.minLat) * size;
+            ctx.drawImage(image, x0, y0, x1 - x0, y1 - y0);
+            var texture = new THREE.CanvasTexture(canvas);
+            texture.encoding = THREE.sRGBEncoding;
+            var material = new THREE.MeshPhongMaterial({
+                map: texture,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: 0.96,
+                depthTest: true,
+                depthWrite: false,
+                polygonOffset: true,
+                polygonOffsetFactor: -1
+            });
+            var mesh = new THREE.Mesh(geometry, material);
+            mesh.renderOrder = 1;
+            scene.add(mesh);
+        };
+        image.src = new URL('qd01.jpg', window.location.href).href;
+    }
+    if (terrainMode > 0) addTextureOverlay(terrainGeometry);
+
+    function localPoint(lon, lat, alt) {
+        var p = lngLatToLocal(lon, lat);
+        return new THREE.Vector3(p.x, p.y, alt * heightScale);
+    }
+    function resolveRouteAltitude(p) {
+        var raw = Number(p.rawAlt);
+        if ((Number(p.frame) === 3 || Number(p.frame) === 4) && isFinite(raw)) {
+            return terrainElevationAt(p.lon, p.lat) + raw;
+        }
+        return Number(p.alt);
+    }
+    function makeWaypointMarker(position) {
+        return new THREE.Mesh(
+            new THREE.SphereGeometry(11, 20, 16),
+            new THREE.MeshPhongMaterial({
+                color: 0x29b6f6, emissive: 0x06263a, shininess: 90,
+                transparent: true, opacity: 0.62, depthTest: false
+            }));
+    }
+    function rebuildRouteTubes() {
+        if (!routeGroup) return;
+        if (routeTubeGroup) { routeGroup.remove(routeTubeGroup); routeTubeGroup = null; }
+        if (routeLinePoints.length < 2) return;
+        routeTubeGroup = new THREE.Group();
+        var split = routeProgressIndex;
+        function addTube(points, color, emissive) {
+            if (points.length < 2) return;
+            var curve = new THREE.CatmullRomCurve3(points);
+            var tube = new THREE.Mesh(
+                new THREE.TubeGeometry(curve, Math.min(512, Math.max(12, points.length * 2)), 2.5, 8, false),
+                new THREE.MeshPhongMaterial({ color: color, emissive: emissive, shininess: 80, transparent: true, opacity: 0.9, depthTest: false }));
+            tube.renderOrder = 19;
+            routeTubeGroup.add(tube);
+        }
+        if (split >= 1) addTube(routeLinePoints.slice(0, split + 1), 0x43a047, 0x0b2a12);
+        var start = split >= 0 ? split : 0;
+        if (start < routeLinePoints.length - 1) addTube(routeLinePoints.slice(start), 0x29b6f6, 0x00344d);
+        routeGroup.add(routeTubeGroup);
+    }
+    function setRouteWgs84(points) {
+        if (routeGroup) { scene.remove(routeGroup); routeGroup = null; }
+        routeMarkers = []; groundMarkers = []; routeLinePoints = []; routePointSeqs = []; routeTubeGroup = null; routePositions = []; routeProgressIndex = -1;
+        points = points || [];
+        if (!points.length) { renderer.render(scene, camera); return; }
+        routeGroup = new THREE.Group();
+        for (var i = 0; i < points.length; i++) {
+            var p = points[i];
+            var alt = resolveRouteAltitude(p);
+            if (!isFinite(alt)) alt = 0;
+            var pos = localPoint(p.lon, p.lat, alt);
+            routeLinePoints.push(pos);
+            routePointSeqs.push(Number(p.seq));
+            var marker = makeWaypointMarker(pos);
+            marker.position.copy(pos);
+            marker.renderOrder = 20;
+            marker.userData.waypointSeq = Number(p.seq);
+            marker.userData.routeIndex = i;
+            routePositions.push(new THREE.Vector3(pos.x, pos.y, pos.z));
+            routeMarkers.push(marker);
+            routeGroup.add(marker);
+            var ground = terrainElevationAt(p.lon, p.lat) * heightScale;
+            var top = pos.z;
+            if (Math.abs(top - ground) > 1) {
+                var material = new THREE.MeshPhongMaterial({ color: 0x9ee7ff, emissive: 0x0b3a4a, transparent: true, opacity: 0.65, depthTest: false });
+                var length = top - ground, dash = 7, gap = 5, cursor = 0;
+                while (cursor < length) {
+                    var h = Math.min(dash, length - cursor);
+                    var seg = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, h, 6), material);
+                    seg.rotation.x = Math.PI / 2;
+                    seg.position.set(pos.x, pos.y, top - cursor - h / 2);
+                    seg.renderOrder = 18;
+                    routeGroup.add(seg);
+                    cursor += dash + gap;
+                }
+            }
+            var groundMarker = new THREE.Mesh(
+                new THREE.SphereGeometry(9, 16, 12),
+                new THREE.MeshPhongMaterial({ color: 0xff9f43, emissive: 0x4a2000, shininess: 70, transparent: true, opacity: 0.78, depthTest: false }));
+            groundMarker.position.set(pos.x, pos.y, ground);
+            groundMarker.userData.waypointSeq = Number(p.seq);
+            groundMarker.userData.routeIndex = i;
+            groundMarkers.push(groundMarker);
+            routeGroup.add(groundMarker);
+        }
+        scene.add(routeGroup);
+        updateWaypointStates();
+        renderer.render(scene, camera);
+    }
+        function updateRouteProgress(x, y) {
+        if (!routePositions.length) return;
+        // Start at route index 0 (home). Only advance to the next waypoint
+        // when the vehicle is physically close to it. This prevents a dense
+        // survey route from turning the whole path green at mission start.
+        if (routeProgressIndex < 0) routeProgressIndex = 0;
+        if (routeProgressIndex >= routePositions.length - 1) return;
+        var next = routeProgressIndex + 1;
+        var p = routePositions[next];
+        var dx = p.x - x, dy = p.y - y;
+        if (dx * dx + dy * dy < 30 * 30) {
+            routeProgressIndex = next;
+        }
+    }
+
+    function updateWaypointStates() {
+        for (var i = 0; i < routeMarkers.length; i++) {
+            var marker = routeMarkers[i], routeIndex = marker.userData.routeIndex;
+            var passed = routeProgressIndex >= 0 && routeIndex < routeProgressIndex;
+            var current = routeProgressIndex >= 0 && routeIndex === routeProgressIndex;
+            marker.material.color.setHex(passed ? 0x43a047 : (current ? 0xffb300 : 0x29b6f6));
+            marker.material.emissive.setHex(passed ? 0x0b2a12 : (current ? 0x3a2600 : 0x06263a));
+            marker.scale.setScalar(current ? 1.35 : 1.0);
+        }
+        for (var g = 0; g < groundMarkers.length; g++) {
+            var gm = groundMarkers[g], gIndex = gm.userData.routeIndex;
+            var gPassed = routeProgressIndex >= 0 && gIndex < routeProgressIndex;
+            var gCurrent = routeProgressIndex >= 0 && gIndex === routeProgressIndex;
+            var gColor = gPassed ? 0x43a047 : (gCurrent ? 0xffb300 : 0xff9f43);
+            gm.material.color.setHex(gColor);
+        }
+    }
+    function setCurrentWaypoint(index) {
+        currentWaypoint = Number(index);
+        updateWaypointStates();
+        rebuildRouteTubes();
+        renderer.render(scene, camera);
+    }
+    function makeFovMaterial() {
+        var material = new THREE.MeshPhongMaterial({
+            color: 0xb34cff, emissive: 0x3a0060, shininess: 40,
+            transparent: true, opacity: fovOpacity, side: THREE.DoubleSide,
+            depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending
+        });
+        material.userData.fovDepth = { value: 1.0 };
+        material.onBeforeCompile = function (shader) {
+            shader.uniforms.uFovDepth = material.userData.fovDepth;
+            shader.vertexShader = 'varying float vFovFade;\nuniform float uFovDepth;\n' + shader.vertexShader;
+            shader.vertexShader = shader.vertexShader.replace(
+                '#include <begin_vertex>',
+                '#include <begin_vertex>\n' +
+                'vFovFade = clamp(-position.z / max(1.0, uFovDepth), 0.0, 1.0);');
+            shader.fragmentShader = 'varying float vFovFade;\n' + shader.fragmentShader;
+            shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <dithering_fragment>',
+                'vec3 fovTop = vec3(0.40, 0.12, 0.95);\n' +
+                'vec3 fovBottom = vec3(1.00, 0.18, 0.72);\n' +
+                'gl_FragColor.rgb = mix(fovTop, fovBottom, smoothstep(0.0, 1.0, vFovFade));\n' +
+                'gl_FragColor.a *= mix(0.10, 1.0, vFovFade);\n#include <dithering_fragment>');
+        };
+        return material;
+    }
+    function updateFov(vehicle) {
+        if (!fovVisible || !vehicle) {
+            if (fovGroup) { scene.remove(fovGroup); fovGroup = null; fovMesh = null; }
+            return;
+        }
+        var ground = terrainElevationAt(vehicle.lon, vehicle.lat);
+        var agl = Math.max(1, vehicle.alt - ground);
+        var down = agl * heightScale;
+        var halfW = agl * Math.tan(fovHorizontal * Math.PI / 360);
+        var halfD = agl * Math.tan(fovVertical * Math.PI / 360);
+        var positions = [0,0,0, -halfW,-halfD,-down, halfW,-halfD,-down, halfW,halfD,-down, -halfW,halfD,-down];
+        var indices = [0,1,2, 0,2,3, 0,3,4, 0,4,1, 1,4,3, 1,3,2];
+        var geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setIndex(indices);
+        geometry.computeVertexNormals();
+        if (!fovGroup) {
+            fovGroup = new THREE.Group();
+            fovMesh = new THREE.Mesh(geometry, makeFovMaterial());
+            fovMesh.renderOrder = 18;
+            fovGroup.add(fovMesh);
+            scene.add(fovGroup);
+        } else {
+            fovMesh.geometry.dispose();
+            fovMesh.geometry = geometry;
+        }
+        if (fovMesh.material.userData.fovDepth) {
+            fovMesh.material.userData.fovDepth.value = Math.max(1.0, down);
+        }
+        fovGroup.position.set(vehicle.x, vehicle.y, vehicle.z);
+        fovGroup.rotation.order = 'ZYX';
+        fovGroup.rotation.set(vehicle.pitch * Math.PI / 180, vehicle.roll * Math.PI / 180, -vehicle.heading * Math.PI / 180);
+    }
+    function setVehicleWgs84(lon, lat, alt, heading, pitch, roll) {
+        if (!isFinite(lon) || !isFinite(lat)) {
+            if (vehicleGroup) scene.remove(vehicleGroup);
+            vehicleGroup = null;
+            lastVehicle = null;
+            if (fovGroup) scene.remove(fovGroup);
+            fovGroup = null;
+            return;
+        }
+        var p = lngLatToLocal(lon, lat);
+        var vehicle = {
+            lon: lon, lat: lat, x: p.x, y: p.y, z: alt * heightScale,
+            alt: alt, heading: isFinite(heading) ? heading : 0,
+            pitch: isFinite(pitch) ? pitch : 0, roll: isFinite(roll) ? roll : 0
+        };
+        lastVehicle = vehicle;
+        updateRouteProgress(vehicle.x, vehicle.y);
+        updateWaypointStates();
+        rebuildRouteTubes();
+        if (!vehicleGroup) {
+            vehicleGroup = new THREE.Mesh(new THREE.SphereGeometry(9, 24, 18),
+                new THREE.MeshPhongMaterial({ color: 0x9c4dff, emissive: 0x2a0a4a, shininess: 120, transparent: true, opacity: 0.65, depthTest: false }));
+            var halo = new THREE.Mesh(new THREE.SphereGeometry(13, 20, 14),
+                new THREE.MeshBasicMaterial({ color: 0xb46cff, wireframe: true, transparent: true, opacity: 0.22, depthTest: false }));
+            halo.renderOrder = 21;
+            vehicleGroup.add(halo);
+            scene.add(vehicleGroup);
+        }
+        vehicleGroup.position.set(vehicle.x, vehicle.y, vehicle.z);
+        vehicleGroup.rotation.order = 'ZYX';
+        vehicleGroup.rotation.set(vehicle.pitch * Math.PI / 180, vehicle.roll * Math.PI / 180, -vehicle.heading * Math.PI / 180);
+        updateFov(vehicle);
+        if (followVehicle) {
+            target.set(vehicle.x, vehicle.y, vehicle.z);
+            cameraYaw = -vehicle.heading * Math.PI / 180;
+            cameraUpdate();
+        }
+        console.log('MAGLAB_AGL:' + (alt - terrainElevationAt(lon, lat)).toFixed(2));
+        renderer.render(scene, camera);
+    }
+    function setMagneticPointsWgs84(points) {
+        // Keep the interface complete; magnetic points are optional in offline mode.
+        if (!points || !points.length) return;
+        var group = new THREE.Group();
+        for (var i = 0; i < points.length; i++) {
+            var p = points[i];
+            var local = lngLatToLocal(p.lon, p.lat);
+            var mesh = new THREE.Mesh(new THREE.SphereGeometry(16, 10, 8),
+                new THREE.MeshBasicMaterial({ color: 0x5ee7ff, transparent: true, opacity: 0.8, depthTest: false }));
+            mesh.position.set(local.x, local.y, (Number(p.alt) || 0) * heightScale);
+            group.add(mesh);
+        }
+        scene.add(group);
+    }
+    function setDroneModel(url) { /* reserved for a local glTF model */ }
+    window.maglabAmap = window.maglabOffline = {
+        setRouteWgs84: setRouteWgs84,
+        setCurrentWaypoint: setCurrentWaypoint,
+        setMagneticPointsWgs84: setMagneticPointsWgs84,
+        setVehicleWgs84: setVehicleWgs84,
+        setDroneModel: setDroneModel,
+        centerVehicle: centerVehicle,
+        setFollowVehicle: setFollowVehicle
+    };
+
+    function resize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+    window.addEventListener('resize', resize);
+    var lastScaleReport = 0;
+    (function animate() {
+        requestAnimationFrame(animate);
+        renderer.render(scene, camera);
+        var now = Date.now();
+        if (now - lastScaleReport > 400) {
+            lastScaleReport = now;
+            var metersPerPixel = 2 * cameraDistance * Math.tan(camera.fov * Math.PI / 360) / window.innerHeight;
+            if (isFinite(metersPerPixel) && metersPerPixel > 0) {
+                console.log('MAGLAB_SCALE:' + metersPerPixel.toFixed(4));
+            }
+        }
+    }());
+    status.textContent = 'MagLab offline Three.js terrain';
+    console.log('MagLab offline Three.js viewer initialized');
+}());
+</script>
+</body>
+</html>
