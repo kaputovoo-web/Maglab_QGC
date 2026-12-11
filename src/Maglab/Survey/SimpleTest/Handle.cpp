@@ -1,6 +1,9 @@
 #include "Handle.h"
+
+#include "Common/MagColorMap.h"
 #include "Common/MagLabPaths.h"
 #include "Archive/MissionArchiveManager.h"
+#include "Survey/MagSurveySettings.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -191,13 +194,7 @@ QColor jetColorOf(double v, double vMin, double vMax)
     if (std::fabs(vMax - vMin) < 1e-12) {
         return QColor::fromRgbF(0.5, 0.5, 0.5);
     }
-    double t = (v - vMin) / (vMax - vMin);
-    t = std::clamp(t, 0.0, 1.0);
-
-    const double r = std::clamp(1.5 - std::fabs(4.0 * t - 3.0), 0.0, 1.0);
-    const double g = std::clamp(1.5 - std::fabs(4.0 * t - 2.0), 0.0, 1.0);
-    const double b = std::clamp(1.5 - std::fabs(4.0 * t - 1.0), 0.0, 1.0);
-    return QColor::fromRgbF(r, g, b);
+    return MagColorMap::bandColor((v - vMin) / (vMax - vMin), 32);
 }
 
 double orient2dOf(const MagPoint& a, const MagPoint& b, const MagPoint& c)
@@ -319,17 +316,68 @@ std::vector<Triangle> delaunayOf(QVector<MagPoint>& pts, const std::shared_ptr<s
     return tris;
 }
 
+double interpolateNearest(const QVector<MagPoint>& pts, double lon, double lat)
+{
+    double best = std::numeric_limits<double>::max();
+    double value = qQNaN();
+    const int stride = qMax(1, pts.size() / 4000);
+    for (int i = 0; i < pts.size(); i += stride) {
+        const double dx = (pts[i].lon - lon) * std::cos(qDegreesToRadians(lat));
+        const double dy = pts[i].lat - lat;
+        const double d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+            best = d2;
+            value = pts[i].mag;
+        }
+    }
+    return value;
+}
+
+double interpolateIdw(const QVector<MagPoint>& pts, double lon, double lat, int power = 2, int neighbors = 8)
+{
+    struct Candidate { double d2; double value; };
+    QVector<Candidate> candidates;
+    const int stride = qMax(1, pts.size() / 4000);
+    candidates.reserve(qMin(neighbors * 4, pts.size() / stride + 1));
+    const double cosLat = std::cos(qDegreesToRadians(lat));
+    for (int i = 0; i < pts.size(); i += stride) {
+        const double dx = (pts[i].lon - lon) * cosLat;
+        const double dy = pts[i].lat - lat;
+        candidates.append({dx * dx + dy * dy, pts[i].mag});
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        return a.d2 < b.d2;
+    });
+    const int count = qMin(neighbors, candidates.size());
+    double num = 0.0;
+    double den = 0.0;
+    for (int i = 0; i < count; ++i) {
+        if (candidates[i].d2 < 1e-18) return candidates[i].value;
+        const double w = 1.0 / std::pow(candidates[i].d2, double(power) / 2.0);
+        num += w * candidates[i].value;
+        den += w;
+    }
+    return den > 1e-18 ? num / den : qQNaN();
+}
+
 MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int resolution, bool reuseTriangulation,
                             const QVector<MagPoint>& cachedPts,
                             const std::vector<Triangle>& cachedTris,
                             const std::shared_ptr<std::atomic_bool>& cancel,
-                            const QString& fileStem = QString())
+                            const QString& fileStem = QString(),
+                            const QString& dataMode = QStringLiteral("difference"),
+                            const QString& interpolation = QStringLiteral("tri"),
+                            int levels = 30,
+                            int gridSize = 200,
+                            bool removeMean = false)
 {
     MagmapResult res;
     QElapsedTimer timer;
     timer.start();
 
     if (resolution < 16) resolution = 16;
+    resolution = qBound(64, gridSize, 512);
+    const int bands = qBound(8, levels, 128);
 
     QFile file(csvPath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -342,10 +390,35 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
     // the worker can be cancelled. Large surveys should be split into tiles.
     constexpr int kMaxImportSamples = 60000;
     bool firstLine = true;
-    bool vectorFormat = false;
     const QByteArray headerLine = file.readLine();
-    vectorFormat = headerLine.contains("磁通门1_X") || headerLine.contains("fg1x") ||
-                   headerLine.contains("FG1_X") || headerLine.contains("vector");
+    const QString headerText = QString::fromUtf8(headerLine).trimmed();
+    const QStringList headers = headerText.split(QLatin1Char(','));
+    const bool vectorFormat = headerText.contains(QStringLiteral("磁通门1_X")) ||
+            headerText.contains(QStringLiteral("fg1x")) ||
+            headerText.contains(QStringLiteral("FG1_X")) ||
+            headerText.contains(QStringLiteral("vector"));
+    auto findColumn = [&headers](const QStringList& needles) {
+        for (int i = 0; i < headers.size(); ++i) {
+            const QString h = headers.at(i).trimmed().toLower();
+            for (const QString& needle : needles) {
+                if (h.contains(needle.toLower())) return i;
+            }
+        }
+        return -1;
+    };
+    const int pump1Column = findColumn({QStringLiteral("光泵1"), QStringLiteral("pump1"),
+                                        QStringLiteral("scalar1"), QStringLiteral("s1")});
+    const int pump2Column = findColumn({QStringLiteral("光泵2"), QStringLiteral("pump2"),
+                                        QStringLiteral("scalar2"), QStringLiteral("s2")});
+    const int compensatedColumn = findColumn({QStringLiteral("AMC"), QStringLiteral("补偿后"),
+                                              QStringLiteral("compensated"), QStringLiteral("b_comp"),
+                                              QStringLiteral("corrected")});
+    const QString selectedMode = dataMode.isEmpty() ? QStringLiteral("difference") : dataMode;
+    if ((selectedMode == QStringLiteral("compensated") || selectedMode == QStringLiteral("amc")) &&
+        compensatedColumn < 0) {
+        res.error = QStringLiteral("数据文件缺少 AMC 数据列（AMC/补偿后/compensated）");
+        return res;
+    }
 
     while (!file.atEnd()) {
         if (cancel->load()) {
@@ -361,46 +434,64 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
         const QList<QByteArray> cols = raw.split(',');
         if (cols.size() < (vectorFormat ? 12 : 8)) continue;
 
-        bool okLon = false, okLat = false, okA = false, okB = false;
+        bool okLon = false, okLat = false, okValue = false;
+        if (cols.size() < 3) continue;
         const double lonVal = cols.at(1).trimmed().toDouble(&okLon);
         const double latVal = cols.at(2).trimmed().toDouble(&okLat);
-        double a = 0.0;
-        double b = 0.0;
+        double a = qQNaN();
+        double b = qQNaN();
         if (vectorFormat) {
-            bool ok = true;
+            if (cols.size() < 12) continue;
+            bool okA = true;
+            bool okB = true;
             double fg1[3];
             double fg2[3];
             for (int i = 0; i < 3; ++i) {
-                fg1[i] = cols.at(6 + i).trimmed().toDouble(&ok); okA = okA || ok;
-                fg2[i] = cols.at(9 + i).trimmed().toDouble(&ok); okB = okB || ok;
+                fg1[i] = cols.at(6 + i).trimmed().toDouble(&okA); okA = okA && std::isfinite(fg1[i]);
+                fg2[i] = cols.at(9 + i).trimmed().toDouble(&okB); okB = okB && std::isfinite(fg2[i]);
             }
-            okA = okB = true;
-            for (int i = 0; i < 3; ++i) {
-                okA = okA && std::isfinite(fg1[i]);
-                okB = okB && std::isfinite(fg2[i]);
-            }
-            a = std::sqrt(fg1[0] * fg1[0] + fg1[1] * fg1[1] + fg1[2] * fg1[2]);
-            b = std::sqrt(fg2[0] * fg2[0] + fg2[1] * fg2[1] + fg2[2] * fg2[2]);
-        } else {
-            a = cols.at(6).trimmed().toDouble(&okA);
-            b = cols.at(7).trimmed().toDouble(&okB);
+            if (okA) a = std::sqrt(fg1[0] * fg1[0] + fg1[1] * fg1[1] + fg1[2] * fg1[2]);
+            if (okB) b = std::sqrt(fg2[0] * fg2[0] + fg2[1] * fg2[1] + fg2[2] * fg2[2]);
         }
-        if (!okLon || !okLat || !okA || !okB ||
-            !std::isfinite(lonVal) || !std::isfinite(latVal) ||
-            !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(a - b) ||
+        if (!vectorFormat && pump1Column >= 0 && cols.size() > pump1Column)
+            a = cols.at(pump1Column).trimmed().toDouble(&okValue);
+        if (!vectorFormat && pump2Column >= 0 && cols.size() > pump2Column)
+            b = cols.at(pump2Column).trimmed().toDouble(&okValue);
+
+        double value = qQNaN();
+        if (selectedMode == QStringLiteral("compensated") || selectedMode == QStringLiteral("amc")) {
+            if (compensatedColumn >= 0 && cols.size() > compensatedColumn)
+                value = cols.at(compensatedColumn).trimmed().toDouble(&okValue);
+        } else if (selectedMode == QStringLiteral("pump1")) {
+            value = a;
+            okValue = std::isfinite(a);
+        } else if (selectedMode == QStringLiteral("pump2")) {
+            value = b;
+            okValue = std::isfinite(b);
+        } else {
+            value = (std::isfinite(a) && std::isfinite(b)) ? (a - b) : qQNaN();
+            okValue = std::isfinite(value);
+        }
+        if (!okLon || !okLat || !okValue ||
+            !std::isfinite(lonVal) || !std::isfinite(latVal) || !std::isfinite(value) ||
             std::abs(lonVal) > 180.0 || std::abs(latVal) > 85.05112878) {
-            res.error = QStringLiteral("数据包含无效坐标或磁场值，已取消生成");
-            return res;
+            continue;
         }
 
         if (pts.size() >= kMaxImportSamples) {
             res.error = QStringLiteral("数据点超过 %1 个，请拆分后导入，避免移动端内存不足").arg(kMaxImportSamples);
             return res;
         }
-        pts.append({ lonVal, latVal, a - b });
+        pts.append({ lonVal, latVal, value });
     }
     file.close();
 
+    if (removeMean && !pts.isEmpty()) {
+        double meanValue = 0.0;
+        for (const MagPoint& p : pts) meanValue += p.mag;
+        meanValue /= double(pts.size());
+        for (MagPoint& p : pts) p.mag -= meanValue;
+    }
     res.sampleCount = pts.size();
     if (pts.size() < 3) {
         res.error = QStringLiteral("有效数据点不足（%1 个），至少需要 3 个才能生成磁图").arg(pts.size());
@@ -460,16 +551,28 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
         for (int i = 0; i < resolution; ++i) {
             const double lon = lonMin + (lonMax - lonMin) * i / double(resolution - 1);
 
-            // 栅格命中失败时退回线性扫描，保证与旧实现等价
-            double mag = interpolateGridIndexed(lon, lat, pts, res.tris, grid);
-            if (std::isnan(mag) && grid.valid) {
-                mag = interpolateGridLinear(lon, lat, pts, res.tris);
+            // The selected interpolation mode is applied to the same grid.
+            // tri/linear keep the validated Delaunay field; nearest and the
+            // smooth cubic/rbf options use local neighbours directly.
+            double mag = qQNaN();
+            if (interpolation == QStringLiteral("nearest")) {
+                mag = interpolateNearest(pts, lon, lat);
+            } else if (interpolation == QStringLiteral("cubic") ||
+                       interpolation == QStringLiteral("rbf")) {
+                mag = interpolateIdw(pts, lon, lat,
+                                     interpolation == QStringLiteral("cubic") ? 2 : 3, 12);
+            } else {
+                mag = interpolateGridIndexed(lon, lat, pts, res.tris, grid);
+                if (std::isnan(mag) && grid.valid) {
+                    mag = interpolateGridLinear(lon, lat, pts, res.tris);
+                }
             }
             uchar* px = scan + i * 3;
             if (std::isnan(mag) || !hasRange) {
                 px[0] = px[1] = px[2] = 255;
             } else {
-                const QColor c = jetColorOf(mag, magMin, magMax);
+                const int band = qBound(0, int((mag - magMin) / (magMax - magMin) * bands), bands - 1);
+                const QColor c = MagColorMap::bandColor((band + 0.5) / double(bands), bands);
                 px[0] = uchar(c.red()); px[1] = uchar(c.green()); px[2] = uchar(c.blue());
             }
         }
@@ -566,6 +669,29 @@ void Handle::setmagmapPath(QString magmapPath)
     _magmapPath = magmapPath;
     emit magmapPathChanged();
     _genMagmap();
+}
+
+void Handle::setDataMode(const QString& mode)
+{
+    const QString normalized = (mode == QStringLiteral("pump1") ||
+                                mode == QStringLiteral("pump2") ||
+                                mode == QStringLiteral("compensated") ||
+                                mode == QStringLiteral("amc"))
+            ? mode : QStringLiteral("difference");
+    if (_dataMode == normalized) return;
+    _dataMode = normalized;
+    _cachedPts.clear();
+    _cachedTris.clear();
+    emit dataModeChanged();
+}
+
+void Handle::setRemoveMean(bool remove)
+{
+    if (_removeMean == remove) return;
+    _removeMean = remove;
+    _cachedPts.clear();
+    _cachedTris.clear();
+    emit removeMeanChanged();
 }
 
 void Handle::selectSource(QString magmapPath)
@@ -771,6 +897,11 @@ void Handle::_genMagmap()
     const QVector<MagPoint> cachedPts  = _cachedPts;
     const std::vector<Triangle> cachedTris = _cachedTris;
     const bool reuse = !cachedTris.empty();
+    const QString selectedMode = _dataMode;
+    const QString interpolation = MagSurveySettings::instance()->magMapInterpolation();
+    const int levels = MagSurveySettings::instance()->magMapLevels();
+    const int gridSize = MagSurveySettings::instance()->magMapGridSize();
+    const bool removeMean = _removeMean;
     const quint64 id = ++_generationId;
 
     _errorString.clear();
@@ -785,9 +916,11 @@ void Handle::_genMagmap()
     connect(watcher, &QFutureWatcher<MagmapResult>::finished, this, &Handle::_onGenerationFinished);
     _cancel = std::make_shared<std::atomic_bool>(false);
     const auto cancel = _cancel;
-    watcher->setFuture(QtConcurrent::run([csvPath, basePath, reuse, cachedPts, cachedTris, id, cancel, fileStem]() {
+    watcher->setFuture(QtConcurrent::run([csvPath, basePath, reuse, cachedPts, cachedTris, id, cancel, fileStem, selectedMode,
+                                          interpolation, levels, gridSize, removeMean]() {
         Q_UNUSED(id)
-        return generateMagmap(csvPath, basePath, 200, reuse, cachedPts, cachedTris, cancel, fileStem);
+        return generateMagmap(csvPath, basePath, gridSize, reuse, cachedPts, cachedTris, cancel, fileStem, selectedMode,
+                              interpolation, levels, gridSize, removeMean);
     }));
 }
 

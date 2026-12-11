@@ -15,6 +15,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Planning/LLMPlan/LLMPlanCreator.h
     Common/MagLabPaths.cc
     Common/MagLabPaths.h
+    Compensation/AMC/AMCCompensationController.cc
+    Compensation/AMC/AMCCompensationController.h
     MagMap/MagneticMapController.cc
     MagMap/MagneticMapController.h
     Photo/GeoCameraProjector.cpp
@@ -54,6 +56,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/Common
+    ${CMAKE_CURRENT_SOURCE_DIR}/Compensation
+    ${CMAKE_CURRENT_SOURCE_DIR}/Compensation/AMC
     ${CMAKE_CURRENT_SOURCE_DIR}/Common/SingletonTest
     ${CMAKE_CURRENT_SOURCE_DIR}/Archive
     ${CMAKE_CURRENT_SOURCE_DIR}/Settings

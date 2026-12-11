@@ -689,6 +689,47 @@ Rectangle {
                 }
             }
 
+            Card {
+                SectionTitle {
+                    title: qsTr("磁图渲染")
+                    subtitle: qsTr("插值算法默认使用参考绘图中的 tri；保留原有 Delaunay 线性插值，并可切换其他方式。")
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: root._gap
+                    rowSpacing: root._gap * 0.45
+                    QGCLabel { text: qsTr("插值算法"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                    QGCComboBox {
+                        Layout.fillWidth: true
+                        model: ["tri", "linear", "nearest", "cubic", "rbf"]
+                        currentIndex: Math.max(0, model.indexOf(config.magMapInterpolation))
+                        onActivated: (index) => config.magMapInterpolation = model[index]
+                    }
+                    QGCLabel { text: qsTr("分级数 levels"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                    QGCTextField {
+                        Layout.preferredWidth: 120
+                        text: config.magMapLevels
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: config.magMapLevels = parseInt(text) || 30
+                    }
+                    QGCLabel { text: qsTr("网格尺寸"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                    QGCTextField {
+                        Layout.preferredWidth: 120
+                        text: config.magMapGridSize
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        onEditingFinished: config.magMapGridSize = parseInt(text) || 200
+                    }
+                    QGCLabel { text: qsTr("照片叠加姿态"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                    QGCComboBox {
+                        Layout.fillWidth: true
+                        model: [qsTr("仅旋转偏航角"), qsTr("全部姿态")]
+                        currentIndex: config.photoAttitudeMode === "full" ? 1 : 0
+                        onActivated: (index) => config.photoAttitudeMode = index === 1 ? "full" : "yaw"
+                    }
+                }
+            }
+
             // Storage
             Card {
                 SectionTitle {

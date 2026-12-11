@@ -86,12 +86,20 @@ public:
             baseName = QString("data_log_%1_%2")
                     .arg(timeTag, QUuid::createUuid().toString(QUuid::WithoutBraces));
         }
-        // Keep the session name readable (yyyy-MM-dd-HHmmss-HHmmss), but avoid
-        // overwriting a second recording in the same session.
-        QString filePath = dir.filePath(baseName + QStringLiteral(".txt"));
-        for (int suffix = 2; QFile::exists(filePath); ++suffix) {
-            filePath = dir.filePath(QStringLiteral("%1_%2.txt").arg(baseName).arg(suffix));
+        // Each recording gets its own folder beside the scalar/vector data.
+        // The raw file and all derived files (compensated CSV, maps) stay in
+        // that folder instead of being scattered across the survey root.
+        QString folderName = baseName;
+        QDir sessionDir(dir.filePath(folderName));
+        for (int suffix = 2; QDir().exists(dir.filePath(folderName)); ++suffix) {
+            folderName = QStringLiteral("%1_%2").arg(baseName).arg(suffix);
+            sessionDir = QDir(dir.filePath(folderName));
         }
+        if (!sessionDir.exists() && !dir.mkpath(folderName)) {
+            qWarning() << "DataRecorderWorker: cannot create session dir" << sessionDir.absolutePath();
+            return;
+        }
+        const QString filePath = sessionDir.filePath(baseName + QStringLiteral(".txt"));
 
         m_file = new QFile(filePath);
         if (!m_file->open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Text)) {

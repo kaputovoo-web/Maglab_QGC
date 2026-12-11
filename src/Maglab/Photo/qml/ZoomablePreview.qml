@@ -8,6 +8,20 @@ import QGroundControl.Controls
 /// Tap coordinates are converted back to original image pixels.
 Item {
     id: root
+
+    function magColor(bandIndex, bandCount) {
+        const count = bandCount || 32
+        const t = (bandIndex + 0.5) / count
+        const stops = [[0.051, 0.278, 0.631], [0.337, 0.706, 0.914],
+                       [0.0, 0.620, 0.451], [1.0, 0.757, 0.027],
+                       [0.827, 0.184, 0.184]]
+        const scaled = Math.max(0, Math.min(0.999999, t)) * (stops.length - 1)
+        const i = Math.min(stops.length - 2, Math.floor(scaled))
+        const f = scaled - i
+        return Qt.rgba(stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f,
+                       stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f,
+                       stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f, 1.0)
+    }
     implicitWidth:  640
     implicitHeight: 420
 
@@ -26,6 +40,7 @@ Item {
     /// so grabToImage() captures only the chart, axes and legend.
     property bool   captureFrame: false
     property bool   showGeo:     false
+    property int    colorBands:   32
     property double geoMinLon:   0
     property double geoMaxLon:   0
     property double geoMinLat:   0
@@ -545,7 +560,7 @@ Item {
                 enabled: root.regionSelectionActive
                 visible: enabled
                 z: 9
-                cursorShape: root._selectionMode === "rotate" ? Qt.CrossCursor : Qt.SizeAllCursor
+                cursorShape: Qt.ArrowCursor
                 onPressed: (mouse) => {
                     const scale = Math.max(0.0001, root._imageScale)
                     const ix = mouse.x / scale
@@ -850,53 +865,56 @@ Item {
             }
         }
 
-        // Fixed colour bar for the magnetic range.
-        Rectangle {
+        // Fixed, segmented colour bar for the magnetic range.
+        Column {
             visible: root.showGeo && root.mapMaxValue > root.mapMinValue
             x: root.plotX + root.plotWidth + 30
             y: root.plotY
             width: 20
             height: Math.max(80, root.plotHeight)
-            radius: 2
-            border.width: 1
-            border.color: "#17324D"
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "#C00000" }
-                GradientStop { position: 0.25; color: "#FF8000" }
-                GradientStop { position: 0.50; color: "#FFF000" }
-                GradientStop { position: 0.75; color: "#00C8B4" }
-                GradientStop { position: 1.0; color: "#0000C8" }
+            Repeater {
+                model: root.colorBands
+                Rectangle {
+                    width: 20
+                    height: parent.height / root.colorBands
+                    color: root.magColor(index, root.colorBands)
+                }
             }
         }
         QGCLabel {
             visible: root.showGeo && root.mapMaxValue > root.mapMinValue
-            x: root.plotX + root.plotWidth + 4
-            y: root.plotY - 32
+            x: root.plotX + root.plotWidth + 41
+            y: root.plotY - 30
             text: "B (nT)"
             color: "#17324D"
             font.family: "Times New Roman"
             font.bold: true
-            font.pixelSize: 22
-        }
-        QGCLabel {
-            visible: root.showGeo && root.mapMaxValue > root.mapMinValue
-            x: root.plotX + root.plotWidth + 48
-            y: root.plotY
-            text: root.mapMaxValue.toFixed(1)
-            color: "#17324D"
-            font.family: "Times New Roman"
-            font.bold: true
             font.pixelSize: 18
         }
-        QGCLabel {
-            visible: root.showGeo && root.mapMaxValue > root.mapMinValue
-            x: root.plotX + root.plotWidth + 48
-            y: root.plotY + Math.max(80, root.plotHeight) - 22
-            text: root.mapMinValue.toFixed(1)
-            color: "#17324D"
-            font.family: "Times New Roman"
-            font.bold: true
-            font.pixelSize: 18
+        Repeater {
+            model: 5
+            Rectangle {
+                visible: root.showGeo && root.mapMaxValue > root.mapMinValue
+                x: root.plotX + root.plotWidth + 43
+                y: root.plotY + Math.max(80, root.plotHeight) * index / 4
+                width: 7
+                height: 1
+                color: "#17324D"
+            }
+        }
+        Repeater {
+            model: 5
+            QGCLabel {
+                visible: root.showGeo && root.mapMaxValue > root.mapMinValue
+                x: root.plotX + root.plotWidth + 54
+                y: root.plotY + Math.max(80, root.plotHeight) * index / 4 - height / 2
+                text: (root.mapMaxValue -
+                       (root.mapMaxValue - root.mapMinValue) * index / 4).toFixed(1)
+                color: "#17324D"
+                font.family: "Times New Roman"
+                font.bold: true
+                font.pixelSize: 16
+            }
         }
 
         // Fixed north arrow at the top-left of the plotting frame.

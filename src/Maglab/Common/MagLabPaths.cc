@@ -181,9 +181,18 @@ QVariantList MagLabPaths::surveyFiles()
     const QStringList dirs = { scalarSurveyDir(), vectorSurveyDir(), surveyDir() };
     for (const QString& dirPath : dirs) {
         if (dirPath.isEmpty()) continue;
-        const QFileInfoList files = QDir(dirPath).entryInfoList(
-                    {QStringLiteral("*.txt"), QStringLiteral("*.csv")},
-                    QDir::Files | QDir::Readable, QDir::Time);
+        // Raw recordings now live in one folder per session; include nested
+        // files so the map/compensation pickers see both raw and derived data.
+        QDirIterator it(dirPath, {QStringLiteral("*.txt"), QStringLiteral("*.csv")},
+                        QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+        QFileInfoList files;
+        while (it.hasNext()) {
+            it.next();
+            files.append(it.fileInfo());
+        }
+        std::sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b) {
+            return a.lastModified() > b.lastModified();
+        });
         for (const QFileInfo& info : files) {
             const QString absolute = info.absoluteFilePath();
             if (seen.contains(absolute)) continue;

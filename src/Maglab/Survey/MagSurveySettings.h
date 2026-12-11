@@ -23,6 +23,10 @@ class MagSurveySettings : public QObject
     Q_PROPERTY(bool heartbeatEnabled READ heartbeatEnabled WRITE setHeartbeatEnabled NOTIFY heartbeatEnabledChanged)
     Q_PROPERTY(bool autoCollect READ autoCollect WRITE setAutoCollect NOTIFY autoCollectChanged)
     Q_PROPERTY(bool autoSave READ autoSave WRITE setAutoSave NOTIFY autoSaveChanged)
+    Q_PROPERTY(QString magMapInterpolation READ magMapInterpolation WRITE setMagMapInterpolation NOTIFY magMapSettingsChanged)
+    Q_PROPERTY(int magMapLevels READ magMapLevels WRITE setMagMapLevels NOTIFY magMapSettingsChanged)
+    Q_PROPERTY(int magMapGridSize READ magMapGridSize WRITE setMagMapGridSize NOTIFY magMapSettingsChanged)
+    Q_PROPERTY(QString photoAttitudeMode READ photoAttitudeMode WRITE setPhotoAttitudeMode NOTIFY photoAttitudeModeChanged)
 
 public:
     enum Mode { Scalar = 0, Vector = 1 };
@@ -48,6 +52,10 @@ public:
     bool heartbeatEnabled() const { return _heartbeatEnabled; }
     bool autoCollect() const { return _autoCollect; }
     bool autoSave() const { return _autoSave; }
+    QString magMapInterpolation() const { return _magMapInterpolation; }
+    int magMapLevels() const { return _magMapLevels; }
+    int magMapGridSize() const { return _magMapGridSize; }
+    QString photoAttitudeMode() const { return _photoAttitudeMode; }
 
     void setMode(int value);
     void setTransport(int value);
@@ -59,6 +67,10 @@ public:
     void setHeartbeatEnabled(bool value);
     void setAutoCollect(bool value);
     void setAutoSave(bool value);
+    void setMagMapInterpolation(const QString& value);
+    void setMagMapLevels(int value);
+    void setMagMapGridSize(int value);
+    void setPhotoAttitudeMode(const QString& value);
     Q_INVOKABLE void applyConfiguration(int mode, int transport,
                                         const QString& localAddress, int localPort,
                                         const QString& remoteAddress, int remotePort,
@@ -76,6 +88,8 @@ signals:
     void heartbeatEnabledChanged();
     void autoCollectChanged();
     void autoSaveChanged();
+    void magMapSettingsChanged();
+    void photoAttitudeModeChanged();
     void configurationChanged();
 
 private:
@@ -94,4 +108,8 @@ private:
     bool _heartbeatEnabled = true;
     bool _autoCollect = true;
     bool _autoSave = false;
+    QString _magMapInterpolation = QStringLiteral("tri");
+    int _magMapLevels = 30;
+    int _magMapGridSize = 200;
+    QString _photoAttitudeMode = QStringLiteral("yaw");
 };

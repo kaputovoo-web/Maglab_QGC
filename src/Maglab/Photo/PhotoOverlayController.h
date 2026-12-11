@@ -62,6 +62,9 @@ class PhotoOverlayController : public QObject
     Q_PROPERTY(double heightAGL READ heightAGL WRITE setHeightAGL NOTIFY settingsChanged)
     Q_PROPERTY(double yawOffset READ yawOffset WRITE setYawOffset NOTIFY settingsChanged)
     Q_PROPERTY(double transparency READ transparency WRITE setTransparency NOTIFY settingsChanged)
+    Q_PROPERTY(bool showPhoto READ showPhoto WRITE setShowPhoto NOTIFY settingsChanged)
+    Q_PROPERTY(bool showMap READ showMap WRITE setShowMap NOTIFY settingsChanged)
+    Q_PROPERTY(bool showTrajectory READ showTrajectory WRITE setShowTrajectory NOTIFY settingsChanged)
 
 public:
     explicit PhotoOverlayController(QObject* parent = nullptr);
@@ -88,12 +91,18 @@ public:
     double heightAGL() const { return _heightAGL; }
     double yawOffset() const { return _yawOffset; }
     double transparency() const { return _transparency; }
+    bool showPhoto() const { return _showPhoto; }
+    bool showMap() const { return _showMap; }
+    bool showTrajectory() const { return _showTrajectory; }
 
     void setHfov(double value);
     void setVfov(double value);
     void setHeightAGL(double value);
     void setYawOffset(double value);
     void setTransparency(double value);
+    void setShowPhoto(bool value);
+    void setShowMap(bool value);
+    void setShowTrajectory(bool value);
 
     /// Writes the camera pose beside a captured photo. The legacy two-line
     /// txtvis format remains readable; an optional third line stores altitude.
@@ -102,6 +111,7 @@ public:
     Q_INVOKABLE QString sidecarPath(const QString& photoPath) const;
     Q_INVOKABLE bool importPoseSidecar(const QString& photoPath, const QString& sidecarPath);
     Q_INVOKABLE bool hasPhotoSidecar(const QString& photoPath) const;
+    Q_INVOKABLE bool photoFileExists(const QString& photoPath) const;
     Q_INVOKABLE bool hasMagSidecar(const QString& magImagePath) const;
     Q_INVOKABLE QVariantMap loadBundle(const QString& manifestPath);
     Q_INVOKABLE QString findAssociatedMap(const QString& photoPath) const;
@@ -119,6 +129,8 @@ public:
     /// AGL stored beside the captured photo (line 4, or the second field of
     /// line 3). This is the value that should populate the calibration field.
     Q_INVOKABLE double readPhotoAgl(const QString& photoPath) const;
+    /// Camera altitude from line 3 of the photo sidecar.
+    Q_INVOKABLE double readPhotoHeight(const QString& photoPath) const;
     Q_INVOKABLE void generate(const QString& photoPath, const QString& magImagePath,
                               double minValue = std::numeric_limits<double>::quiet_NaN(),
                               double maxValue = std::numeric_limits<double>::quiet_NaN(),
@@ -164,6 +176,9 @@ private:
     double _heightAGL = 15.0;
     double _yawOffset = -13.0;
     double _transparency = 0.55;
+    bool _showPhoto = true;
+    bool _showMap = true;
+    bool _showTrajectory = true;
 
     QSettings _settings;
     QFutureWatcher<PhotoOverlayResult>* _watcher = nullptr;

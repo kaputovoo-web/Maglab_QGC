@@ -31,6 +31,18 @@ void MagSurveySettings::_load()
     _heartbeatEnabled = _settings.value(QStringLiteral("heartbeatEnabled"), _mode == Vector).toBool();
     _autoCollect = _settings.value(QStringLiteral("autoCollect"), _autoCollect).toBool();
     _autoSave = _settings.value(QStringLiteral("autoSave"), _autoSave).toBool();
+    _magMapInterpolation = _settings.value(QStringLiteral("magMapInterpolation"), _magMapInterpolation).toString();
+    if (_magMapInterpolation != QStringLiteral("tri") &&
+        _magMapInterpolation != QStringLiteral("linear") &&
+        _magMapInterpolation != QStringLiteral("nearest") &&
+        _magMapInterpolation != QStringLiteral("cubic") &&
+        _magMapInterpolation != QStringLiteral("rbf")) {
+        _magMapInterpolation = QStringLiteral("tri");
+    }
+    _magMapLevels = qBound(8, _settings.value(QStringLiteral("magMapLevels"), _magMapLevels).toInt(), 128);
+    _magMapGridSize = qBound(64, _settings.value(QStringLiteral("magMapGridSize"), _magMapGridSize).toInt(), 512);
+    _photoAttitudeMode = _settings.value(QStringLiteral("photoAttitudeMode"), _photoAttitudeMode).toString();
+    if (_photoAttitudeMode != QStringLiteral("full")) _photoAttitudeMode = QStringLiteral("yaw");
     _settings.endGroup();
 
     // Migrate the old shared default remotePort=13551 for scalar installs.
@@ -161,6 +173,46 @@ void MagSurveySettings::setAutoSave(bool value)
     _save(QStringLiteral("autoSave"), value);
     emit autoSaveChanged();
     emit configurationChanged();
+}
+
+void MagSurveySettings::setMagMapInterpolation(const QString& value)
+{
+    const QString normalized = value.trimmed().toLower();
+    const QStringList allowed{QStringLiteral("tri"), QStringLiteral("linear"),
+                              QStringLiteral("nearest"), QStringLiteral("cubic"),
+                              QStringLiteral("rbf")};
+    if (!allowed.contains(normalized) || _magMapInterpolation == normalized) return;
+    _magMapInterpolation = normalized;
+    _save(QStringLiteral("magMapInterpolation"), normalized);
+    emit magMapSettingsChanged();
+}
+
+void MagSurveySettings::setMagMapLevels(int value)
+{
+    const int clamped = qBound(8, value, 128);
+    if (_magMapLevels == clamped) return;
+    _magMapLevels = clamped;
+    _save(QStringLiteral("magMapLevels"), clamped);
+    emit magMapSettingsChanged();
+}
+
+void MagSurveySettings::setMagMapGridSize(int value)
+{
+    const int clamped = qBound(64, value, 512);
+    if (_magMapGridSize == clamped) return;
+    _magMapGridSize = clamped;
+    _save(QStringLiteral("magMapGridSize"), clamped);
+    emit magMapSettingsChanged();
+}
+
+void MagSurveySettings::setPhotoAttitudeMode(const QString& value)
+{
+    const QString normalized = value == QStringLiteral("full")
+            ? QStringLiteral("full") : QStringLiteral("yaw");
+    if (_photoAttitudeMode == normalized) return;
+    _photoAttitudeMode = normalized;
+    _save(QStringLiteral("photoAttitudeMode"), normalized);
+    emit photoAttitudeModeChanged();
 }
 
 void MagSurveySettings::applyConfiguration(int mode, int transport,

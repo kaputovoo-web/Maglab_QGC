@@ -8,6 +8,20 @@ import QGroundControl.Controls
 
 Rectangle {
     id: root
+
+    function magColor(bandIndex, bandCount) {
+        const count = bandCount || 32
+        const t = (bandIndex + 0.5) / count
+        const stops = [[0.051, 0.278, 0.631], [0.337, 0.706, 0.914],
+                       [0.0, 0.620, 0.451], [1.0, 0.757, 0.027],
+                       [0.827, 0.184, 0.184]]
+        const scaled = Math.max(0, Math.min(0.999999, t)) * (stops.length - 1)
+        const i = Math.min(stops.length - 2, Math.floor(scaled))
+        const f = scaled - i
+        return Qt.rgba(stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f,
+                       stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f,
+                       stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f, 1.0)
+    }
     color: "transparent"
 
     readonly property color _navy: "#0B2239"
@@ -18,6 +32,9 @@ Rectangle {
     readonly property color _ok: "#1E9E6A"
     readonly property color _warn: "#D97706"
     readonly property color _error: "#D64545"
+    readonly property color _surface: "#FBFDFF"
+    readonly property color _hairline: "#E7EFF6"
+    readonly property color _chartGrid: "#D8DDE3"
 
     readonly property real _margin: ScreenTools.defaultFontPixelWidth * 0.6
     readonly property real _cardPad: ScreenTools.defaultFontPixelWidth * 0.9
@@ -200,10 +217,10 @@ Rectangle {
         default property alias content: cardColumn.data
         Layout.fillWidth: true
         implicitHeight: cardColumn.implicitHeight + root._cardPad * 2
-        color: "#FFFFFF"
+        color: root._surface
         radius: root._radius
         border.width: 1
-        border.color: root._border
+        border.color: root._hairline
         ColumnLayout {
             id: cardColumn
             anchors.left: parent.left
@@ -219,17 +236,12 @@ Rectangle {
         property string hint: ""
         Layout.fillWidth: true
         spacing: root._margin
-        Rectangle {
-            Layout.preferredWidth: 3
-            Layout.preferredHeight: ScreenTools.defaultFontPixelHeight * 1.1
-            radius: 2
-            color: root._cyan
-        }
         QGCLabel {
             text: title
             color: root._navy
             font.bold: true
             font.pointSize: ScreenTools.mediumFontPointSize
+            font.letterSpacing: 0.3
             elide: Text.ElideRight
         }
         Item { Layout.fillWidth: true }
@@ -249,11 +261,11 @@ Rectangle {
         property real value
         property color accent
         Layout.fillWidth: true
-        implicitHeight: tileColumn.implicitHeight + root._cardPad * 1.25
+        implicitHeight: tileColumn.implicitHeight + root._cardPad * 1.35
         radius: root._radius
-        color: "#FFFFFF"
+        color: root._surface
         border.width: 1
-        border.color: root._border
+        border.color: root._hairline
         ColumnLayout {
             id: tileColumn
             anchors.left: parent.left
@@ -289,7 +301,7 @@ Rectangle {
                     text: root.valueText(tile.value)
                     color: root._navy
                     font.bold: true
-                    font.pointSize: ScreenTools.largeFontPointSize * 1.15
+                    font.pointSize: ScreenTools.largeFontPointSize * 1.45
                 }
                 QGCLabel {
                     text: "nT"
@@ -411,23 +423,57 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 visible: root.module === 0
-                spacing: root._margin * 0.7
-                QGCLabel {
-                    text: qsTr("实时显示")
-                    color: root._navy
-                    font.bold: true
-                    font.pointSize: ScreenTools.mediumFontPointSize
+                spacing: root._margin * 0.8
+
+                Item {
+                    width: ScreenTools.defaultFontPixelWidth * 0.75
+                    height: width
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: ScreenTools.defaultFontPixelHeight * 0.62
+                        height: width
+                        radius: width / 2
+                        color: root.sensorOnline ? root._ok : root._warn
+                        SequentialAnimation on opacity {
+                            running: root.sensorOnline
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 1; to: 0.38; duration: 850; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 0.38; to: 1; duration: 850; easing.type: Easing.InOutSine }
+                        }
+                    }
                 }
+
+                ColumnLayout {
+                    spacing: 1
+                    QGCLabel {
+                        text: qsTr("实时磁测")
+                        color: root._navy
+                        font.bold: true
+                        font.pointSize: ScreenTools.largeFontPointSize
+                    }
+                    QGCLabel {
+                        text: root.sensorOnline
+                              ? qsTr("LIVE · 最近更新 %1").arg(root.lastUpdateText)
+                              : qsTr("PAUSED · 等待传感器数据")
+                        color: root.sensorOnline ? root._ok : root._muted
+                        font.pointSize: ScreenTools.smallFontPointSize * 0.9
+                    }
+                }
+
                 Item { Layout.fillWidth: true }
-                QGCButton {
-                    text: qsTr("标量 Scalar")
-                    primary: root.displayMode === 0
-                    onClicked: root.displayMode = 0
-                }
-                QGCButton {
-                    text: qsTr("矢量 Vector")
-                    primary: root.displayMode === 1
-                    onClicked: root.displayMode = 1
+
+                RowLayout {
+                    spacing: 2
+                    QGCButton {
+                        text: qsTr("标量")
+                        primary: root.displayMode === 0
+                        onClicked: root.displayMode = 0
+                    }
+                    QGCButton {
+                        text: qsTr("矢量")
+                        primary: root.displayMode === 1
+                        onClicked: root.displayMode = 1
+                    }
                 }
             }
 
@@ -657,7 +703,7 @@ Rectangle {
                         onPaint: {
                             var ctx = getContext("2d")
                             ctx.clearRect(0, 0, width, height)
-                            ctx.fillStyle = "#FFFFFF"
+                            ctx.fillStyle = root._surface
                             ctx.fillRect(0, 0, width, height)
 
                             var w = width
@@ -676,10 +722,10 @@ Rectangle {
                             var diff = series.diff || []
                             var n = Math.min(s1.length, s2.length, diff.length)
 
-                            ctx.strokeStyle = "#E8EEF4"
-                            ctx.lineWidth = 1
-                            ctx.fillStyle = root._muted
-                            ctx.font = "bold 10px 'Times New Roman'"
+                            ctx.strokeStyle = root._chartGrid
+                            ctx.lineWidth = 0.6
+                            ctx.fillStyle = root._navy
+                            ctx.font = "bold 12px 'Times New Roman'"
                             for (var g = 0; g <= 4; ++g) {
                                 var gy = top + plotH * g / 4
                                 ctx.beginPath()
@@ -783,9 +829,9 @@ Rectangle {
                                 }
                                 ctx.stroke()
                             }
-                            if (root.showS2) drawLine(s2, "#2C8FBF")
-                            if (root.showDiff) drawLine(diff, "#2F9E7A")
-                            if (root.showS1) drawLine(s1, "#E29A2D")
+                            if (root.showS2) drawLine(s2, "#B64B3A")
+                            if (root.showDiff) drawLine(diff, "#3E8A6B")
+                            if (root.showS1) drawLine(s1, "#2F5D8C")
 
                             if (chart.hoverX >= left && chart.hoverX <= left + plotW) {
                                 var idx = Math.round((chart.hoverX - left) / plotW * (n - 1))
@@ -1095,6 +1141,36 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: root._margin
+                    QGCLabel { text: qsTr("数据类型"); color: root._muted }
+                    QGCComboBox {
+                        Layout.preferredWidth: 180
+                        model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC")]
+                        currentIndex: generator.dataMode === "pump1" ? 0 :
+                                      generator.dataMode === "pump2" ? 1 :
+                                      generator.dataMode === "compensated" || generator.dataMode === "amc" ? 3 : 2
+                        onActivated: (index) => {
+                            generator.dataMode = index === 0 ? "pump1" :
+                                                 index === 1 ? "pump2" :
+                                                 index === 3 ? "amc" : "difference"
+                            if (generator.magmapPath !== "" && !generator.busy)
+                                generator.generate()
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    QGCCheckBox {
+                        text: qsTr("去均值")
+                        checked: generator.removeMean
+                        onClicked: {
+                            generator.removeMean = checked
+                            if (generator.magmapPath !== "" && !generator.busy)
+                                generator.generate()
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: root._margin
                     QGCButton {
                         Layout.fillWidth: true
                         text: generator.busy ? qsTr("正在生成磁图…") : qsTr("生成磁图")
@@ -1135,9 +1211,9 @@ Rectangle {
                     visible: generator.magmapFilePath !== ""
                     clip: true
                     property var clickInfo: ({})
-                    readonly property real leftAxis: ScreenTools.defaultFontPixelWidth * 5.0
-                    readonly property real bottomAxis: ScreenTools.defaultFontPixelHeight * 2.0
-                    readonly property real rightBar: ScreenTools.defaultFontPixelWidth * 6.0
+                    readonly property real leftAxis: ScreenTools.defaultFontPixelWidth * 6.0
+                    readonly property real bottomAxis: ScreenTools.defaultFontPixelHeight * 2.8
+                    readonly property real rightBar: ScreenTools.defaultFontPixelWidth * 7.0
 
                     Image {
                         id: mapImage
@@ -1165,6 +1241,32 @@ Rectangle {
                         }
                     }
 
+                    Rectangle {
+                        anchors.fill: mapImage
+                        color: "transparent"
+                        border.width: 1
+                        border.color: "#17324D"
+                    }
+                    Repeater {
+                        model: 5
+                        Rectangle {
+                            x: mapImage.x + mapImage.width * index / 4
+                            y: mapImage.y + mapImage.height
+                            width: 1
+                            height: 5
+                            color: "#17324D"
+                        }
+                    }
+                    Repeater {
+                        model: 5
+                        Rectangle {
+                            x: mapImage.x + mapImage.width
+                            y: mapImage.y + mapImage.height * index / 4
+                            width: 5
+                            height: 1
+                            color: "#17324D"
+                        }
+                    }
                     Repeater {
                         model: [0, 0.33, 0.66, 1]
                         Text {
@@ -1174,9 +1276,9 @@ Rectangle {
                                 var v = generator.mapMinLon + (generator.mapMaxLon - generator.mapMinLon) * modelData
                                 return isFinite(v) ? v.toFixed(4) : "—"
                             }
-                            color: root._muted
+                            color: root._navy
                             font.family: "Times New Roman"
-                            font.pixelSize: 12
+                            font.pixelSize: 14
                             rotation: -45
                         }
                     }
@@ -1189,43 +1291,71 @@ Rectangle {
                                 var v = generator.mapMaxLat - (generator.mapMaxLat - generator.mapMinLat) * modelData
                                 return isFinite(v) ? v.toFixed(4) : "—"
                             }
-                            color: root._muted
+                            color: root._navy
                             font.family: "Times New Roman"
-                            font.pixelSize: 12
+                            font.pixelSize: 14
                             rotation: -45
                         }
                     }
 
-                    Rectangle {
+                    Column {
                         anchors.right: parent.right
                         anchors.top: mapImage.top
-                        anchors.bottom: mapImage.bottom
                         width: 14
-                        gradient: Gradient {
-                            GradientStop { position: 0.0; color: "#FF0000" }
-                            GradientStop { position: 0.25; color: "#FFFF00" }
-                            GradientStop { position: 0.50; color: "#00FF00" }
-                            GradientStop { position: 0.75; color: "#00FFFF" }
-                            GradientStop { position: 1.0; color: "#0000FF" }
+                        height: mapImage.height
+                        Repeater {
+                            model: MagSurveySettings.magMapLevels
+                            Rectangle {
+                                width: 14
+                                height: mapImage.height / MagSurveySettings.magMapLevels
+                                color: root.magColor(index, MagSurveySettings.magMapLevels)
+                            }
                         }
                     }
                     Text {
                         anchors.right: parent.right
-                        anchors.top: mapImage.top
-                        text: isFinite(generator.mapMaxValue) ? generator.mapMaxValue.toFixed(1) : "—"
-                        color: root._muted
+                        y: mapImage.top - 18
+                        text: "B (nT)"
+                        color: root._navy
                         font.family: "Times New Roman"
-                        font.pixelSize: 11
+                        font.bold: true
+                        font.pixelSize: 14
                     }
-                    Text {
-                        anchors.right: parent.right
-                        anchors.bottom: mapImage.bottom
-                        text: isFinite(generator.mapMinValue) ? generator.mapMinValue.toFixed(1) : "—"
-                        color: root._muted
-                        font.family: "Times New Roman"
-                        font.pixelSize: 11
+                    Repeater {
+                        model: 5
+                        Text {
+                            anchors.right: parent.right
+                            y: mapImage.top + mapImage.height * index / 4 - height / 2
+                            text: {
+                                if (!isFinite(generator.mapMinValue) || !isFinite(generator.mapMaxValue)) return "—"
+                                return (generator.mapMaxValue -
+                                        (generator.mapMaxValue - generator.mapMinValue) * index / 4).toFixed(1)
+                            }
+                            color: root._navy
+                            font.family: "Times New Roman"
+                            font.pixelSize: 13
+                        }
                     }
 
+                    Text {
+                        anchors.horizontalCenter: mapImage.horizontalCenter
+                        y: mapImage.y + mapImage.height + mapPreview.bottomAxis - 22
+                        text: "Longitude"
+                        color: root._navy
+                        font.family: "Times New Roman"
+                        font.bold: true
+                        font.pixelSize: 16
+                    }
+                    Text {
+                        x: 4
+                        anchors.verticalCenter: mapImage.verticalCenter
+                        rotation: -90
+                        text: "Latitude"
+                        color: root._navy
+                        font.family: "Times New Roman"
+                        font.bold: true
+                        font.pixelSize: 16
+                    }
                     Text {
                         anchors.left: mapImage.left
                         anchors.top: mapImage.bottom

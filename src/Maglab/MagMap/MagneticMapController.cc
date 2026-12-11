@@ -9,6 +9,8 @@
 
 #include "MagneticMapController.h"
 
+#include "Common/MagColorMap.h"
+
 #include "Common/MagLabPaths.h"
 #include "Survey/MagSurveySettings.h"
 
@@ -207,11 +209,9 @@ bool interpolate(const QVector<Sample>& samples, const Triangle& triangle,
 
 QRgb jetColor(double normalized)
 {
-    const double t = qBound(0.0, normalized, 1.0);
-    const auto channel = [t](double center) {
-        return qBound(0, qRound(255.0 * qBound(0.0, 1.5 - qAbs(4.0 * t - center), 1.0)), 255);
-    };
-    return qRgba(channel(3.0), channel(2.0), channel(1.0), 230);
+    const int bands = MagSurveySettings::instance()->magMapLevels();
+    const QColor c = MagColorMap::bandColor(normalized, bands);
+    return qRgba(c.red(), c.green(), c.blue(), 230);
 }
 
 } // namespace
@@ -250,6 +250,31 @@ void MagneticMapController::_setBusy(bool busy)
     emit busyChanged();
 }
 
+void MagneticMapController::setDataMode(const QString& mode)
+{
+    const QString normalized = (mode == QStringLiteral("pump1") ||
+                                mode == QStringLiteral("pump2") ||
+                                mode == QStringLiteral("amc") ||
+                                mode == QStringLiteral("compensated"))
+            ? mode : QStringLiteral("difference");
+    if (_dataMode == normalized) return;
+    _dataMode = normalized;
+    emit dataModeChanged();
+    if (!_sourceFile.isEmpty() && !_busy) {
+        loadFile(_sourceFile, 256);
+    }
+}
+
+void MagneticMapController::setRemoveMean(bool remove)
+{
+    if (_removeMean == remove) return;
+    _removeMean = remove;
+    emit removeMeanChanged();
+    if (!_sourceFile.isEmpty() && !_busy) {
+        loadFile(_sourceFile, 256);
+    }
+}
+
 void MagneticMapController::clear()
 {
     if (_cancel) {
@@ -267,6 +292,7 @@ void MagneticMapController::clear()
 }
 
 MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
+                                   const QString& dataMode, bool removeMean,
                                    const std::shared_ptr<std::atomic_bool>& cancel)
 {
     MagneticMapResult result;
@@ -284,6 +310,22 @@ MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
     QTextStream stream(&file);
     const QRegularExpression whitespaceSeparator(QStringLiteral("\\s+"));
     const QString headerLine = stream.readLine().trimmed();
+    const QStringList headers = headerLine.split(QLatin1Char(','));
+    auto findColumn = [&headers](const QStringList& needles) {
+        for (int i = 0; i < headers.size(); ++i) {
+            const QString h = headers.at(i).trimmed().toLower();
+            for (const QString& needle : needles) {
+                if (h.contains(needle.toLower())) return i;
+            }
+        }
+        return -1;
+    };
+    const int pump1Column = findColumn({QStringLiteral("光泵1"), QStringLiteral("pump1"),
+                                        QStringLiteral("scalar1"), QStringLiteral("s1")});
+    const int pump2Column = findColumn({QStringLiteral("光泵2"), QStringLiteral("pump2"),
+                                        QStringLiteral("scalar2"), QStringLiteral("s2")});
+    const int amcColumn = findColumn({QStringLiteral("AMC"), QStringLiteral("补偿后"),
+                                      QStringLiteral("compensated"), QStringLiteral("corrected")});
     const bool vectorFormat = headerLine.contains(QStringLiteral("磁通门1_X")) ||
                               headerLine.contains(QStringLiteral("fg1x"), Qt::CaseInsensitive) ||
                               headerLine.contains(QStringLiteral("vector"), Qt::CaseInsensitive);
@@ -330,32 +372,45 @@ MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
             if (valueOk) {
                 const double first = std::sqrt(fg1[0] * fg1[0] + fg1[1] * fg1[1] + fg1[2] * fg1[2]);
                 const double second = std::sqrt(fg2[0] * fg2[0] + fg2[1] * fg2[1] + fg2[2] * fg2[2]);
-                value = first - second;
+                value = dataMode == QStringLiteral("pump1") ? first :
+                        dataMode == QStringLiteral("pump2") ? second : first - second;
             }
-        } else if (fields.size() >= 8) {
+        } else if (fields.size() >= 3) {
             longitude = fields[1].toDouble(&lonOk);
             latitude = fields[2].toDouble(&latOk);
-            bool firstOk = false;
-            bool secondOk = false;
-            const double first = fields[6].toDouble(&firstOk);
-            const double second = fields[7].toDouble(&secondOk);
-            valueOk = firstOk && secondOk;
-            value = first - second;
-        } else if (fields.size() >= 7) {
-            longitude = fields[0].toDouble(&lonOk);
-            latitude = fields[1].toDouble(&latOk);
-            bool firstOk = false;
-            bool secondOk = false;
-            const double first = fields[5].toDouble(&firstOk);
-            const double second = fields[6].toDouble(&secondOk);
-            valueOk = firstOk && secondOk;
-            value = first - second;
-        } else if (fields.size() >= 3) {
-            longitude = fields[0].toDouble(&lonOk);
-            latitude = fields[1].toDouble(&latOk);
-            value = fields[2].toDouble(&valueOk);
+            double first = qQNaN();
+            double second = qQNaN();
+            double amc = qQNaN();
+            bool ok = false;
+            if (!vectorFormat && fields.size() >= 8) {
+                if (pump1Column >= 0 && fields.size() > pump1Column)
+                    first = fields[pump1Column].toDouble(&ok);
+                if (pump2Column >= 0 && fields.size() > pump2Column)
+                    second = fields[pump2Column].toDouble(&ok);
+                if (amcColumn >= 0 && fields.size() > amcColumn)
+                    amc = fields[amcColumn].toDouble(&ok);
+            }
+            if (dataMode == QStringLiteral("amc") || dataMode == QStringLiteral("compensated")) {
+                value = amc;
+                valueOk = std::isfinite(amc);
+            } else if (dataMode == QStringLiteral("pump1")) {
+                value = first;
+                valueOk = std::isfinite(first);
+            } else if (dataMode == QStringLiteral("pump2")) {
+                value = second;
+                valueOk = std::isfinite(second);
+            } else if (fields.size() >= 8) {
+                value = first - second;
+                valueOk = std::isfinite(value);
+            } else if (fields.size() >= 7) {
+                const double olderFirst = fields[5].toDouble(&ok);
+                const double olderSecond = fields[6].toDouble(&ok);
+                value = olderFirst - olderSecond;
+                valueOk = std::isfinite(value);
+            } else {
+                value = fields[2].toDouble(&valueOk);
+            }
         }
-
         if (!lonOk || !latOk || !valueOk || !qIsFinite(value)
                 || !qIsFinite(latitude) || !qIsFinite(longitude)
                 || qAbs(latitude) > kMercatorLatitudeLimit || qAbs(longitude) > 180.0) {
@@ -372,6 +427,13 @@ MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
     if (samples.size() < 3) {
         result.error = QStringLiteral("At least three valid magnetic samples are required.");
         return result;
+    }
+
+    if (removeMean) {
+        double meanValue = 0.0;
+        for (const Sample& sample : samples) meanValue += sample.value;
+        meanValue /= samples.size();
+        for (Sample& sample : samples) sample.value -= meanValue;
     }
 
     hampelFilter(samples);
@@ -484,9 +546,11 @@ bool MagneticMapController::loadFile(const QString& filePath, int resolution)
     const auto cancel = _cancel;
     const QString localPath = filePath.startsWith(QStringLiteral("file:"))
             ? QUrl(filePath).toLocalFile() : filePath;
+    const QString selectedMode = _dataMode;
+    const bool removeMean = _removeMean;
     if (_watcher) {
-        _watcher->setFuture(QtConcurrent::run([localPath, resolution, cancel] {
-            return buildMagneticMap(localPath, resolution, cancel);
+        _watcher->setFuture(QtConcurrent::run([localPath, resolution, selectedMode, removeMean, cancel] {
+            return buildMagneticMap(localPath, resolution, selectedMode, removeMean, cancel);
         }));
     }
     return true;

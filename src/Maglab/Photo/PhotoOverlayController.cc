@@ -4,6 +4,9 @@
 #include "Archive/MissionArchiveManager.h"
 #include "GeoCameraProjector.h"
 
+#include "Common/MagColorMap.h"
+#include "Survey/MagSurveySettings.h"
+
 #include <QFont>
 #include <QFontMetrics>
 #include <QRegularExpression>
@@ -138,17 +141,9 @@ bool readPose(const QString& path, PhotoPose& pose, QString& error)
         bool altitudeOk = false;
         pose.altitude = altitudeFields.value(0).trimmed().toDouble(&altitudeOk);
         if (!altitudeOk) pose.altitude = 0.0;
-        // Optional extension: altitude,AGL on line 3, or AGL on line 4.
-        if (altitudeFields.size() >= 2) {
-            bool aglOk = false;
-            const double parsedAgl = altitudeFields.at(1).trimmed().toDouble(&aglOk);
-            if (aglOk && std::isfinite(parsedAgl) && parsedAgl > 0.0) pose.agl = parsedAgl;
-        }
-    }
-    if (pose.agl <= 0.0 && !stream.atEnd()) {
-        bool aglOk = false;
-        const double parsedAgl = stream.readLine().trimmed().toDouble(&aglOk);
-        if (aglOk && std::isfinite(parsedAgl) && parsedAgl > 0.0) pose.agl = parsedAgl;
+        // Line 3 is the photo altitude. Older sidecars may contain a fourth
+        // line; it is intentionally ignored because its semantics differ
+        // between recorder versions. AGL is supplied by the calibration UI.
     }
     if (!pose.validGeo) {
         error = QObject::tr("照片位姿文件缺少有效经纬度：%1").arg(path);
@@ -236,6 +231,9 @@ PhotoOverlayResult buildNorthUpOverlay(const QImage& photo,
                                          double mapMaxValue,
                                          const QString& trajectoryPath,
                                          bool decorated,
+                                         bool showPhoto,
+                                         bool showMap,
+                                         bool showTrajectory,
                                          const QString& outputPath,
                                          const std::shared_ptr<std::atomic_bool>& cancel)
 {
@@ -312,33 +310,37 @@ PhotoOverlayResult buildNorthUpOverlay(const QImage& photo,
         result.error = QObject::tr("照片北向透视变换失败");
         return result;
     }
-    northPainter.setTransform(photoTransform);
-    northPainter.drawImage(0, 0, photo);
-    northPainter.resetTransform();
-
-    QPolygonF mapSource{QPointF(0, 0), QPointF(0, mag.height()),
-                        QPointF(mag.width(), mag.height()), QPointF(mag.width(), 0)};
-    QPolygonF mapTarget{geoToOutput(corners[0].lon, corners[0].lat),
-                        geoToOutput(corners[1].lon, corners[1].lat),
-                        geoToOutput(corners[2].lon, corners[2].lat),
-                        geoToOutput(corners[3].lon, corners[3].lat)};
-    QTransform mapTransform;
-    if (!QTransform::quadToQuad(mapSource, mapTarget, mapTransform)) {
-        result.error = QObject::tr("磁图北向透视变换失败");
-        return result;
+    if (showPhoto) {
+        northPainter.setTransform(photoTransform);
+        northPainter.drawImage(0, 0, photo);
+        northPainter.resetTransform();
     }
-    northPainter.setOpacity(qBound(0.0, transparency, 1.0));
-    northPainter.setTransform(mapTransform);
-    northPainter.drawImage(0, 0, mag);
-    northPainter.resetTransform();
-    northPainter.setOpacity(1.0);
+
+    if (showMap) {
+        QPolygonF mapSource{QPointF(0, 0), QPointF(0, mag.height()),
+                            QPointF(mag.width(), mag.height()), QPointF(mag.width(), 0)};
+        QPolygonF mapTarget{geoToOutput(corners[0].lon, corners[0].lat),
+                            geoToOutput(corners[1].lon, corners[1].lat),
+                            geoToOutput(corners[2].lon, corners[2].lat),
+                            geoToOutput(corners[3].lon, corners[3].lat)};
+        QTransform mapTransform;
+        if (!QTransform::quadToQuad(mapSource, mapTarget, mapTransform)) {
+            result.error = QObject::tr("磁图北向透视变换失败");
+            return result;
+        }
+        northPainter.setOpacity(qBound(0.0, transparency, 1.0));
+        northPainter.setTransform(mapTransform);
+        northPainter.drawImage(0, 0, mag);
+        northPainter.resetTransform();
+        northPainter.setOpacity(1.0);
+    }
 
     QVector<QPointF> fittedTrajectory;
     fittedTrajectory.reserve(trajectoryGeo.size());
     for (const GeoCameraProjector::GeoPoint& point : trajectoryGeo) {
         fittedTrajectory.append(geoToOutput(point.lonDeg, point.latDeg));
     }
-    if (!fittedTrajectory.isEmpty()) {
+    if (showTrajectory && !fittedTrajectory.isEmpty()) {
         northPainter.setPen(QPen(QColor(20, 20, 20), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         northPainter.drawPolyline(fittedTrajectory.constData(), fittedTrajectory.size());
         const QPointF start = fittedTrajectory.first();
@@ -420,32 +422,32 @@ PhotoOverlayResult buildNorthUpOverlay(const QImage& photo,
         painter.drawText(QRectF(-140, -14, 280, 28), Qt::AlignCenter, QStringLiteral("Latitude"));
         painter.restore();
 
-        if (std::isfinite(mapMinValue) && std::isfinite(mapMaxValue) &&
+        if (showMap && std::isfinite(mapMinValue) && std::isfinite(mapMaxValue) &&
                 mapMaxValue > mapMinValue) {
             const int barX = left + northUp.width() + 42;
             const int barY = top;
             const int barW = 20;
             const int barH = northUp.height();
-            const int steps = 128;
-            for (int i = 0; i < steps; ++i) {
-                const double t = 1.0 - double(i) / double(steps - 1);
-                const double x = qBound(0.0, t, 1.0);
-                const auto channel = [x](double center) {
-                    return qBound(0, qRound(255.0 * qBound(0.0, 1.5 - qAbs(4.0 * x - center), 1.0)), 255);
-                };
-                painter.fillRect(barX, barY + i * barH / steps, barW, barH / steps + 1,
-                                 QColor(channel(3.0), channel(2.0), channel(1.0)));
+            const int segments = qBound(8, MagSurveySettings::instance()->magMapLevels(), 128);
+            constexpr int labelCount = 5;
+            for (int i = 0; i < segments; ++i) {
+                painter.fillRect(barX, barY + i * barH / segments, barW,
+                                 barH / segments + 1,
+                                 MagColorMap::bandColor(1.0 - double(i) / (segments - 1), segments));
             }
             painter.setPen(QPen(QColor(25, 38, 55), 1.4));
             painter.drawRect(barX, barY, barW, barH);
             painter.setFont(titleFont);
             painter.drawText(QRectF(barX, barY - 50, 100, 28), Qt::AlignLeft, QStringLiteral("B (nT)"));
             painter.setFont(axisFont);
-            painter.drawText(QRectF(barX + barW + 10, barY - 12, 70, 24),
-                             Qt::AlignLeft | Qt::AlignVCenter, QString::number(mapMaxValue, 'f', 1));
-            painter.drawText(QRectF(barX + barW + 10, barY + barH - 12, 70, 24),
-                             Qt::AlignLeft | Qt::AlignVCenter, QString::number(mapMinValue, 'f', 1));
-            if (!fittedTrajectory.isEmpty()) {
+            for (int i = 0; i < labelCount; ++i) {
+                const double value = mapMaxValue - (mapMaxValue - mapMinValue) * i / (labelCount - 1);
+                painter.drawText(QRectF(barX + barW + 10, barY + i * barH / (labelCount - 1) - 12,
+                                        70, 24),
+                                 Qt::AlignLeft | Qt::AlignVCenter,
+                                 QString::number(value, 'f', 1));
+            }
+            if (showTrajectory && !fittedTrajectory.isEmpty()) {
                 const int legendX = left + northUp.width() - 82;
                 const int legendY = top + 24;
                 painter.setFont(axisFont);
@@ -497,6 +499,9 @@ PhotoOverlayResult buildOverlay(const QString& photoPath, const QString& magImag
                                 double requestedMin, double requestedMax,
                                 const QString& trajectoryPath,
                                 bool decorated,
+                                bool showPhoto,
+                                bool showMap,
+                                bool showTrajectory,
                                 const QString& outputPath,
                                 const std::shared_ptr<std::atomic_bool>& cancel)
 {
@@ -550,15 +555,17 @@ PhotoOverlayResult buildOverlay(const QString& photoPath, const QString& magImag
     cameraPose.refAltM = (std::isfinite(pose.altitude) && std::abs(pose.altitude) > 0.001)
             ? pose.altitude - groundAgl : 0.0;
     cameraPose.heightAGL = groundAgl;
-    cameraPose.rollDeg = pose.roll;
-    cameraPose.pitchDeg = pose.pitch;
+    const bool fullAttitude = MagSurveySettings::instance()->photoAttitudeMode() == QStringLiteral("full");
+    cameraPose.rollDeg = fullAttitude ? pose.roll : 0.0;
+    cameraPose.pitchDeg = fullAttitude ? pose.pitch : 0.0;
     cameraPose.yawDeg = pose.yaw + yawOffset;
 
     // Render a true north-up canvas. The photo is warped by the full camera
     // pose, then the geographic magnetic map is warped into the same canvas.
     return buildNorthUpOverlay(photo, mag, corners, cameraPose, K, hfov,
                                heightAGL, transparency, mapMinValue, mapMaxValue,
-                               trajectoryPath, decorated, outputPath, cancel);
+                               trajectoryPath, decorated, showPhoto, showMap, showTrajectory,
+                               outputPath, cancel);
 
     // Legacy camera-frame renderer kept below for reference.
     const QVector<QPointF> trajectory = readTrajectoryPixels(trajectoryPath, cameraPose, K);
@@ -639,7 +646,7 @@ PhotoOverlayResult buildOverlay(const QString& photoPath, const QString& magImag
 
     // Black survey flight track inside the photo plot, with an explicit
     // start marker (triangle) and end marker (square).
-    if (!fittedTrajectory.isEmpty()) {
+    if (showTrajectory && !fittedTrajectory.isEmpty()) {
         painter.save();
         painter.setClipRect(left, top, photo.width(), photo.height());
         painter.setPen(QPen(QColor(20, 20, 20), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -719,31 +726,28 @@ PhotoOverlayResult buildOverlay(const QString& photoPath, const QString& magImag
             const int barY = top;
             const int barW = 20;
             const int barH = photo.height();
-            const int steps = 128;
-            for (int i = 0; i < steps; ++i) {
-                const double t = 1.0 - double(i) / double(steps - 1);
-                const double x = qBound(0.0, t, 1.0);
-                const auto channel = [x](double center) {
-                    return qBound(0, qRound(255.0 * qBound(0.0, 1.5 - qAbs(4.0 * x - center), 1.0)), 255);
-                };
-                painter.fillRect(barX, barY + i * barH / steps, barW, barH / steps + 1,
-                                 QColor(channel(3.0), channel(2.0), channel(1.0)));
+            const int segments = qBound(8, MagSurveySettings::instance()->magMapLevels(), 128);
+            constexpr int labelCount = 5;
+            for (int i = 0; i < segments; ++i) {
+                painter.fillRect(barX, barY + i * barH / segments, barW,
+                                 barH / segments + 1,
+                                 MagColorMap::bandColor(1.0 - double(i) / (segments - 1), segments));
             }
             painter.setPen(QPen(QColor(25, 38, 55), 1.4));
             painter.drawRect(barX, barY, barW, barH);
             painter.setFont(titleFont);
             painter.drawText(QRectF(barX, barY - 50, 100, 28), Qt::AlignLeft, QStringLiteral("B (nT)"));
             painter.setFont(axisFont);
-            painter.drawText(QRectF(barX + barW + 10, barY - 12, 70, 24),
-                             Qt::AlignLeft | Qt::AlignVCenter, QString::number(mapMaxValue, 'f', 1));
-            painter.drawText(QRectF(barX + barW + 10, barY + barH / 2 - 12, 70, 24),
-                             Qt::AlignLeft | Qt::AlignVCenter,
-                             QString::number((mapMinValue + mapMaxValue) * 0.5, 'f', 1));
-            painter.drawText(QRectF(barX + barW + 10, barY + barH - 12, 70, 24),
-                             Qt::AlignLeft | Qt::AlignVCenter, QString::number(mapMinValue, 'f', 1));
+            for (int i = 0; i < labelCount; ++i) {
+                const double value = mapMaxValue - (mapMaxValue - mapMinValue) * i / (labelCount - 1);
+                painter.drawText(QRectF(barX + barW + 10, barY + i * barH / (labelCount - 1) - 12,
+                                        70, 24),
+                                 Qt::AlignLeft | Qt::AlignVCenter,
+                                 QString::number(value, 'f', 1));
+            }
         }
         // Start/end legend, arranged vertically on the right side.
-        if (!fittedTrajectory.isEmpty()) {
+        if (showTrajectory && !fittedTrajectory.isEmpty()) {
             const int legendX = left + photo.width() + 150;
             const int legendY = top + qMax(110, photo.height() / 2);
             painter.setFont(axisFont);
@@ -849,6 +853,9 @@ void PhotoOverlayController::_loadSettings()
     _heightAGL = qBound(0.1, _settings.value(QStringLiteral("heightAGL"), _heightAGL).toDouble(), 10000.0);
     _yawOffset = _settings.value(QStringLiteral("yawOffset"), _yawOffset).toDouble();
     _transparency = qBound(0.0, _settings.value(QStringLiteral("transparency"), _transparency).toDouble(), 1.0);
+    _showPhoto = _settings.value(QStringLiteral("showPhoto"), _showPhoto).toBool();
+    _showMap = _settings.value(QStringLiteral("showMap"), _showMap).toBool();
+    _showTrajectory = _settings.value(QStringLiteral("showTrajectory"), _showTrajectory).toBool();
     _settings.endGroup();
 }
 
@@ -890,6 +897,30 @@ void PhotoOverlayController::setYawOffset(double value)
     if (qFuzzyCompare(_yawOffset + 1.0, value + 1.0)) return;
     _yawOffset = value;
     _saveSettings(QStringLiteral("yawOffset"), value);
+}
+
+void PhotoOverlayController::setShowPhoto(bool value)
+{
+    if (_showPhoto == value) return;
+    _showPhoto = value;
+    _saveSettings(QStringLiteral("showPhoto"), value);
+    emit settingsChanged();
+}
+
+void PhotoOverlayController::setShowMap(bool value)
+{
+    if (_showMap == value) return;
+    _showMap = value;
+    _saveSettings(QStringLiteral("showMap"), value);
+    emit settingsChanged();
+}
+
+void PhotoOverlayController::setShowTrajectory(bool value)
+{
+    if (_showTrajectory == value) return;
+    _showTrajectory = value;
+    _saveSettings(QStringLiteral("showTrajectory"), value);
+    emit settingsChanged();
 }
 
 void PhotoOverlayController::setTransparency(double value)
@@ -945,6 +976,11 @@ bool PhotoOverlayController::importPoseSidecar(const QString& photoPath, const Q
     _setError({});
     _setStatus(tr("已导入照片位姿：%1").arg(QFileInfo(target).fileName()));
     return true;
+}
+
+bool PhotoOverlayController::photoFileExists(const QString& photoPath) const
+{
+    return !photoPath.isEmpty() && QFileInfo::exists(photoPath);
 }
 
 bool PhotoOverlayController::hasPhotoSidecar(const QString& photoPath) const
@@ -1038,7 +1074,8 @@ QString PhotoOverlayController::saveOutput()
     const PhotoOverlayResult decorated = buildOverlay(
                 _lastPhotoPath, _lastMagPath, _hfov, _vfov, _heightAGL,
                 _yawOffset, _transparency, _lastMinValue, _lastMaxValue,
-                _lastTrajectoryPath, true, QString(), nullptr);
+                _lastTrajectoryPath, true, _showPhoto, _showMap, _showTrajectory,
+                QString(), nullptr);
     if (!decorated.ok) {
         _setError(decorated.error);
         return {};
@@ -1089,6 +1126,20 @@ double PhotoOverlayController::readSurveyAgl(const QString& surveyPath) const
         if (ok && std::isfinite(value) && value > 0.0 && value < 10000.0) return value;
     }
     return std::numeric_limits<double>::quiet_NaN();
+}
+
+double PhotoOverlayController::readPhotoHeight(const QString& photoPath) const
+{
+    if (photoPath.isEmpty()) return std::numeric_limits<double>::quiet_NaN();
+    const QString path = QFileInfo::exists(sidecarFor(photoPath))
+            ? sidecarFor(photoPath) : legacyAdjacentSidecar(photoPath);
+    PhotoPose pose;
+    QString error;
+    if (!readPose(path, pose, error) || !std::isfinite(pose.altitude) ||
+            std::abs(pose.altitude) < 0.001) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return pose.altitude;
 }
 
 double PhotoOverlayController::readPhotoAgl(const QString& photoPath) const
@@ -1229,8 +1280,9 @@ QVariantMap PhotoOverlayController::pixelToGeo(const QString& photoPath, double 
     cameraPose.refAltM = (std::isfinite(pose.altitude) && std::abs(pose.altitude) > 0.001)
             ? pose.altitude - effectiveAgl : 0.0;
     cameraPose.heightAGL = effectiveAgl;
-    cameraPose.rollDeg = pose.roll;
-    cameraPose.pitchDeg = pose.pitch;
+    const bool fullAttitude = MagSurveySettings::instance()->photoAttitudeMode() == QStringLiteral("full");
+    cameraPose.rollDeg = fullAttitude ? pose.roll : 0.0;
+    cameraPose.pitchDeg = fullAttitude ? pose.pitch : 0.0;
     cameraPose.yawDeg = pose.yaw + _yawOffset;
     GeoCameraProjector::GeoPoint geo;
     if (!GeoCameraProjector::pixelToGeoByPose(u, v, 0.0, cameraPose, K, geo)) return result;
@@ -1270,8 +1322,9 @@ QVariantMap PhotoOverlayController::geoToPixel(const QString& photoPath, double 
     cameraPose.refAltM = (std::isfinite(pose.altitude) && std::abs(pose.altitude) > 0.001)
             ? pose.altitude - effectiveAgl : 0.0;
     cameraPose.heightAGL = effectiveAgl;
-    cameraPose.rollDeg = pose.roll;
-    cameraPose.pitchDeg = pose.pitch;
+    const bool fullAttitude = MagSurveySettings::instance()->photoAttitudeMode() == QStringLiteral("full");
+    cameraPose.rollDeg = fullAttitude ? pose.roll : 0.0;
+    cameraPose.pitchDeg = fullAttitude ? pose.pitch : 0.0;
     cameraPose.yawDeg = pose.yaw + _yawOffset;
 
     QPointF pixel;
@@ -1372,6 +1425,9 @@ void PhotoOverlayController::generate(const QString& photoPath, const QString& m
     const double heightAGL = _heightAGL;
     const double yawOffset = _yawOffset;
     const double transparency = _transparency;
+    const bool showPhoto = _showPhoto;
+    const bool showMap = _showMap;
+    const bool showTrajectory = _showTrajectory;
     _lastPhotoPath = photoPath;
     _lastMagPath = magImagePath;
     _lastMinValue = minValue;
@@ -1379,7 +1435,8 @@ void PhotoOverlayController::generate(const QString& photoPath, const QString& m
     _lastTrajectoryPath = trajectoryPath;
     _watcher->setFuture(QtConcurrent::run([=] {
         return buildOverlay(photoPath, magImagePath, hfov, vfov, heightAGL,
-                            yawOffset, transparency, minValue, maxValue, trajectoryPath, false, outputPath, cancel);
+                            yawOffset, transparency, minValue, maxValue, trajectoryPath, false,
+                            showPhoto, showMap, showTrajectory, outputPath, cancel);
     }));
 }
 

@@ -53,6 +53,8 @@ public:
     virtual ~Handle();
 
     Q_PROPERTY(QString magmapPath     READ magmapPath     WRITE setmagmapPath NOTIFY magmapPathChanged)
+    Q_PROPERTY(QString dataMode       READ dataMode       WRITE setDataMode   NOTIFY dataModeChanged)
+    Q_PROPERTY(bool     removeMean    READ removeMean    WRITE setRemoveMean NOTIFY removeMeanChanged)
     Q_PROPERTY(QString magmapFilePath READ magmapFilePath NOTIFY magmapFilePathChanged)
     Q_PROPERTY(bool    busy           READ busy           NOTIFY busyChanged)
     Q_PROPERTY(int     sampleCount    READ sampleCount    NOTIFY generationFinished)
@@ -67,6 +69,8 @@ public:
     Q_PROPERTY(double mapMaxValue READ mapMaxValue NOTIFY mapInfoChanged)
 
     QString magmapPath()     const { return _magmapPath; }
+    QString dataMode()       const { return _dataMode; }
+    bool    removeMean()      const { return _removeMean; }
     QString magmapFilePath() const { return _magmapFilePath; }
     bool    busy()           const { return _busy; }
     int     sampleCount()    const { return _sampleCount; }
@@ -82,6 +86,8 @@ public:
     Q_INVOKABLE QVariantMap valueAtNormalized(double nx, double ny) const;
 
     void setmagmapPath(QString magmapPath);
+    void setDataMode(const QString& mode);
+    void setRemoveMean(bool remove);
     /// Selects a CSV without starting generation (used by the import preview).
     Q_INVOKABLE void selectSource(QString magmapPath);
     Q_INVOKABLE void generate() { _genMagmap(); }
@@ -109,6 +115,8 @@ public:
 
 signals:
     void magmapPathChanged();
+    void dataModeChanged();
+    void removeMeanChanged();
     void magmapFilePathChanged();
     void mapInfoChanged();
     void busyChanged();
@@ -128,6 +136,8 @@ private slots:
 
 private:
     QString _magmapPath;
+    QString _dataMode = QStringLiteral("difference");
+    bool _removeMean = false;
     QString _magmapFilePath;
     double _mapMinLon = qQNaN();
     double _mapMaxLon = qQNaN();

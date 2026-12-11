@@ -49,6 +49,8 @@ class MagneticMapController : public QObject
     Q_PROPERTY(QGeoCoordinate northWest READ northWest NOTIFY mapChanged)
     Q_PROPERTY(QGeoCoordinate southEast READ southEast NOTIFY mapChanged)
     Q_PROPERTY(QString sourceFile READ sourceFile NOTIFY mapChanged)
+    Q_PROPERTY(QString dataMode READ dataMode WRITE setDataMode NOTIFY dataModeChanged)
+    Q_PROPERTY(bool removeMean READ removeMean WRITE setRemoveMean NOTIFY removeMeanChanged)
     Q_PROPERTY(QString defaultFolder READ defaultFolder CONSTANT)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
     Q_PROPERTY(bool hasMap READ hasMap NOTIFY mapChanged)
@@ -64,6 +66,8 @@ public:
     QGeoCoordinate northWest() const { return _northWest; }
     QGeoCoordinate southEast() const { return _southEast; }
     QString sourceFile() const { return _sourceFile; }
+    QString dataMode() const { return _dataMode; }
+    bool removeMean() const { return _removeMean; }
     QString defaultFolder() const;
     QString errorString() const { return _errorString; }
     bool hasMap() const { return !_imageUrl.isEmpty() && _northWest.isValid() && _southEast.isValid(); }
@@ -73,10 +77,14 @@ public:
     double maximumValue() const { return _maximumValue; }
 
     Q_INVOKABLE bool loadFile(const QString& filePath, int resolution = 256);
+    void setDataMode(const QString& mode);
+    void setRemoveMean(bool remove);
     Q_INVOKABLE void clear();
 
 signals:
     void mapChanged();
+    void dataModeChanged();
+    void removeMeanChanged();
     void errorStringChanged();
     void busyChanged();
 
@@ -89,6 +97,8 @@ private:
     QGeoCoordinate _northWest;
     QGeoCoordinate _southEast;
     QString _sourceFile;
+    QString _dataMode = QStringLiteral("difference");
+    bool _removeMean = false;
     QString _errorString;
     bool _busy = false;
     int _sampleCount = 0;

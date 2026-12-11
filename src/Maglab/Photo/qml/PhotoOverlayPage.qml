@@ -31,6 +31,7 @@ Rectangle {
     readonly property bool _narrow: width < 900
 
     property var photoModel: []
+    property var photoDisplayModel: []
     property var mapModel: []
     property var dataModel: []
     property int photoIndex: -1
@@ -41,6 +42,8 @@ Rectangle {
     property string importedData: ""
     property string importedBundle: ""
     property string captureStatus: ""
+    property bool capturePending: false
+    property bool aglUserEdited: false
     property string overlayCoordinateText: ""
     property string mapCoordinateText: ""
     property var selectedCoordinate: QtPositioning.coordinate()
@@ -51,7 +54,10 @@ Rectangle {
     property var surveyImagePolygon: []
     property var surveyImageRouteLines: []
     readonly property var mapGeo: selectedMap() !== "" ? overlay.mapGeoInfo(selectedMap()) : ({})
-    property int previewMode: 0          // 0 overlay, 1 magnetic map
+    // Photo overlay is always built from magnetic-survey data. Existing map
+    // images are intentionally not offered here.
+    property int previewMode: 0
+    property int mapSourceMode: 1
     property bool planningEnabled: false // top-level gate: allow plan controls
     property bool planningActive: false  // preview switch: live center following
     property bool planningPlanCreated: false
@@ -71,6 +77,12 @@ Rectangle {
         photoModel = MagLabPaths.photoFiles().filter(function(path) {
             return overlay.hasPhotoSidecar(path)
         })
+        photoDisplayModel = photoModel.map(function(path) {
+            var parts = String(path).split(/[\\/]/)
+            var file = parts.length > 0 ? parts[parts.length - 1] : path
+            var folder = parts.length > 1 ? parts[parts.length - 2] : ""
+            return { name: folder.length > 0 ? folder + "/" + file : file, path: path }
+        })
         mapModel = MagLabPaths.magMapFiles().filter(function(path) {
             return overlay.hasMagSidecar(path)
         })
@@ -89,23 +101,28 @@ Rectangle {
         return dataIndex >= 0 && dataIndex < dataModel.length ? dataModel[dataIndex].path : ""
     }
     function selectedMap() {
-        if (importedMap.length > 0) return importedMap
-        return mapIndex >= 0 && mapIndex < mapModel.length ? mapModel[mapIndex] : ""
+        // Existing map-image selection is intentionally not offered here.
+        // A map is created from the selected magnetic-survey data.
+        return importedMap
     }
 
     function applyPhotoAgl() {
+        if (aglUserEdited) return
         const photo = selectedPhoto()
         if (photo === "") return
-        const value = overlay.readPhotoAgl(photo)
+        // The third sidecar line is the camera altitude. The calibration UI
+        // starts from this value, but a manual edit always wins.
+        const value = overlay.readPhotoHeight(photo)
         if (isFinite(value) && value > 0) {
             overlay.heightAGL = value
-            captureStatus = qsTr("已从照片位姿读取 AGL：%1 m").arg(value.toFixed(2))
+            captureStatus = qsTr("AGL 已按照片高程初始化为：%1 m").arg(value.toFixed(2))
         }
     }
 
     function generateFromData() {
         if (selectedPhoto() === "") { captureStatus = qsTr("请先选择照片"); return }
         if (selectedData() === "") { captureStatus = qsTr("请先选择磁测数据"); return }
+        mapSourceMode = 1
         captureStatus = qsTr("正在从数据生成磁图…")
         mapGenerator.selectSource(selectedData())
         mapGenerator.generate()
@@ -128,20 +145,19 @@ Rectangle {
     function oneClickGenerate() {
         const photo = selectedPhoto()
         if (photo === "") { captureStatus = qsTr("请先选择照片"); return }
-        let map = selectedMap()
-        if (map === "") map = overlay.findAssociatedMap(photo)
-        if (map !== "") {
-            importedMap = map
-            captureStatus = qsTr("已匹配磁图，正在生成叠加…")
-            generateSelected()
+        if (mapSourceMode === 1) {
+            if (selectedData() !== "") {
+                generateFromData()
+            } else {
+                captureStatus = qsTr("请先选择磁测数据")
+            }
             return
         }
         if (selectedData() !== "") {
-            captureStatus = qsTr("未找到同任务磁图，正在从数据生成…")
             generateFromData()
             return
         }
-        captureStatus = qsTr("未找到同任务磁图或磁测数据，请手动选择")
+        captureStatus = qsTr("请先选择磁测数据；照片叠加只从磁测数据生成磁图")
     }
 
     function importBundle(file) {
@@ -164,12 +180,20 @@ Rectangle {
     }
 
     function capturePhoto() {
-        if (!videoManager.hasVideo) return
+        if (!videoManager.hasVideo || capturePending) return
+        capturePending = true
+        captureStatus = qsTr("正在拍摄照片…")
+        captureTimer.restart()
         const stamp = Qt.formatDateTime(new Date(), "HHmmss_zzz")
         const path = MagLabPaths.photoDir() + "/" + sessionName + "_photo_" + stamp + ".jpg"
         const sidecar = overlay.writeSidecar(path, sensor.longitude, sensor.latitude,
                                              sensor.altitude, sensor.roll, sensor.pitch, sensor.yaw)
-        if (!sidecar) { captureStatus = qsTr("位姿记录失败，未开始截图"); return }
+        if (!sidecar) {
+            capturePending = false
+            captureTimer.stop()
+            captureStatus = qsTr("位姿记录失败，未开始截图")
+            return
+        }
         captureStatus = qsTr("正在从 RTSP 视频流截图…")
         videoManager.grabImage(path)
     }
@@ -341,11 +365,44 @@ Rectangle {
     Connections {
         target: videoManager
         function onScreenshotComplete(success, filename) {
-            if (success) {
-                captureStatus = qsTr("照片已保存：%1").arg(filename)
-                refreshLists()
-                for (var i = 0; i < photoModel.length; ++i) if (photoModel[i] === filename) photoIndex = i
-            } else captureStatus = qsTr("截图失败")
+            // Some pipelines (thermal + visible, or a late failure from a
+            // second receiver) report false after the image has already been
+            // written. Treat an existing file as success and finish once.
+            const fileExists = filename && overlay.photoFileExists(filename)
+            if (!success && !fileExists) {
+                if (capturePending) {
+                    capturePending = false
+                    captureTimer.stop()
+                    captureStatus = qsTr("截图失败，请检查视频流")
+                }
+                return
+            }
+            if (!capturePending && !fileExists) return
+            capturePending = false
+            captureTimer.stop()
+            captureStatus = qsTr("照片已保存：%1").arg(filename)
+            refreshLists()
+            for (var i = 0; i < photoModel.length; ++i) {
+                if (photoModel[i] === filename ||
+                        String(photoModel[i]).endsWith("/" + filename) ||
+                        String(photoModel[i]).endsWith("\\" + filename)) {
+                    photoIndex = i
+                    break
+                }
+            }
+            applyPhotoAgl()
+        }
+    }
+
+    Timer {
+        id: captureTimer
+        interval: 5000
+        repeat: false
+        onTriggered: {
+            if (capturePending) {
+                capturePending = false
+                captureStatus = qsTr("拍摄超时，未收到截图完成通知")
+            }
         }
     }
     Connections {
@@ -357,6 +414,7 @@ Rectangle {
         function onGenerationFinished() {
             if (mapGenerator.magmapFilePath === "") return
             importedMap = mapGenerator.magmapFilePath
+            mapSourceMode = 1
             captureStatus = qsTr("磁图已生成，正在叠加…")
             overlay.generate(selectedPhoto(), mapGenerator.magmapFilePath,
                              mapGenerator.mapMinValue, mapGenerator.mapMaxValue,
@@ -449,7 +507,12 @@ Rectangle {
                         font.pointSize: ScreenTools.smallFontPointSize * 0.88
                     }
                 }
-                QGCButton { text: qsTr("拍摄照片"); primary: true; enabled: videoManager.hasVideo && !overlay.busy; onClicked: capturePhoto() }
+                QGCButton {
+                    text: capturePending ? qsTr("拍摄中…") : qsTr("拍摄照片")
+                    primary: true
+                    enabled: videoManager.hasVideo && !overlay.busy && !capturePending
+                    onClicked: capturePhoto()
+                }
                 QGCButton { text: qsTr("导入任务包"); onClicked: bundleDialog.openForLoad() }
                 QGCButton { text: qsTr("刷新"); onClicked: refreshLists() }
                 RowLayout {
@@ -504,7 +567,8 @@ Rectangle {
                         FieldLabel { text: qsTr("照片") }
                         QGCComboBox {
                             Layout.fillWidth: true
-                            model: photoModel
+                            model: photoDisplayModel
+                            textRole: "name"
                             currentIndex: photoIndex
                             onActivated: (index) => {
                                 importedPhoto = ""
@@ -518,14 +582,12 @@ Rectangle {
                             model: dataModel
                             textRole: "name"
                             currentIndex: dataIndex
-                            onActivated: (index) => { importedData = ""; dataIndex = index }
-                        }
-                        FieldLabel { text: qsTr("磁图") }
-                        QGCComboBox {
-                            Layout.fillWidth: true
-                            model: mapModel
-                            currentIndex: mapIndex
-                            onActivated: (index) => { importedMap = ""; mapIndex = index }
+                            onActivated: (index) => {
+                                importedData = ""
+                                dataIndex = index
+                                root.mapSourceMode = 1
+                                root.importedMap = ""
+                            }
                         }
                     }
                     RowLayout {
@@ -534,6 +596,23 @@ Rectangle {
                         QGCButton { Layout.fillWidth: true; text: qsTr("一键匹配并生成"); primary: true; enabled: !overlay.busy && selectedPhoto() !== ""; onClicked: oneClickGenerate() }
                         QGCButton { text: qsTr("导入照片"); onClicked: photoDialog.openForLoad() }
                         QGCButton { text: qsTr("导入位姿"); onClicked: poseDialog.openForLoad() }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: root._gap * 0.6
+                        QGCLabel { text: qsTr("数据类型"); color: root._muted }
+                        QGCComboBox {
+                            Layout.fillWidth: true
+                            model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC")]
+                            currentIndex: mapGenerator.dataMode === "pump1" ? 0 :
+                                          mapGenerator.dataMode === "pump2" ? 1 :
+                                          mapGenerator.dataMode === "compensated" || mapGenerator.dataMode === "amc" ? 3 : 2
+                            onActivated: (index) => {
+                                mapGenerator.dataMode = index === 0 ? "pump1" :
+                                                        index === 1 ? "pump2" :
+                                                        index === 3 ? "amc" : "difference"
+                            }
+                        }
                     }
                     QGCButton {
                         Layout.fillWidth: true
@@ -572,14 +651,20 @@ Rectangle {
                         QGCTextField {
                             Layout.fillWidth: true; text: overlay.heightAGL.toFixed(2)
                             inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: overlay.heightAGL = Math.max(0.1, parseFloat(text) || 15)
+                            onEditingFinished: {
+                                aglUserEdited = true
+                                overlay.heightAGL = Math.max(0.1, parseFloat(text) || 15)
+                            }
                         }
                         QGCButton {
                             Layout.columnSpan: 2
                             Layout.fillWidth: true
-                            text: qsTr("从照片位姿读取 AGL")
+                            text: qsTr("从照片高程读取 AGL")
                             enabled: selectedPhoto() !== ""
-                            onClicked: applyPhotoAgl()
+                            onClicked: {
+                                aglUserEdited = false
+                                applyPhotoAgl()
+                            }
                         }
                         QGCButton {
                             Layout.columnSpan: 2
@@ -721,12 +806,6 @@ Rectangle {
                             }
                         }
                         QGCButton {
-                            text: overlay.busy ? qsTr("正在生成…") : qsTr("生成预览")
-                            primary: true
-                            enabled: !overlay.busy && selectedPhoto() !== "" && selectedMap() !== ""
-                            onClicked: generateSelected()
-                        }
-                        QGCButton {
                             text: qsTr("保存叠加图")
                             primary: true
                             enabled: overlay.hasPreview && !overlay.busy
@@ -743,6 +822,40 @@ Rectangle {
                                 })
                             }
                         }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: root._gap * 0.8
+                        QGCLabel { text: qsTr("显示图层"); color: root._muted }
+                        QGCCheckBox {
+                            text: qsTr("照片")
+                            checked: overlay.showPhoto
+                            onClicked: overlay.showPhoto = checked
+                        }
+                        QGCCheckBox {
+                            text: qsTr("磁图")
+                            checked: overlay.showMap
+                            onClicked: overlay.showMap = checked
+                        }
+                        QGCCheckBox {
+                            text: qsTr("轨迹")
+                            checked: overlay.showTrajectory
+                            onClicked: overlay.showTrajectory = checked
+                        }
+                        QGCLabel { text: qsTr("去均值"); color: root._muted }
+                        Switch {
+                            checked: mapGenerator.removeMean
+                            onToggled: {
+                                mapGenerator.removeMean = checked
+                                if (root.mapSourceMode === 1 &&
+                                        selectedPhoto() !== "" && selectedData() !== "" &&
+                                        !mapGenerator.busy) {
+                                    root.generateFromData()
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
                     }
 
                     ZoomablePreview {
@@ -792,14 +905,18 @@ Rectangle {
                             selectSurveyPolygon(points, width, height)
                         }
                         showGeo: previewMode === 0 ? overlay.hasPreview : selectedMap() !== ""
+                        colorBands: MagSurveySettings.magMapLevels
                         geoMinLon: previewMode === 0 ? overlay.geoMinLon : (mapGeo.minLon || 0)
                         geoMaxLon: previewMode === 0 ? overlay.geoMaxLon : (mapGeo.maxLon || 0)
                         geoMinLat: previewMode === 0 ? overlay.geoMinLat : (mapGeo.minLat || 0)
                         geoMaxLat: previewMode === 0 ? overlay.geoMaxLat : (mapGeo.maxLat || 0)
                         mapMinValue: previewMode === 0 ? overlay.mapMinValue : (mapGeo.hasRange ? mapGeo.minValue : 0)
                         mapMaxValue: previewMode === 0 ? overlay.mapMaxValue : (mapGeo.hasRange ? mapGeo.maxValue : 0)
-                        metersPerPixel: previewMode === 0 ? overlay.metersPerPixel : (mapGeo.metersPerPixel || 0)
-                        trajectoryPoints: previewMode === 0 ? overlay.trajectoryPoints : []
+                        metersPerPixel: previewMode === 0
+                                        ? (mapGeo.metersPerPixel || overlay.metersPerPixel)
+                                        : (mapGeo.metersPerPixel || 0)
+                        trajectoryPoints: previewMode === 0 && overlay.showTrajectory
+                                         ? overlay.trajectoryPoints : []
                         onImageClicked: (x, y, width, height) => {
                             if (previewMode === 0) updateOverlayCoordinate(x, y, width, height)
                             else updateMapCoordinate(x, y, width, height)

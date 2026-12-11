@@ -315,10 +315,11 @@ FlightMap {
     // Add trajectory lines to the map
     MapPolyline {
         id:         trajectoryPolyline
-        line.width: 3
-        line.color: "#35D6C0"
+        line.width: 1.5
+        line.color: "#000000"
         z:          QGroundControl.zOrderTrajectoryLines
-        visible:    !pipMode
+        visible:    !pipMode &&
+                    (!magneticOverlayLoader.item || magneticOverlayLoader.item.showTrajectory)
 
         Connections {
             target:                 QGroundControl.multiVehicleManager
@@ -880,6 +881,7 @@ FlightMap {
     }
 
     Loader {
+        id: magneticOverlayLoader
         anchors.fill: parent
         source: QGroundControl.corePlugin.magneticMapOverlayUrl
         onLoaded: {
@@ -887,6 +889,9 @@ FlightMap {
             item.pipMode = Qt.binding(function() { return _root.pipMode })
             item.bottomOffset = Qt.binding(function() {
                 return _root.toolInsets ? _root.toolInsets.bottomEdgeLeftInset : 0
+            })
+            item.bottomCenterInset = Qt.binding(function() {
+                return _root.toolInsets ? _root.toolInsets.bottomEdgeCenterInset : 0
             })
             item.topInset = Qt.binding(function() {
                 return _root.toolInsets ? _root.toolInsets.topEdgeLeftInset : 0
