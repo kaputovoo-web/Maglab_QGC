@@ -181,13 +181,26 @@ Rectangle {
 
     function capturePhoto() {
         if (!videoManager.hasVideo || capturePending) return
+        const vehicle = QGroundControl.multiVehicleManager.activeVehicle
+        if (!vehicle || !vehicle.coordinate || !vehicle.coordinate.isValid) {
+            captureStatus = qsTr("未连接无人机或无人机定位无效，无法记录照片位姿")
+            return
+        }
         capturePending = true
         captureStatus = qsTr("正在拍摄照片…")
         captureTimer.restart()
         const stamp = Qt.formatDateTime(new Date(), "HHmmss_zzz")
         const path = MagLabPaths.photoDir() + "/" + sessionName + "_photo_" + stamp + ".jpg"
-        const sidecar = overlay.writeSidecar(path, sensor.longitude, sensor.latitude,
-                                             sensor.altitude, sensor.roll, sensor.pitch, sensor.yaw)
+        const altitude = vehicle.altitudeAMSL && isFinite(vehicle.altitudeAMSL.rawValue)
+                       ? vehicle.altitudeAMSL.rawValue
+                       : vehicle.coordinate.altitude
+        const sidecar = overlay.writeSidecar(path,
+                                             vehicle.coordinate.longitude,
+                                             vehicle.coordinate.latitude,
+                                             altitude,
+                                             vehicle.roll.rawValue,
+                                             vehicle.pitch.rawValue,
+                                             vehicle.heading.rawValue)
         if (!sidecar) {
             capturePending = false
             captureTimer.stop()
