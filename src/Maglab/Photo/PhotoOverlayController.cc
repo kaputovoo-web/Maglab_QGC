@@ -445,7 +445,7 @@ PhotoOverlayResult buildNorthUpOverlay(const QImage& photo,
                 painter.drawText(QRectF(barX + barW + 10, barY + i * barH / (labelCount - 1) - 12,
                                         70, 24),
                                  Qt::AlignLeft | Qt::AlignVCenter,
-                                 QString::number(value, 'f', 1));
+                                 QString::number(qRound(value / 10.0) * 10));
             }
             if (showTrajectory && !fittedTrajectory.isEmpty()) {
                 const int legendX = left + northUp.width() - 82;
@@ -743,7 +743,7 @@ PhotoOverlayResult buildOverlay(const QString& photoPath, const QString& magImag
                 painter.drawText(QRectF(barX + barW + 10, barY + i * barH / (labelCount - 1) - 12,
                                         70, 24),
                                  Qt::AlignLeft | Qt::AlignVCenter,
-                                 QString::number(value, 'f', 1));
+                                 QString::number(qRound(value / 10.0) * 10));
             }
         }
         // Start/end legend, arranged vertically on the right side.

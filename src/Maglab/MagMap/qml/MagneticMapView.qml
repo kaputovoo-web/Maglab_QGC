@@ -683,8 +683,8 @@ Item {
                     horizontalAlignment: index === 0 ? Text.AlignLeft :
                                          index === 4 ? Text.AlignRight : Text.AlignHCenter
                     text: root.activeLayerData
-                          ? (root.activeLayerData.minimumValue +
-                             (root.activeLayerData.maximumValue - root.activeLayerData.minimumValue) * index / 4).toFixed(1)
+                          ? String(Math.round((root.activeLayerData.minimumValue +
+                             (root.activeLayerData.maximumValue - root.activeLayerData.minimumValue) * index / 4) / 10) * 10)
                           : "—"
                     color: "#FFFFFF"
                     style: Text.Outline
@@ -693,16 +693,17 @@ Item {
                 }
             }
         }
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.ArrowCursor
-            onClicked: {
-                if (!root.mapControl || !root.activeLayerData) return
-                root.dragCoordinate = QtPositioning.coordinate()
-                root.mapControl.center = QtPositioning.coordinate(
-                            (root.activeLayerData.north + root.activeLayerData.south) / 2,
-                            (root.activeLayerData.west + root.activeLayerData.east) / 2)
-            }
+    }
+
+    MouseArea {
+        anchors.fill: magneticLegend
+        cursorShape: Qt.ArrowCursor
+        onClicked: {
+            if (!root.mapControl || !root.activeLayerData) return
+            root.dragCoordinate = QtPositioning.coordinate()
+            root.mapControl.center = QtPositioning.coordinate(
+                        (root.activeLayerData.north + root.activeLayerData.south) / 2,
+                        (root.activeLayerData.west + root.activeLayerData.east) / 2)
         }
     }
 

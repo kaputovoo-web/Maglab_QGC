@@ -751,7 +751,7 @@ Rectangle {
                         }
                         Slider {
                             Layout.preferredWidth: 150
-                            from: previewView.fitZoom
+                            from: previewView.minZoom
                             to: previewView.fitZoom * previewView.maxZoomFactor
                             value: previewView.zoom
                             onMoved: previewView.zoom = value

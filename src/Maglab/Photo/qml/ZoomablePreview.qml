@@ -116,8 +116,11 @@ Item {
     signal coordinateActionClicked()
     signal secondaryCoordinateActionClicked()
     function resetView() {
+        minZoom = Math.max(0.01, fitZoom * 0.05)
         maxZoom = Math.max(0.1, fitZoom * maxZoomFactor)
-        zoom = fitZoom
+        // Start at 90% of the fitted view. This keeps the whole overlay
+        // visible while making the content feel less edge-to-edge.
+        zoom = fitZoom * 0.9
         Qt.callLater(function() {
             flick.contentX = Math.max(0, (previewImage.width - flick.width) / 2)
             flick.contentY = Math.max(0, (previewImage.height - flick.height) / 2)
@@ -285,8 +288,14 @@ Item {
                 smooth: true
                 fillMode: Image.PreserveAspectFit
                 onStatusChanged: {
-                    if (status === Image.Ready && root.originalSize.width <= 1) {
-                        root.originalSize = Qt.size(sourceSize.width, sourceSize.height)
+                    if (status === Image.Ready) {
+                        if (root.originalSize.width <= 1 || root.originalSize.height <= 1) {
+                            root.originalSize = Qt.size(sourceSize.width, sourceSize.height)
+                        }
+                        // A regenerated overlay may keep the same output size
+                        // while replacing the source image. Reset explicitly so
+                        // parameter changes never leave the old 249% zoom.
+                        root.resetView()
                     }
                 }
 
@@ -692,6 +701,8 @@ Item {
         // keeps the pointer anchor, matching normal scientific plot behavior.
         PinchHandler {
             target: flick
+            minimumRotation: 0
+            maximumRotation: 0
             onActiveChanged: {
                 if (!active) {
                     root.zoom = Math.max(root.minZoom, Math.min(root.maxZoom, root.zoom * scale))
@@ -830,11 +841,9 @@ Item {
                 // scale bar, bottom-right, without a white plate
                 if (root.metersPerPixel > 0) {
                     const mpp = root.metersPerPixel / Math.max(1, root.zoom / Math.max(0.0001, root.fitZoom))
-                    let desired = Math.max(0.001, 120 * mpp)
-                    const e = Math.pow(10, Math.floor(Math.log(desired) / Math.LN10))
-                    const b = desired / e
-                    const nice = b < 1.5 ? 1 : b < 3.5 ? 2 : b < 7.5 ? 5 : 10
-                    const meters = nice * e
+                    // Keep the scale bar compact; still advance in 10 m steps.
+                    let desired = Math.max(10, 70 * mpp)
+                    const meters = Math.max(10, Math.round(desired / 10) * 10)
                     const px = meters / mpp
                     const x2 = right - 18
                     const x1 = x2 - px
@@ -846,7 +855,7 @@ Item {
                     ctx.moveTo(x2, y - 8); ctx.lineTo(x2, y); ctx.stroke()
                     ctx.fillStyle = "#007C8A"
                     ctx.font = "bold 15px 'Times New Roman'"
-                    ctx.fillText(meters.toFixed(meters < 10 ? 1 : 0) + " m", x1 + (px - 30) / 2, y - 10)
+                    ctx.fillText(Math.round(meters) + " m", x1 + (px - 30) / 2, y - 10)
                 }
             }
             Connections {
@@ -908,8 +917,8 @@ Item {
                 visible: root.showGeo && root.mapMaxValue > root.mapMinValue
                 x: root.plotX + root.plotWidth + 54
                 y: root.plotY + Math.max(80, root.plotHeight) * index / 4 - height / 2
-                text: (root.mapMaxValue -
-                       (root.mapMaxValue - root.mapMinValue) * index / 4).toFixed(1)
+                text: String(Math.round((root.mapMaxValue -
+                       (root.mapMaxValue - root.mapMinValue) * index / 4) / 10) * 10)
                 color: "#17324D"
                 font.family: "Times New Roman"
                 font.bold: true

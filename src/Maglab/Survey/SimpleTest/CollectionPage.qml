@@ -1328,8 +1328,8 @@ Rectangle {
                             y: mapImage.top + mapImage.height * index / 4 - height / 2
                             text: {
                                 if (!isFinite(generator.mapMinValue) || !isFinite(generator.mapMaxValue)) return "—"
-                                return (generator.mapMaxValue -
-                                        (generator.mapMaxValue - generator.mapMinValue) * index / 4).toFixed(1)
+                                return String(Math.round((generator.mapMaxValue -
+                                        (generator.mapMaxValue - generator.mapMinValue) * index / 4) / 10) * 10)
                             }
                             color: root._navy
                             font.family: "Times New Roman"
