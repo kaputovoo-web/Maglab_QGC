@@ -84,8 +84,7 @@ Item {
             QGroundControl.showMessageDialog(_root, qsTr("飞行中航线替换"), qsTr("没有活动载具。"))
             return
         }
-        // Opening the panel is read-only. The user must explicitly download the
-        // vehicle mission inside the panel before a prefix-based replace can be prepared.
+        // Preview against the vehicle cache without replacing the edited plan.
         inFlightMissionReplaceController.planOnly = !!planOnly
         _inFlightReplaceActive = true
         if (inFlightReplacePanelLoader.item) {
@@ -199,14 +198,15 @@ Item {
     }
 
     Connections {
-        target: _planMasterController && _planMasterController.managerVehicle
-                ? _planMasterController.managerVehicle.missionManager : null
-        function onSendComplete(error) {
+        target: _missionController
+        function onSendComplete() {
+            if (_root._inFlightReplaceActive) return
+            if (confettiLoader.item) confettiLoader.item.start()
             if (!_root.photoPlanUploadPending) {
                 return
             }
             _root.photoPlanUploadPending = false
-            if (!error && !_root.photoPlanKeepAfterUpload) {
+            if (!_root.photoPlanKeepAfterUpload) {
                 _root.photoPlanCenter = null
                 _root.photoPlanPolygon = []
                 _root.photoPlanDashSegments = []
@@ -227,23 +227,6 @@ Item {
         source: active ? "qrc:/maglab/ConfettiBurst.qml" : ""
         anchors.fill: parent
         z: QGroundControl.zOrderTopMost + 20
-    }
-
-    Connections {
-        target: inFlightMissionReplaceController
-        function onFinished(success) {
-            if (success) {
-                if (inFlightReplacePanelLoader.item) inFlightReplacePanelLoader.item.close()
-                if (confettiLoader.item) confettiLoader.item.start()
-            }
-        }
-    }
-
-    Connections {
-        target: _missionController
-        function onSendComplete() {
-            if (confettiLoader.item) confettiLoader.item.start()
-        }
     }
 
     Loader {
@@ -812,13 +795,13 @@ Item {
                     },
                     ToolStripAction {
                         text: qsTr("Archive")
-                        iconSource: "qrc:/maglab/heu.svg"
+                        iconSource: "qrc:/maglab/Images/Archive.svg"
                         visible: QGroundControl.corePlugin.maglabModulesEnabled
                         onTriggered: maglabArchiveDrawer.open()
                     },
                     ToolStripAction {
-                        text: qsTr("飞行中替换")
-                        iconSource: "/res/waypoint.svg"
+                        text: qsTr("航线更新")
+                        iconSource: "qrc:/maglab/Images/RouteSync.svg"
                         visible: QGroundControl.corePlugin.maglabModulesEnabled && toolStrip._isMissionLayer
                         // Open with the editable plan context so partial update is
                         // available immediately; the panel still requires an

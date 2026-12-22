@@ -17,7 +17,7 @@ import QGroundControl.FactControls
 import QGroundControl.Controls
 
 Rectangle {
-    id:             _root
+    id:             settingsRoot
     color:          qgcPal.window
     anchors.fill:   parent
     anchors.margins: ScreenTools.defaultFontPixelWidth
@@ -33,36 +33,37 @@ Rectangle {
     Flickable {
         anchors.fill:   parent
         clip:           true
-        contentHeight:  _column.height + (_margins * 2)
+        contentHeight:  column.height + (_margins * 2)
         boundsBehavior: Flickable.StopAtBounds
 
         ColumnLayout {
-            id:         _column
-            spacing:    ScreenTools.defaultFontPixelHeight * 1.5
-            width:      _root.width
+            id:         column
+            spacing:    ScreenTools.defaultFontPixelHeight * 0.8
+            width:      settingsRoot.width
 
             // ---- LLM API Section -------------------------------------------
             QGCLabel {
-                text:           qsTr("LLM API Configuration")
+                text:           qsTr("航线模型")
                 font.pointSize: ScreenTools.largeFontPointSize
             }
             Rectangle {
                 Layout.fillWidth:   true
-                implicitHeight:     _llmApiGrid.implicitHeight + (_root._margins * 2)
+                implicitHeight:     llmApiGrid.implicitHeight + (settingsRoot._margins * 2)
                 color:              qgcPal.windowShade
+                radius:             10
 
                 GridLayout {
-                    id:             _llmApiGrid
+                    id:             llmApiGrid
                     width:          parent.width - _margins * 2
                     anchors.left:   parent.left
                     anchors.top:    parent.top
                     anchors.margins: _margins
-                    columns:        _root._narrow ? 1 : 2
+                    columns:        settingsRoot._narrow ? 1 : 2
                     columnSpacing:  _margins
                     rowSpacing:     ScreenTools.defaultFontPixelHeight
 
                     QGCLabel {
-                        text:               qsTr("API Endpoint:")
+                        text:               qsTr("接口地址")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -70,7 +71,7 @@ Rectangle {
                         fact:               _llmSettings.apiEndpoint
                     }
                     QGCLabel {
-                        text:               qsTr("Model Name:")
+                        text:               qsTr("模型")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -78,7 +79,7 @@ Rectangle {
                         fact:               _llmSettings.modelName
                     }
                     QGCLabel {
-                        text:               qsTr("API Key:")
+                        text:               qsTr("密钥")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -87,7 +88,7 @@ Rectangle {
                         echoMode:           TextInput.Password
                     }
                     QGCLabel {
-                        text:               qsTr("Default Speed:")
+                        text:               qsTr("默认速度")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -95,7 +96,7 @@ Rectangle {
                         fact:               _llmSettings.defaultFlightSpeed
                     }
                     QGCLabel {
-                        text:               qsTr("Altitude Mode:")
+                        text:               qsTr("高度参考")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactComboBox {
@@ -107,26 +108,27 @@ Rectangle {
 
             // ---- STT Section -----------------------------------------------
             QGCLabel {
-                text:           qsTr("Speech-to-Text")
+                text:           qsTr("语音转写")
                 font.pointSize: ScreenTools.largeFontPointSize
             }
             Rectangle {
                 Layout.fillWidth:   true
-                implicitHeight:     _sttGrid.implicitHeight + (_root._margins * 2)
+                implicitHeight:     sttGrid.implicitHeight + (settingsRoot._margins * 2)
                 color:              qgcPal.windowShade
+                radius:             10
 
                 GridLayout {
-                    id:             _sttGrid
+                    id:             sttGrid
                     width:          parent.width - _margins * 2
                     anchors.left:   parent.left
                     anchors.top:    parent.top
                     anchors.margins: _margins
-                    columns:        _root._narrow ? 1 : 2
+                    columns:        settingsRoot._narrow ? 1 : 2
                     columnSpacing:  _margins
                     rowSpacing:     ScreenTools.defaultFontPixelHeight
 
                     QGCLabel {
-                        text:               qsTr("STT Endpoint:")
+                        text:               qsTr("接口地址")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -134,7 +136,7 @@ Rectangle {
                         fact:               _llmSettings.sttEndpoint
                     }
                     QGCLabel {
-                        text:               qsTr("STT Model:")
+                        text:               qsTr("模型")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -142,7 +144,7 @@ Rectangle {
                         fact:               _llmSettings.sttModel
                     }
                     QGCLabel {
-                        text:               qsTr("STT API Key:")
+                        text:               qsTr("密钥")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {
@@ -155,26 +157,27 @@ Rectangle {
 
             // ---- System Prompt Section -------------------------------------
             QGCLabel {
-                text:           qsTr("System Prompt")
+                text:           qsTr("规划规则")
                 font.pointSize: ScreenTools.largeFontPointSize
             }
             Rectangle {
                 Layout.fillWidth:   true
-                implicitHeight:     _promptGrid.implicitHeight + (_root._margins * 2)
+                implicitHeight:     promptGrid.implicitHeight + (settingsRoot._margins * 2)
                 color:              qgcPal.windowShade
+                radius:             10
 
                 GridLayout {
-                    id:             _promptGrid
+                    id:             promptGrid
                     width:          parent.width - _margins * 2
                     anchors.left:   parent.left
                     anchors.top:    parent.top
                     anchors.margins: _margins
-                    columns:        _root._narrow ? 1 : 2
+                    columns:        settingsRoot._narrow ? 1 : 2
                     columnSpacing:  _margins
                     rowSpacing:     ScreenTools.defaultFontPixelHeight
 
                     QGCLabel {
-                        text:               qsTr("Prompt:")
+                        text:               qsTr("提示词")
                         Layout.minimumWidth: _labelWidth
                     }
                     FactTextField {

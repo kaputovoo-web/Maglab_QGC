@@ -56,16 +56,4 @@ inline bool square(const QJsonObject& parameters)
     });
 }
 
-inline bool fom(const QJsonObject& parameters)
-{
-    return validate(parameters, {
-        {"sideLength", 5.0, 500.0}, {"radius", 2.5, 250.0},
-        {"flightSpeed", 1.0, 30.0}, {"altitude", 0.0, 400.0},
-        {"altitudeMode", 0.0, 2.0, true}, {"cycles", 1.0, 10.0, true},
-        {"loops", 1.0, 10.0, true}, {"rollAmp", 0.0, 60.0}, {"rollLimit", 0.0, 60.0},
-        {"pitchAmp", 0.0, 60.0}, {"pitchLimit", 0.0, 60.0},
-        {"yawAmp", 0.0, 60.0}, {"yawLimit", 0.0, 60.0}
-    });
-}
-
 } // namespace PlanParameterValidation

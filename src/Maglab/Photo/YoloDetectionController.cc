@@ -118,7 +118,7 @@ QStringList splitDataLine(const QString& line)
     return line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
 }
 
-bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QString& error)
+bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QString& error, bool recording)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -186,24 +186,27 @@ bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QStri
         }
     }
 
+    const int fixColumn = findHeaderColumn(headers, {QStringLiteral("定位类型"), QStringLiteral("fix")});
     auto parseLine = [&](const QString& line) {
         const QStringList fields = splitDataLine(line);
         const int required = std::max({xColumn, yColumn, b1Column, b2Column,
                                        compColumn, fg1x, fg1y, fg1z, fg2x, fg2y, fg2z, 0});
         if (fields.size() <= required)
             return;
+        if (recording && fixColumn >= 0 && fields.value(fixColumn).toDouble() < 3) return;
         bool okX = false, okY = false, okB = false;
         SurveyPoint point;
         point.x = fields[xColumn].trimmed().toDouble(&okX);
         point.y = fields[yColumn].trimmed().toDouble(&okY);
         if (vectorDifference) {
-            bool ok = true;
-            double a[3], b[3];
-            a[0] = fields[fg1x].trimmed().toDouble(&ok); a[1] = fields[fg1y].trimmed().toDouble(&ok);
-            a[2] = fields[fg1z].trimmed().toDouble(&ok);
-            b[0] = fields[fg2x].trimmed().toDouble(&ok); b[1] = fields[fg2y].trimmed().toDouble(&ok);
-            b[2] = fields[fg2z].trimmed().toDouble(&ok);
-            if (ok) {
+            const auto number = [&fields](int col) {
+                bool valid = false;
+                const auto value = fields[col].trimmed().toDouble(&valid);
+                return valid ? value : std::numeric_limits<double>::quiet_NaN();
+            };
+            const double a[] = {number(fg1x), number(fg1y), number(fg1z)};
+            const double b[] = {number(fg2x), number(fg2y), number(fg2z)};
+            {
                 const double n1 = std::sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2]);
                 const double n2 = std::sqrt(b[0]*b[0] + b[1]*b[1] + b[2]*b[2]);
                 point.b = n1 - n2;
@@ -211,6 +214,7 @@ bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QStri
             }
         } else if (b1Column >= 0 && b2Column >= 0 && compColumn < 0) {
             const double v1 = fields[b1Column].trimmed().toDouble(&okB);
+            if (!okB) return;
             const double v2 = fields[b2Column].trimmed().toDouble(&okB);
             point.b = v1 - v2;
         } else {
@@ -220,7 +224,8 @@ bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QStri
         }
         if (!okX || !okY)
             return;
-        if (!vectorDifference && compColumn < 0 && !okB)
+        if (recording && (std::abs(point.x) > 180 || std::abs(point.y) > 90 || (point.x == 0 && point.y == 0))) return;
+        if (!okB)
             return;
         if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.b))
             return;
@@ -255,12 +260,11 @@ QColor jetColor(double normalized)
 /// Rbf(multiquadric, smooth=0.1), 200x200 grid, base_size=8 and jet colormap.
 bool buildYoloMagneticMap(const QString& dataPath, QImage& image,
                           double& minX, double& maxX, double& minY, double& maxY,
-                          QString& error)
+                          QString& error, bool recording)
 {
     std::vector<SurveyPoint> points;
-    if (!readSurveyData(dataPath, points, error))
+    if (!readSurveyData(dataPath, points, error, recording))
         return false;
-    const size_t n = points.size();
     minX = maxX = points[0].x;
     minY = maxY = points[0].y;
     double meanB = 0.0;
@@ -269,11 +273,37 @@ bool buildYoloMagneticMap(const QString& dataPath, QImage& image,
         minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
         meanB += p.b;
     }
-    meanB /= double(n);
+    meanB /= double(points.size());
     if (maxX - minX < 1e-12 || maxY - minY < 1e-12) {
         error = QObject::tr("磁测数据坐标范围无效，无法生成 YOLO 磁图");
         return false;
     }
+    // Dense RBF solve is quadratic in memory. Compact long 3D recordings
+    // spatially, using the full source bounds for the pixel-to-WGS84 mapping.
+    constexpr int side = 40;
+    if (recording && points.size() > side * side) {
+        struct Cell { SurveyPoint sum; size_t count = 0; };
+        std::vector<Cell> cells(side * side);
+        for (const auto& p : points) {
+            const int x = std::clamp(int((p.x - minX) / (maxX - minX) * side), 0, side - 1);
+            const int y = std::clamp(int((p.y - minY) / (maxY - minY) * side), 0, side - 1);
+            auto& cell = cells[y * side + x];
+            cell.sum.x += p.x;
+            cell.sum.y += p.y;
+            cell.sum.b += p.b;
+            ++cell.count;
+        }
+        points.clear();
+        for (const auto& cell : cells) {
+            const double count = double(cell.count);
+            if (cell.count) points.push_back({cell.sum.x / count, cell.sum.y / count, cell.sum.b / count});
+        }
+        if (points.size() < 4) {
+            error = QObject::tr("有效测区不足");
+            return false;
+        }
+    }
+    const size_t n = points.size();
     std::vector<double> values(n);
     for (size_t i = 0; i < n; ++i)
         values[i] = points[i].b - meanB;
@@ -509,13 +539,13 @@ YoloDetectionResult detectPhoto(const QString& imagePath, const QString& modelPa
 }
 
 YoloDetectionResult detectData(const QString& dataPath, const QString& modelPath,
-                               double confidenceThreshold, double iouThreshold)
+                               double confidenceThreshold, double iouThreshold, bool recording)
 {
     YoloDetectionResult result;
     QImage map;
     double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
     QString mapError;
-    if (!buildYoloMagneticMap(dataPath, map, minX, maxX, minY, maxY, mapError)) {
+    if (!buildYoloMagneticMap(dataPath, map, minX, maxX, minY, maxY, mapError, recording)) {
         result.error = mapError;
         return result;
     }
@@ -652,8 +682,23 @@ void YoloDetectionController::runForData(const QString& dataPath)
     run();
 }
 
+void YoloDetectionController::runForRecording(const QString& path)
+{
+    if (_busy) return;
+    setImagePath({});
+    setDataPath(path);
+    setModelPath(suggestedModelPath());
+    _run(true);
+}
+
 void YoloDetectionController::run()
 {
+    _run(false);
+}
+
+void YoloDetectionController::_run(bool recording)
+{
+    Q_UNUSED(recording)
     _setError({});
     if (_busy) return;
     const bool useData = !_dataPath.isEmpty();
@@ -685,7 +730,7 @@ void YoloDetectionController::run()
     const double iou = _iouThreshold;
     _watcher->setFuture(QtConcurrent::run([=] {
         if (!dataPath.isEmpty())
-            return detectData(dataPath, modelPath, confidence, iou);
+            return detectData(dataPath, modelPath, confidence, iou, recording);
         return detectPhoto(imagePath, modelPath, confidence, iou);
     }));
 #else

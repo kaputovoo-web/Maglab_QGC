@@ -248,7 +248,7 @@
             const located=!!p && p.x!==undefined && (!!selected || !stale);
             ray.visible=ring.visible=!!(located && measuring && o.projection);
             if(ray.visible) {
-                const z=-6;
+                const z=0;
                 ray.geometry.attributes.position.setXYZ(0,p.x,p.y,p.z);
                 ray.geometry.attributes.position.setXYZ(1,p.x,p.y,z);
                 ray.geometry.attributes.lineDistance.setX(1,Math.abs(p.z-z));

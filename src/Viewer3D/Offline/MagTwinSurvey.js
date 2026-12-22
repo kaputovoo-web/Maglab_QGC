@@ -132,7 +132,7 @@
         const options={ reading:true,channel:'d', zero:true, palette:'MagLab', reverse:false, opacity:.84,
             levels:30, gridSize:200, interpolation:'tri', scale:'auto', window:30, offset:1.6, gain:1, interval:5, radius:6, fill:true,
             map:true, profile:true, curtain:true, contours:false, surface:true };
-        let range=0, profileDirty=false, table=charts.lut(options.palette,false);
+        let range=0, profileDirty=false, scaleDirty=false, table=charts.lut(options.palette,false);
         let origins={}, low=0, pinned=null, from=0;
         function band(f) {
             return 3*Math.max(0,Math.min(options.levels-1,Math.floor((.5+.5*f)*options.levels)));
@@ -141,7 +141,9 @@
             const k=band(f);
             dst[i]=table[k]; dst[i+1]=table[k+1]; dst[i+2]=table[k+2];
         }
-        let lastDraw = -Infinity;
+        let lastDraw = -Infinity, lastProfile = -Infinity;
+        // Only subdivide the newest samples. Reserve GPU storage once even for the full history view.
+        const smoothTail=2048, profileCapacity=historyLimit+smoothTail*2;
         const stats = { received: 0, mapped: 0, rejected: 0, skipped: 0, reordered:0, repeated:0, clockJumps:0 };
 
         // The profile is a pair of persistent draw calls, even after long runs.
@@ -162,14 +164,14 @@
             root.add(item);
             return item;
         }
-        const trace = drawable(historyLimit * 2, true);
-        const curtain = drawable(historyLimit * 6, false);
-        const baseLine = drawable(historyLimit * 2, true);
-        const surface = drawable(historyLimit * 2, true);
+        const trace = drawable(profileCapacity * 2, true);
+        const curtain = drawable(profileCapacity * 6, false);
+        const baseLine = drawable(profileCapacity * 2, true);
+        const surface = drawable(profileCapacity * 2, true);
         baseLine.material.dispose();
         baseLine.material = new THREE.LineDashedMaterial({color:0xeafaff,dashSize:.34,gapSize:.21,
             transparent:true,opacity:.60,depthWrite:false});
-        baseLine.geometry.setAttribute('lineDistance',new THREE.BufferAttribute(new Float32Array(historyLimit*2),1));
+        baseLine.geometry.setAttribute('lineDistance',new THREE.BufferAttribute(new Float32Array(profileCapacity*2),1));
         const iso=new THREE.Group();
         root.add(iso);
         iso.visible=false;
@@ -215,13 +217,14 @@
             }));
             mesh.position.set(x+side/2,y+side/2,(ground(x,y)||0)+.08);
             mesh.scale.set(side,side,1);
-            mesh.renderOrder = 3;
+            // Blend over the non-depth-writing water (order 5) at mean sea level.
+            mesh.renderOrder = 6;
             heat.add(mesh);
             const lines=new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({
                 transparent:true,opacity:.86,vertexColors:true,depthWrite:false
             }));
             lines.frustumCulled=false;
-            lines.renderOrder=4;
+            lines.renderOrder=7;
             lines.geometry.setDrawRange(0,0);
             iso.add(lines);
             mesh.material.opacity=options.opacity;
@@ -360,6 +363,7 @@
         function baseline() { return options.zero ? pinned ?? origins[options.channel] ?? 0 : 0; }
         function value(p) { return p[options.channel]-baseline(); }
         function rescale(force=true) {
+            scaleDirty=false;
             const oldLow=low,oldRange=range;
             const samples=measured.length?measured:history;
             if(options.scale!=='fixed' || !range){
@@ -451,6 +455,31 @@
             if(Number.isFinite(frame?.itl))channels={...channels,itl:'ITL-ACNN'};
             if(!Object.hasOwn(channels,options.channel))options.channel='d';
         }
+        // Take ownership of the last completed raster only. No worker, probe history
+        // or mutable GPU resources are shared with the next recording.
+        function snapshot() {
+            if(!measured.length)return null;
+            lastDraw=-Infinity;
+            tick(latest.ms);
+            const layer=new THREE.Group();
+            layer.name='PriorSurvey';
+            for(const tile of grid?[grid]:tiles.values()) {
+                const mesh=tile.mesh.clone();
+                mesh.geometry=tile.mesh.geometry.clone();
+                mesh.material=tile.mesh.material.clone();
+                const source=tile.mesh.material.map;
+                const texture=new THREE.DataTexture(tile.pixels.slice(),tile.n,tile.n);
+                texture.offset.copy(source.offset);
+                texture.repeat.copy(source.repeat);
+                texture.needsUpdate=true;
+                mesh.material.map=texture;
+                mesh.material.opacity=.4;
+                mesh.position.z-=.035;
+                mesh.renderOrder=5.5;
+                layer.add(mesh);
+            }
+            return layer.children.length ? layer : null;
+        }
         function reset(vector) {
             if(typeof vector==='boolean')selectSystem(vector);
             for (const key of tiles.keys()) removeTile(key);
@@ -461,6 +490,7 @@
             range=low=0;
             origins={};
             previousSeq=-1;
+            lastProfile=-Infinity;
             from=0;
             lastDraw=-Infinity;
             for(const key in stats) stats[key]=0;
@@ -515,6 +545,7 @@
                 p.delta=d-p.d0;
                 latest=p;
                 history.push(p);
+                if(!measured.length || p.recorded!==false)scaleDirty=true;
                 profileDirty=true;
             }
             if(history.length>historyLimit) {
@@ -541,11 +572,8 @@
                     for(let j=0;j<3;++j) attrs.color.array[i*3+j]*=.45;
                 }
             }
-            for(let i=from+1;i<history.length;++i) {
-                const a=history[i-1], b=history[i];
-                if (b.gap || a.x===undefined || b.x===undefined) continue;
+            function segment(a,b) {
                 const length=Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z);
-                if(length>50 || length<.005) continue;
                 for (const p of [a,b]) {
                     vertex(trace,lines,p,true);
                     vertex(surface,lines,p,true);
@@ -563,7 +591,7 @@
                         vertex(curtain,faces++,cross,false);
                         vertex(curtain,faces++,end,true);
                     }
-                    continue;
+                    return;
                 }
                 vertex(curtain,faces++,a,false);
                 vertex(curtain,faces++,b,false);
@@ -571,6 +599,37 @@
                 vertex(curtain,faces++,a,true);
                 vertex(curtain,faces++,b,false);
                 vertex(curtain,faces++,b,true);
+            }
+            // Monotone cubic Hermite interpolation. Pass through every measured
+            // knot and do not invent extrema, bridge gaps or change the recorded values.
+            const key=options.channel;
+            function valid(a,b) {
+                if(!a||!b||b.gap||a.x===undefined||b.x===undefined)return false;
+                const length=Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z);
+                return length>=.005 && length<=50;
+            }
+            function slope(a,b) { return a*b<=0 ? 0 : 2*a*b/(a+b); }
+            for(let i=from+1;i<history.length;++i) {
+                const a=history[i-1],b=history[i];
+                if(!valid(a,b))continue;
+                const prev=history[i-2],next=history[i+1];
+                const left=i>from+1 && valid(prev,a), right=valid(b,next);
+                if(i<history.length-smoothTail || (!left&&!right)) {
+                    segment(a,b);
+                    continue;
+                }
+                const delta=b[key]-a[key];
+                const m0=left?slope(a[key]-prev[key],delta):delta;
+                const m1=right?slope(delta,next[key]-b[key]):delta;
+                let last=a;
+                for(let step=1;step<3;++step){
+                    const t=step/3,u=1-t;
+                    const p={x:a.x*u+b.x*t,y:a.y*u+b.y*t,z:a.z*u+b.z*t,
+                        [key]:a[key]+delta*t*t*(3-2*t)+t*u*(u*m0-t*m1)};
+                    segment(last,p);
+                    last=p;
+                }
+                segment(last,b);
             }
             for(const item of [trace,curtain,baseLine,surface]) {
                 const count=item===curtain?faces:lines;
@@ -585,8 +644,9 @@
             profileDirty=false;
         }
         function tick(ms) {
-            if(ms>=lastDraw && ms-lastDraw<200) return false;
-            lastDraw=ms;
+            const drawMap=ms<lastDraw || ms-lastDraw>=200;
+            if(!drawMap && ms>=lastProfile && ms-lastProfile<30)return false;
+            lastProfile=ms;
             const start=from;
             from=0;
             if (options.window===-1) {
@@ -599,8 +659,10 @@
                 while(from<history.length && history[from].ms<ms-options.window*1000) ++from;
             }
             if(from!==start) profileDirty=true;
-            if(profileDirty && (options.scale!=='fixed'||!range)) rescale(false);
+            if(scaleDirty && (drawMap || !range) && (options.scale!=='fixed'||!range)) rescale(false);
             if(profileDirty) rebuildProfile();
+            if(!drawMap)return true;
+            lastDraw=ms;
             if(!heat.visible && !iso.visible)return true;
             updateGrid();
             if(grid)renderGrid();
@@ -632,7 +694,7 @@
             return true;
         }
         return {
-            root,surface,reproject,history,stats,append,reset,tick,baseline,remap,configure,options,value,height,deviation,
+            root,surface,reproject,history,stats,append,reset,snapshot,tick,baseline,remap,configure,options,value,height,deviation,
             get latest(){return latest;}, get range(){return range;}, get mid(){return low;},
             get start(){return from;}, get tileCount(){return tiles.size;},
             get channels(){return channels;},

@@ -21,7 +21,7 @@
 
 /// @brief Abstract base class for LLM sub-mode strategies.
 ///
-/// Each sub-mode (Voice, Spiral, FOM) is a concrete subclass that provides
+/// Each sub-mode (Voice, Spiral, Square, Custom) is a concrete subclass that provides
 /// its own set of parameter Facts, geometry computation, and JSON serialization.
 ///
 /// To add a new sub-mode:

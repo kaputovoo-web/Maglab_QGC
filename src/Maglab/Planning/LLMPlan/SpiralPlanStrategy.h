@@ -12,7 +12,6 @@
 #include "LLMPlanStrategy.h"
 #include "FactMetaData.h"
 
-#include <QVector>
 
 /// @brief Archimedean spiral trajectory strategy.
 ///
@@ -29,6 +28,7 @@ public:
     QList<Fact*> facts() override;
     void recomputeGeometry(const QGeoCoordinate& center) override;
     QList<QGeoCoordinate> path() const override { return _displayPath; }
+    const QList<QGeoCoordinate>& wingPath() const { return _wingPath; }
     QList<LLMArcSegment> arcSegments() const override { return _arcSegments; }
     QList<QGeoCoordinate> arcBoundaryPoints() const { return _arcBoundaryPoints; }
     QString editorQmlName() const override { return QStringLiteral("LLMSpiralEditor.qml"); }
@@ -64,8 +64,7 @@ private slots:
 
 private:
     void _initMetaData();
-    double _safeSpeedForRadius(double radius, double requestedSpeed) const;
-    void _rebuildArcSpeedTargets();
+    void _updateCruiseSpeed();
     void _recomputeMissionItemCount();
 
     Fact _startRadius;
@@ -90,12 +89,9 @@ private:
 
     QList<QGeoCoordinate> _displayPath;
     QList<LLMArcSegment> _arcSegments;
+    QList<QGeoCoordinate> _wingPath;
     QList<QGeoCoordinate> _arcBoundaryPoints;
-    QList<double> _pointRadius;
-    QList<int> _pointArc;
-    QVector<double> _arcTargetSpeed;
-    int _numArcs = 0;
-    double _spiralB = 0.0;
+    double _cruiseSpeed = 0.0;
     double _firstArcRadius = 3.0;
     double _complexDistance = 0.0;
     float _neededAccelCmss = 100.0f;
@@ -109,13 +105,8 @@ private:
     // headroom for wind, tracking error and spline interpolation.
     static constexpr double kGravity = 9.81;
     static constexpr double kBankSafetyFactor = 0.80;
-    // Hard cap on the lateral-acceleration budget (m/s²) used to derive the
-    // spiral cruise speed. Matches the WPNAV_ACCEL override (400 cm/s²) applied
-    // by VehicleParamOverride with headroom, so the commanded speed stays
-    // deliverable regardless of the Max Bank Angle setting.
+    // Planning limit only. No vehicle parameter changes.
     static constexpr double kMaxLatAccel = 3.5;
-    static constexpr double kVMin = 0.8;
-    static constexpr double kSpeedEmitDelta = 0.4;
     static constexpr int kMaxPoints = 520;
     static constexpr double kMaxAngularStepDeg = 25.0;
 };

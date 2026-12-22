@@ -49,8 +49,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Planning/LLMPlan/SpiralPlanStrategy.h
     Planning/LLMPlan/SpiralMissionItemBuilder.cc
     Planning/LLMPlan/SpiralMissionItemBuilder.h
-    Planning/LLMPlan/FomPlanStrategy.cc
-    Planning/LLMPlan/FomPlanStrategy.h
     Planning/LLMPlan/CustomPlanStrategy.cc
     Planning/LLMPlan/CustomPlanStrategy.h
     Planning/LLMPlan/SquarePlanStrategy.cc
@@ -82,6 +80,26 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE MAGLAB_MODULES_ENABLED)
 
+# Optional, offline-only desktop ASR package. No downloads at configure/build time.
+if(NOT ANDROID AND NOT IOS)
+    set(MAGLAB_VOICE_DIR "${CMAKE_BINARY_DIR}/voice" CACHE PATH "Local whisper.cpp CPU build and GGML model")
+    set(_voice_cli "whisper-cli${CMAKE_EXECUTABLE_SUFFIX}")
+    if(EXISTS "${MAGLAB_VOICE_DIR}/${_voice_cli}" AND EXISTS "${MAGLAB_VOICE_DIR}/model.bin")
+        add_custom_target(maglab_voice_copy
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/voice"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${MAGLAB_VOICE_DIR}/${_voice_cli}" "${MAGLAB_VOICE_DIR}/model.bin" "${MAGLAB_VOICE_DIR}/LICENSE"
+                "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/voice"
+            VERBATIM)
+        add_dependencies(${CMAKE_PROJECT_NAME} maglab_voice_copy)
+        if(WIN32)
+            install(PROGRAMS "${MAGLAB_VOICE_DIR}/${_voice_cli}" DESTINATION "${CMAKE_INSTALL_BINDIR}/voice")
+            install(FILES "${MAGLAB_VOICE_DIR}/model.bin" "${MAGLAB_VOICE_DIR}/LICENSE"
+                DESTINATION "${CMAKE_INSTALL_BINDIR}/voice")
+        endif()
+    endif()
+endif()
+
 # ITL-ACNN uses the CPU build of LibTorch. Point MAGLAB_LIBTORCH_DIR at the
 # extracted libtorch directory, or put it on CMAKE_PREFIX_PATH. When it is not
 # available the QML page remains usable and reports that the algorithm is
@@ -107,10 +125,28 @@ set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL ON)
 find_package(Torch QUIET)
 set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL "${_maglab_find_package_targets_global}")
 if(Torch_FOUND)
-    message(STATUS "MagLab: LibTorch found; enabling ITL-ACNN compensation")
+    message(STATUS "MagLab: LibTorch found; enabling ITL-ACNN and YOLO")
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE MAGLAB_HAS_LIBTORCH=1)
     target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${TORCH_INCLUDE_DIRS})
     target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${TORCH_LIBRARIES})
+
+    if(WIN32)
+        # The official shared-with-deps archive keeps DLLs and import libraries
+        # in lib/. windeployqt only knows about the Qt part of our runtime.
+        get_filename_component(_maglab_torch_root "${Torch_DIR}/../../.." ABSOLUTE)
+        file(GLOB _maglab_torch_dlls CONFIGURE_DEPENDS "${_maglab_torch_root}/lib/*.dll")
+        if(NOT _maglab_torch_dlls)
+            message(FATAL_ERROR "MagLab: no DLLs in ${_maglab_torch_root}/lib. Use Windows LibTorch shared-with-deps.")
+        endif()
+        add_custom_target(maglab_torch_runtime
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_maglab_torch_dlls}
+                "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>"
+            COMMENT "Staging the Windows LibTorch runtime"
+            VERBATIM)
+        add_dependencies(${CMAKE_PROJECT_NAME} maglab_torch_runtime)
+        install(FILES ${_maglab_torch_dlls} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
 
     # YOLO uses a fixed default model name. Keep it beside the executable so
     # the UI does not need a model picker; the controller also checks the
@@ -131,9 +167,14 @@ if(Torch_FOUND)
                     "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/yolo11m-5000.pt")
         endif()
         add_dependencies(${CMAKE_PROJECT_NAME} maglab_yolo_model_copy)
+        if(WIN32)
+            install(FILES "${_maglab_yolo_model}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        endif()
+    else()
+        message(STATUS "MagLab: run tools/maglab/prepare_yolo.py and reconfigure to bundle the YOLO model")
     endif()
 else()
-    message(STATUS "MagLab: LibTorch not found; ITL-ACNN compensation disabled")
+    message(STATUS "MagLab: LibTorch not found; ITL-ACNN and YOLO disabled")
 endif()
 endif()
 
@@ -205,6 +246,14 @@ qt_add_resources(${CMAKE_PROJECT_NAME} maglab_collection_page
     PREFIX "/maglab"
     FILES Survey/SimpleTest/CollectionPage.qml Survey/SimpleTest/MediaCapturePage.qml
           Survey/SimpleTest/MagMapGalleryPage.qml MagLabPanel.qml MagUi.qml MagFileBrowser.qml MagFilePicker.qml MagPlot.qml StartupBrandOverlay.qml
+          Images/Adjust.svg
+          Images/Survey.svg
+          Images/Capture.svg
+          Images/Archive.svg
+          Images/Pulse.svg
+          Images/RouteSync.svg
+          Images/MagField.svg
+          Images/Microphone.svg
           Images/MaglabIcon.svg Images/heu.svg Images/xunxun.png
           Images/hyh.png Images/heu_standard.png Images/maglab_splash.png
           Compensation/qml/CompensationPage.qml

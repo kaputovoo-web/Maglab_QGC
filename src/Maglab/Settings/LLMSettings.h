@@ -25,6 +25,7 @@ public:
     DEFINE_SETTINGFACT(apiEndpoint)
     DEFINE_SETTINGFACT(modelName)
     DEFINE_SETTINGFACT(apiKey)
+    DEFINE_SETTINGFACT(offlineVoice)
     DEFINE_SETTINGFACT(sttEndpoint)
     DEFINE_SETTINGFACT(sttModel)
     DEFINE_SETTINGFACT(sttApiKey)

@@ -16,8 +16,8 @@
 #include <QString>
 #include <QPointer>
 
-class LLMComplexItem;
 class VoiceAudioRecorder;
+class QProcess;
 
 /// Voice AI Planning — mic button → text → LLM API → populate strategy params.
 /// LLM config is read from Application Settings > LLM,
@@ -65,10 +65,15 @@ public:
     /// receive a free-text risk assessment (shown in reviewText).
     Q_INVOKABLE void reviewSafety(const QString& missionContext);
 
-    void setShell(LLMComplexItem* shell) { _shell = shell; }
+    bool offline() const { return _offline; }
+    bool localModelAvailable() const;
+    void setOffline(bool offline);
+    void cancelInput();
+    void invalidateReview();
 
 signals:
     void statusChanged();
+    void draftReady(const QJsonObject& intent);
     void reviewChanged();
     /// Emitted with the recognised text after STT, for the user to review/edit
     /// before it is sent to the LLM for parsing.
@@ -92,10 +97,14 @@ private:
     /// LLM. This is the "keyword" half of the combo parsing strategy.
     static bool _tryKeywordParse(const QString& text, QJsonObject& intent);
     void _post(const QString& text);   ///< Issue the HTTP POST (used for retries).
+    void _transcribeLocal(const QString& filePath);
+    QPointer<QProcess> _decoder;
+    bool _offline = false;
     void _uploadForTranscription(const QString& filePath);
     /// Pull the assistant's plain text out of an Anthropic/OpenAI-style reply.
     static QString _extractAssistantText(const QByteArray& responseBody);
 
+    QPointer<QNetworkReply> _reviewReply;
     QPointer<QNetworkReply> _llmReply;
     QPointer<QNetworkReply> _sttReply;
 
@@ -115,7 +124,7 @@ private:
     QNetworkAccessManager* _network       = nullptr;
     QNetworkAccessManager* _sttNetwork    = nullptr;
     QNetworkAccessManager* _reviewNetwork = nullptr;
-    LLMComplexItem*        _shell         = nullptr;
+
     QString                _statusText;
     QString                _reviewText;
     bool                   _reviewBusy = false;

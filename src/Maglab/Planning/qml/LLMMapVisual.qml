@@ -40,6 +40,7 @@ Item {
     Component.onCompleted: {
         objMgr.createObjects([pathLine, centerPt, exitPt, sizeLabel], _root.map, true)
         objMgr.createObject(arcBoundaryMarkers, _root.map, false)
+        objMgr.createObject(guideMarkers, _root.map, false)
         _rebuildArrows()
     }
     Component.onDestruction: {
@@ -105,6 +106,28 @@ Item {
                         color: "white"
                         font.pointSize: ScreenTools.smallFontPointSize
                     }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: guideMarkers
+        MapItemView {
+            model: _root._cur ? _root._obj.loiterGuides : []
+            delegate: MapQuickItem {
+                required property var modelData
+                z: QGroundControl.zOrderMapItems + 1
+                coordinate: modelData
+                anchorPoint.x: marker.width / 2
+                anchorPoint.y: marker.height / 2
+                sourceItem: Rectangle {
+                    id: marker
+                    width: Math.max(7, ScreenTools.defaultFontPixelHeight * 0.5)
+                    height: width
+                    rotation: 45
+                    color: "#008C9E"
+                    border.color: "white"
                 }
             }
         }

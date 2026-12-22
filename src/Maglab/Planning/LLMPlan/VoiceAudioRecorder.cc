@@ -121,6 +121,14 @@ void VoiceAudioRecorder::_startGranted()
     }
 }
 
+void VoiceAudioRecorder::cancel()
+{
+    _requested = false;
+    _failed = true;
+    _finalizing = false;
+    if (_recorder) _recorder->stop();
+}
+
 void VoiceAudioRecorder::stop()
 {
     if (!_requested) {

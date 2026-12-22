@@ -12,6 +12,7 @@
 #include "MissionItem.h"
 
 class SpiralPlanStrategy;
+struct LLMArcSegment;
 
 /// @brief Converts the shared spiral geometry into vehicle-specific mission items.
 ///
@@ -21,14 +22,23 @@ class SpiralPlanStrategy;
 class SpiralMissionItemBuilder
 {
 public:
+    struct Profile {
+        bool wing;
+        bool nativeSpline;
+        bool transitionLoiter;
+        bool hoverAtEnd = false;
+    };
+
+    static QGeoCoordinate exitGuide(const LLMArcSegment& arc, int index);
+
     static QList<MissionItem*> build(const SpiralPlanStrategy& strategy,
                                      bool loiterTurns,
-                                     bool vtol,
+                                     Profile profile,
                                      double relAlt,
                                      MAV_FRAME frame,
                                      QObject* parent);
 
     static int itemCount(const SpiralPlanStrategy& strategy,
                          bool loiterTurns,
-                         bool vtol);
+                         Profile profile);
 };

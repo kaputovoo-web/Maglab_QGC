@@ -28,9 +28,13 @@
         </button>
     </nav>
     <div id="actions"><button id="capture" hidden title="同步绘制磁图与保存航磁数据">开始绘图并记录</button>
+    <button id="detectRun" hidden>YOLO 检测</button>
     <button id="layers" aria-expanded="false" title="场景与航磁图层">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m2 7 10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg> 图层
     </button></div>
+    <div id="runChoice" hidden>
+        <button id="keepRun">保留上次</button><button id="newRun">新建空图</button><button id="cancelRun">取消</button>
+    </div>
     <div id="context"><b id="source" hidden></b><span id="datum"></span></div>
 </div>
 <div id="status">正在加载离线场景…</div>
@@ -46,7 +50,7 @@
         <div id="magOptions"></div>
         <label><span id="channelMode">通道</span><select id="channel"></select></label>
         <small id="vectorReading" hidden></small>
-        <small>插值跟随航磁设置，异常检测仅使用实测点。</small>
+        <label id="priorRow" hidden>上次磁图 · 参考<input type="checkbox" id="priorVisible" checked></label>
         <label>时间窗<select id="window"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="-1">连续段</option><option value="0">缓存全段</option></select></label>
         <label>色标<select id="palette"></select></label>
         <label>量程<select id="scale"><option value="fixed">固定</option><option value="auto">自动</option><option value="p95">P95</option></select></label>
@@ -58,7 +62,7 @@
         <div id="seaOptions"></div><div id="seaRanges"></div>
         <label>图形质量<select id="qualityLevel"><option value="0">低</option><option value="1" selected>中</option><option value="2">高</option></select></label>
         <label class="upload">导入 WGS84 边界 · GeoJSON<input id="geojson" type="file" accept=".geojson,.json"></label>
-        <small>参考平面 −6 m · 无实测海深。投影显示航空测量值，未做向下延拓。</small>
+        <small>示意海底 −120 m</small>
     </details>
     <details id="objectsPanel"><summary>演示对象</summary>
         <div id="demoOptions"></div><div id="demoRanges"></div>
@@ -797,7 +801,7 @@
     }
     const ocean=window.OceanRenderer.create(THREE,scene);
     const timeline=window.MagTwinCharts.timeline(THREE);
-    const live=window.MagTwinSurvey.create(THREE,world,surveyPoint,()=>ocean.floorZ,false,
+    const live=window.MagTwinSurvey.create(THREE,world,surveyPoint,()=>ocean.surfaceZ,false,
         ()=>latestVehicle?.airframe !== 'Q3000');
     const currentSurvey=()=>marine?marine.survey:player?player.survey:live;
     const ui=window.MagTwinScene.create(THREE,scene,renderer,{
@@ -827,13 +831,29 @@
             cameraUpdate();
         },
         camera:setCameraMode,mode:()=>viewMode,focus:focusPoint,survey:currentSurvey,
-        switchTo,player:()=>player,project:(...args)=>localPoint(...args),replay:record=>switchTo('replay',record)
+        switchTo,clearReference,player:()=>player,project:(...args)=>localPoint(...args),replay:record=>switchTo('replay',record)
     });
     let generation=0, source='OFFLINE', hasVehicle=false, latestVehicle=null, request=0;
     let pending=[], home=null, firstView=true;
     const el=id=>document.getElementById(id);
-    function resetSurvey(next,vector){
+    let prior=null;
+    function clearReference() {
+        if(prior)releaseGroup(prior);
+        prior=null;
+        el('priorRow').hidden=true;
+    }
+    function resetSurvey(next,vector,keep=false){
         if(next<generation)return;
+        if(keep && pending.length)flush(Infinity);
+        if(!keep || live.stats.mapped)clearReference();
+        if(keep && live.stats.mapped) {
+            prior=live.snapshot();
+            if(prior) {
+                world.add(prior);
+                el('priorVisible').checked=true;
+                el('priorRow').hidden=false;
+            }
+        }
         generation=next;
         probeStart=null;
         live.reset(vector);
@@ -845,7 +865,7 @@
         let count=0;
         for (const p of pending) {
             const pose=timeline.at(p.ms);
-            if(!pose && now-p.ms<150 && hasVehicle)break;
+            if(!pose && now-p.ms<65 && hasVehicle)break;
             p.alignment=pose?'主机接收时间插值':'仅探头同帧定位';
             if(pose) {
                 p.vehiclePosition=pose.position;
@@ -892,7 +912,7 @@
                 const toLocal=projection();
                 const z0=record.frames.find(p=>p.fix>=3 && [p.lat,p.lon,p.alt].every(Number.isFinite) &&
                     Math.abs(p.lat)<=90 && Math.abs(p.lon)<=180 && (p.lat||p.lon))?.alt;
-                player=window.MagTwinReplay.create(THREE,scene,(x,y,z)=>toLocal(x,y,z-z0),()=>ocean.floorZ,record,releaseGroup);
+                player=window.MagTwinReplay.create(THREE,scene,(x,y,z)=>toLocal(x,y,z-z0),()=>ocean.surfaceZ,record,releaseGroup);
                 player.project=toLocal;
             }
         }catch(error){status.textContent='场景加载失败 · '+error.message;name='marine';}
@@ -909,7 +929,7 @@
             ui.setSurveySettings(style,active,listening);
             if(error)status.textContent=error;
         },
-        resetSurvey,appendSamples,setRouteWgs84,setCurrentWaypoint,setMagneticPointsWgs84,
+        setDetection:ui.setDetection,resetSurvey,appendSamples,setRouteWgs84,setCurrentWaypoint,setMagneticPointsWgs84,
         setVehicleWgs84,setTelemetry,setCameraMode,setDroneModel,setQuadPlaneDisplay,centerVehicle,setFollowVehicle,
         viewport:ui.viewport,
         setEvidence(packet) {
@@ -995,6 +1015,7 @@
         survey.tick(ms);
         survey.root.visible=o.style!=='natural';
         survey.surface.visible=survey.options.surface;
+        if(prior)prior.visible=survey===live && live.root.visible && live.options.map && el('priorVisible').checked;
         if(magneticGroup)magneticGroup.visible=survey.root.visible;
         ui.map.syncVisibility(o);
         const plane=subject();
@@ -1031,7 +1052,7 @@
         if(aircraft)aircraft.dispose();
         if(marine)marine.dispose();
         if(player)player.dispose();
-        ui.map.setEvidence({});ui.map.reset();live.dispose();releaseGroup(scene);renderer.dispose();
+        ui.map.setEvidence({});ui.map.reset();clearReference();live.dispose();releaseGroup(scene);renderer.dispose();
     },{once:true});
     switchTo('marine');
     setCameraMode('follow');

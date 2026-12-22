@@ -12,9 +12,7 @@ class MissionItem;
 class PlanMasterController;
 class Vehicle;
 
-/// Builds and uploads a B1 in-flight mission splice:
-/// keep the flown prefix (including the whole current complex item), append the
-/// edited plan suffix, then point MISSION_CURRENT at the first new item.
+/// Preview and confirm a full restart or a bounded update of future mission items.
 class InFlightMissionReplaceController : public QObject
 {
     Q_OBJECT
@@ -55,6 +53,7 @@ public:
     QVariantMap preview() const { return _preview; }
 
     Q_INVOKABLE void prepare();
+    Q_INVOKABLE void refreshBaseline();
     Q_INVOKABLE void uploadReplacement();
     Q_INVOKABLE void reset();
 
@@ -83,6 +82,9 @@ private:
     void _finishWithError(const QString& error);
     void _finishSuccess(int currentIndex);
     void _finishPartialSuccess();
+    void _detachTransfer();
+    bool _sameTarget() const;
+    QByteArray _snapshot() const;
     void _startPartialUpload();
     bool _buildSplice(QString& error);
     bool _buildPartialSplice(QString& error);
@@ -90,7 +92,7 @@ private:
     QPointer<PlanMasterController> _planMasterController;
     QPointer<MissionController> _currentMissionController;
     bool _planOnly = false;
-    int _updateMode = 0;
+    int _updateMode = 1;
     bool _hasChanges = false;
     QVariantMap _preview;
     QList<MissionItem*> _pendingItems;
@@ -109,5 +111,11 @@ private:
     QString _statusText;
     QString _errorString;
     QString _lastVehicleError;
-    int     _partialDeniedRetryCount = 0;
+    QPointer<Vehicle> _targetVehicle;
+    QTimer _appendTimer;
+    QMetaObject::Connection _currentReport;
+    QByteArray _confirmedBaseline;
+    QByteArray _baseline() const;
+    quint64 _revision = 0;
+    bool _awaitingAck = false;
 };

@@ -150,3 +150,9 @@ small {display:block;color:#a9c9d8;line-height:1.65;margin-top:6px}
     #cameraModes {left:55%}
     #tools button {padding-inline:4px}
 }
+
+#runChoice {position:absolute;right:0;top:calc(100% + 7px);padding:5px;border:var(--line);
+    background:rgba(6,38,54,.96);border-radius:10px;box-shadow:0 4px 18px #01273738;z-index:4}
+#runChoice:not([hidden]) {display:flex;gap:4px}
+#keepRun,#detectRun {background:#0a6069;color:#e1fffc}
+#runChoice button {white-space:nowrap}

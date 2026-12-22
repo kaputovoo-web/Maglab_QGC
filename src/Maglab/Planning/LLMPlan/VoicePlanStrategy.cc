@@ -8,7 +8,6 @@
  ****************************************************************************/
 
 #include "VoicePlanStrategy.h"
-#include "LLMComplexItem.h"
 #include "Settings/LLMSettings.h"
 
 #include <QJsonDocument>
@@ -24,21 +23,150 @@
 #include <QHttpMultiPart>
 #include <QHttpPart>
 #include "VoiceAudioRecorder.h"
-#include <QStandardPaths>
+#include <QProcess>
 #include <QTimer>
 #include <QRegularExpression>
 #include <limits>
 
 
+namespace {
+QString voiceAsset(const QString& name)
+{
+    return QDir(QCoreApplication::applicationDirPath()).filePath("voice/" + name);
+}
+
+QString decoderPath()
+{
+#ifdef Q_OS_WIN
+    return voiceAsset(QStringLiteral("whisper-cli.exe"));
+#else
+    return voiceAsset(QStringLiteral("whisper-cli"));
+#endif
+}
+
+// Accept spoken decimal digits and unambiguous Chinese place values (up to 9999).
+// Reject ambiguous forms like 一百二 instead of silently guessing the magnitude.
+QString normalizeSpoken(QString text)
+{
+    text = text.normalized(QString::NormalizationForm_KC);
+    text.replace(u'兩', u'二').replace(u'两', u'二').replace(u'〇', u'零').replace(u'点', u'.').replace(u'點', u'.');
+    text.replace(u'測', u'测').replace(u'徑', u'径').replace(u'轉', u'转');
+    text.replace(u'時', u'时').replace(u'針', u'针').replace(u'順', u'顺').replace(u'間', u'间').replace(u'區', u'区');
+    text.replace(QStringLiteral("半圈"), QStringLiteral("0.5圈"));
+    const QString digits = QStringLiteral("零一二三四五六七八九");
+    const QString units = QStringLiteral(" 十百千");
+    static const QRegularExpression numbers(QStringLiteral("[零一二三四五六七八九十百千]+"));
+    auto it = numbers.globalMatch(text);
+    QString result;
+    qsizetype offset = 0;
+    while (it.hasNext()) {
+        const auto match = it.next();
+        result += text.mid(offset, match.capturedStart() - offset);
+        offset = match.capturedEnd();
+        int total = 0, lastUnit = 4;
+        QString pending;
+        for (const auto ch : match.captured()) {
+            const int digit = digits.indexOf(ch);
+            if (digit >= 0) {
+                pending += QString::number(digit);
+                continue;
+            }
+            const int unit = units.indexOf(ch);
+            if (unit <= 0 || unit >= lastUnit || (pending.isEmpty() && !(unit == 1 && !total))
+                || pending.toInt() > 9) return {};
+            total += (pending.isEmpty() ? 1 : pending.toInt()) * (unit == 1 ? 10 : unit == 2 ? 100 : 1000);
+            lastUnit = unit;
+            pending.clear();
+        }
+        if (total && !pending.isEmpty() && pending.size() != lastUnit) return {};
+        result += total ? QString::number(total + pending.toInt()) : pending;
+    }
+    result += text.mid(offset);
+    result.replace(QRegularExpression(QStringLiteral(R"((\d+)圈半)")), QStringLiteral("\\1.5圈"));
+    result.replace(QRegularExpression(QStringLiteral(R"((?<=\d)米?\s*乘以?(?=\s*\d))")), QStringLiteral("×"));
+    result.replace(QRegularExpression(QStringLiteral(R"([,、。]\s*(?=\d))")), QStringLiteral(" "));
+    return result;
+}
+} // namespace
+
+bool VoicePlanStrategy::localModelAvailable() const
+{
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    return false;
+#else
+    return QFileInfo(decoderPath()).isExecutable() && QFileInfo(voiceAsset("model.bin")).isFile();
+#endif
+}
+
+void VoicePlanStrategy::setOffline(bool offline)
+{
+    if (_offline == offline) return;
+    cancelInput();
+    invalidateReview();
+    _offline = offline;
+    LLMSettings settings;
+    settings.offlineVoice()->setRawValue(offline);
+}
+
+void VoicePlanStrategy::_transcribeLocal(const QString& path)
+{
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    if (!localModelAvailable() || _decoder || QFileInfo(path).size() <= 44) {
+        _setStatus(tr("请检查离线语音包和录音"));
+        return;
+    }
+    auto* process = new QProcess(this);
+    _decoder = process;
+    process->setStandardErrorFile(QProcess::nullDevice());
+    connect(process, &QProcess::errorOccurred, this, [this, process, path](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        QFile::remove(path);
+        process->deleteLater();
+        if (_decoder != process) return;
+        _decoder.clear();
+        _setStatus(tr("离线语音引擎启动失败"));
+    });
+    connect(process, &QProcess::finished, this, [this, process, path](int code, QProcess::ExitStatus status) {
+        process->deleteLater();
+        QFile::remove(path);
+        if (_decoder != process) return;
+        _decoder.clear();
+        const auto text = QString::fromUtf8(process->readAllStandardOutput()).simplified();
+        if (code || status != QProcess::NormalExit || text.isEmpty() || text.size() > 1024) {
+            _setStatus(tr("离线转写失败，请重试"));
+            return;
+        }
+        _setStatus(tr("请核对转写结果"));
+        emit transcriptReady(text);
+    });
+    QTimer::singleShot(60000, process, [this, process] {
+        if (_decoder != process) return;
+        _decoder.clear();
+        process->kill();
+        _setStatus(tr("离线转写超时"));
+    });
+    _setStatus(tr("离线转写中…"));
+    process->start(decoderPath(), {"-m", voiceAsset("model.bin"), "-l", "zh", "-nt", "-np", "-t", "4",
+        "--prompt", tr("航线规划，螺旋，圈数，间距，高度，半径，方形，测区，顺时针，逆时针。"), "-f", path});
+#else
+    Q_UNUSED(path)
+    _setStatus(tr("当前平台仅支持离线文字规划"));
+#endif
+}
+
 VoicePlanStrategy::VoicePlanStrategy(QObject* parent)
     : LLMPlanStrategy(parent)
 {
-    _loadConfig();
-
+    LLMSettings settings;
+    _offline = settings.offlineVoice()->rawValue().toBool();
     _audioRecorder = new VoiceAudioRecorder(this);
     connect(_audioRecorder, &VoiceAudioRecorder::statusChanged, this, &VoicePlanStrategy::_setStatus);
     connect(_audioRecorder, &VoiceAudioRecorder::audioReady, this, [this](const QString& path) {
-        _setStatus(tr("Transcribing…"));
+        if (_offline) {
+            _transcribeLocal(path);
+            return;
+        }
+        _setStatus(tr("正在转写…"));
         _uploadForTranscription(path);
     });
 
@@ -51,7 +179,7 @@ VoicePlanStrategy::VoicePlanStrategy(QObject* parent)
     _reviewNetwork = new QNetworkAccessManager(this);
     connect(_reviewNetwork, &QNetworkAccessManager::finished, this, &VoicePlanStrategy::_onReviewReplyFinished);
 
-    _setStatus(tr("Ready. Hold the microphone to speak, or type in the text field."));
+
 }
 
 void VoicePlanStrategy::_loadConfig()
@@ -119,7 +247,6 @@ void VoicePlanStrategy::sendToLLM(const QString& text)
         _setStatus(tr("A planning request is already in progress."));
         return;
     }
-    _loadConfig();
     if (text.trimmed().isEmpty()) {
         _setStatus(tr("Error: Please enter a description of your mission."));
         return;
@@ -128,24 +255,43 @@ void VoicePlanStrategy::sendToLLM(const QString& text)
     // Combo parsing: try a fast local keyword match first; only call the LLM when
     // keywords are inconclusive. Saves a round-trip and works offline.
     QJsonObject kwIntent;
-    if (_shell != nullptr && _tryKeywordParse(text, kwIntent)) {
-        QString err;
-        if (_shell->applyMissionIntent(kwIntent, err)) {
-            _setStatus(tr("Parsed locally: %1 plan generated.")
-                       .arg(kwIntent.value(QStringLiteral("planMode")).toString().toUpper()));
-            return;
-        }
-        // Local apply failed — fall through to the LLM.
+    if (text.contains(QStringLiteral("fom"), Qt::CaseInsensitive)) {
+        _setStatus(tr("该规划类型已停用"));
+        return;
+    }
+    if (text.contains(QRegularExpression(QStringLiteral(R"([-−]\s*\d)"))) &&
+        !text.contains(QStringLiteral("custom"), Qt::CaseInsensitive)) {
+        _setStatus(tr("请核对负数参数，坐标偏移请指定 custom"));
+        return;
+    }
+    const QString normalized = normalizeSpoken(text);
+    if (normalized.isEmpty() || (_offline && normalized.contains(QRegularExpression(
+            QStringLiteral(R"([-−]\s*\d|\d\s*(?:千米|公里|英尺|km|ft)|\d+\.\d+\.|不要|改成|更正|取消|不对)"),
+            QRegularExpression::CaseInsensitiveOption))) || normalized.contains(u'负') || normalized.contains(u'負')
+        || (normalized.contains("逆时针") && normalized.contains("顺时针"))
+        || (normalized.contains("时针") && !normalized.contains("逆时针") && !normalized.contains("顺时针"))) {
+        _setStatus(tr("请核对数字和方向"));
+        return;
+    }
+    if (_tryKeywordParse(normalized, kwIntent)) {
+        _setStatus({});
+        emit draftReady(kwIntent);
+        return;
     }
 
+    if (_offline) {
+        _setStatus(tr("未识别参数，请输入螺旋、方形或测区"));
+        return;
+    }
+    _loadConfig();
     if (_apiKey.isEmpty()) {
-        _setStatus(tr("Error: API key not configured. Use Application Settings > LLM or set QGC_LLM_API_KEY."));
+        _setStatus(tr("请在航磁设置中配置 AI 密钥"));
         return;
     }
 
     _lastText    = text;
     _retriesLeft = 2;        // retry transient network failures up to twice
-    _setStatus(tr("Sending to LLM..."));
+    _setStatus(tr("正在解析…"));
     _post(text);
 }
 
@@ -154,14 +300,24 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
     const QString t = text.toLower();
 
     // Pull the first number captured by `pat` into `out`; return whether found.
-    auto grab = [&t](const QString& pat, double& out) -> bool {
+    // Reject unbound numbers, including duplicate corrections or incomplete
+    // decimals. A partial match could otherwise silently drop a spoken value.
+    QString remaining = t;
+    const auto consume = [&remaining](const QRegularExpressionMatch& match, int i) {
+        remaining.replace(match.capturedStart(i), match.capturedLength(i), QString(match.capturedLength(i), u' '));
+    };
+    const auto complete = [&remaining] {
+        static const QRegularExpression number(QStringLiteral(R"(\d)"));
+        return !remaining.contains(number);
+    };
+    auto grab = [&t, &consume](const QString& pat, double& out) -> bool {
         QRegularExpression re(pat, QRegularExpression::CaseInsensitiveOption);
         QRegularExpressionMatch m = re.match(t);
         if (!m.hasMatch()) { return false; }
         for (int i = 1; i <= m.lastCapturedIndex(); ++i) {
             bool ok = false;
             double v = m.captured(i).toDouble(&ok);
-            if (ok) { out = v; return true; }
+            if (ok) { consume(m, i); out = v; return true; }
         }
         return false;
     };
@@ -173,8 +329,9 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
                           t.contains(QString::fromUtf8("方形")) || t.contains(QString::fromUtf8("扩展搜索")) ||
                           t.contains(QString::fromUtf8("搜救"));
     const bool isSpiral = t.contains(QStringLiteral("spiral")) || t.contains(QString::fromUtf8("螺旋"));
-    const bool isFom    = t.contains(QStringLiteral("fom"))    || t.contains(QString::fromUtf8("标定")) ||
-                          t.contains(QString::fromUtf8("圆形"));
+    if (int(isSurvey) + int(isSquare) + int(isSpiral) != 1) {
+        return false;
+    }
 
     QJsonObject params;
     double v = 0.0;
@@ -185,6 +342,8 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
                                QRegularExpression::CaseInsensitiveOption);
         QRegularExpressionMatch dm = dim.match(t);
         if (!dm.hasMatch()) { return false; }
+        consume(dm, 1);
+        consume(dm, 2);
         params[QStringLiteral("width")]  = dm.captured(1).toDouble();
         params[QStringLiteral("height")] = dm.captured(2).toDouble();
         if (grab(QString::fromUtf8("(?:间距|spacing)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v)) params[QStringLiteral("spacing")] = v;
@@ -193,11 +352,11 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
             grab(QString::fromUtf8("(\\d+(?:\\.\\d+)?)\\s*米?\\s*高"), v)) params[QStringLiteral("altitude")] = v;
         intent[QStringLiteral("planMode")] = QStringLiteral("survey");
         intent[QStringLiteral("params")]   = params;
-        return true;
+        return complete();
     }
 
     if (isSquare) {
-        bool any = false;
+        bool any = !params.isEmpty();
         if (grab(QString::fromUtf8("(?:间距|spacing)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v)) { params[QStringLiteral("spacing")] = v; any = true; }
         if (grab(QString::fromUtf8("(\\d+)\\s*(?:条|段|legs?)"), v) ||
             grab(QString::fromUtf8("(?:legs?|腿|段数)\\s*[:：]?\\s*(\\d+)"), v)) { params[QStringLiteral("legs")] = (int)v; any = true; }
@@ -209,11 +368,14 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
         if (!params.contains(QStringLiteral("legs")))    params[QStringLiteral("legs")]    = 12;
         intent[QStringLiteral("planMode")] = QStringLiteral("square");
         intent[QStringLiteral("params")]   = params;
-        return true;
+        return complete();
     }
 
     if (isSpiral) {
-        bool any = false;
+        if (grab(QStringLiteral(R"((?:半径|radius)\s*[:：]?\s*(\d+(?:\.\d+)?))"), v)) params["startRadius"] = v;
+        if (grab(QStringLiteral(R"((?:速度|speed)\s*[:：]?\s*(\d+(?:\.\d+)?))"), v)) params["flightSpeed"] = v;
+        if (grab(QStringLiteral(R"((?:旋转角度|旋转|rotation)\s*[:：]?\s*(\d+(?:\.\d+)?))"), v)) params["rotationAngle"] = v;
+        bool any = !params.isEmpty();
         if (grab(QString::fromUtf8("(?:间距|spacing)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v)) { params[QStringLiteral("spacing")] = v; any = true; }
         if (grab(QString::fromUtf8("(\\d+(?:\\.\\d+)?)\\s*(?:圈|turns?)"), v) ||
             grab(QString::fromUtf8("(?:turns?|圈数)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v)) { params[QStringLiteral("turns")] = v; any = true; }
@@ -229,22 +391,7 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
         if (!params.contains(QStringLiteral("turns")))   params[QStringLiteral("turns")]   = 5.0;
         intent[QStringLiteral("planMode")] = QStringLiteral("spiral");
         intent[QStringLiteral("params")]   = params;
-        return true;
-    }
-
-    if (isFom) {
-        bool any = false;
-        if (grab(QString::fromUtf8("(?:半径|radius)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v)) { params[QStringLiteral("sideLength")] = v * 2.0; any = true; }
-        if (grab(QString::fromUtf8("(\\d+(?:\\.\\d+)?)\\s*(?:圈|loops?)"), v) ||
-            grab(QString::fromUtf8("(?:loops?|圈数)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v)) { params[QStringLiteral("cycles")] = qRound(v); any = true; }
-        if (grab(QString::fromUtf8("(?:高度|altitude|alt)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)"), v) ||
-            grab(QString::fromUtf8("(\\d+(?:\\.\\d+)?)\\s*米?\\s*高"), v)) params[QStringLiteral("altitude")] = v;
-        if (!any) { return false; }
-        if (!params.contains(QStringLiteral("sideLength"))) params[QStringLiteral("sideLength")] = 60.0;
-        if (!params.contains(QStringLiteral("cycles")))     params[QStringLiteral("cycles")] = 3;
-        intent[QStringLiteral("planMode")] = QStringLiteral("fom");
-        intent[QStringLiteral("params")]   = params;
-        return true;
+        return complete();
     }
 
     return false;   // nothing matched confidently → use the LLM
@@ -252,6 +399,10 @@ bool VoicePlanStrategy::_tryKeywordParse(const QString& text, QJsonObject& inten
 
 void VoicePlanStrategy::startRecording()
 {
+    if (_offline && !localModelAvailable()) {
+        _setStatus(tr("未安装离线语音包"));
+        return;
+    }
     _audioRecorder->start();
 }
 
@@ -368,7 +519,7 @@ QJsonObject VoicePlanStrategy::_buildRequestBody(const QString& text) const
         "Examples: \"draw a square 200m per side\" → 5 offset points. "
         "\"draw a star shape\" → 10+ offset points. "
         "\"fly along a river curving east then north\" → smooth offset points tracing the curve.\n"
-        "For standard scanning patterns, prefer spiral/fom planMode with their params.");
+        "For standard scanning patterns, use only spiral, survey, square or custom. Never emit flight commands.");
 
     bool isAnthropic = _apiEndpoint.contains(QStringLiteral("anthropic"));
 
@@ -452,7 +603,9 @@ bool VoicePlanStrategy::_parseResponse(const QByteArray& responseBody, QJsonObje
     QJsonDocument intentDoc = QJsonDocument::fromJson(content.toUtf8());
     if (!intentDoc.isObject()) { return false; }
     intent = intentDoc.object();
-    return intent.contains(QStringLiteral("planMode")) && intent.contains(QStringLiteral("params"));
+    const QString mode = intent.value("planMode").toString().trimmed().toLower();
+    return (mode == "spiral" || mode == "survey" || mode == "square" || mode == "custom")
+        && intent.value("params").isObject() && !intent.value("params").toObject().isEmpty();
 }
 
 QString VoicePlanStrategy::_extractFirstJsonObject(const QString& text)
@@ -502,7 +655,7 @@ QString VoicePlanStrategy::_extractAssistantText(const QByteArray& responseBody)
 
 void VoicePlanStrategy::reviewSafety(const QString& missionContext)
 {
-    if (_reviewBusy) {
+    if (_offline || _reviewBusy) {
         return;
     }
     _loadConfig();
@@ -514,7 +667,7 @@ void VoicePlanStrategy::reviewSafety(const QString& missionContext)
         return;
     }
     if (_apiKey.isEmpty()) {
-        _reviewText = tr("Error: API key not configured. Use Application Settings > LLM or set QGC_LLM_API_KEY.");
+        _reviewText = tr("请在航磁设置中配置 AI 密钥");
         emit reviewChanged();
         return;
     }
@@ -571,12 +724,26 @@ void VoicePlanStrategy::reviewSafety(const QString& missionContext)
         request.setRawHeader("Authorization", QByteArray("Bearer ") + _apiKey.toUtf8());
     }
     request.setTransferTimeout(40000);
-    _reviewNetwork->post(request, QJsonDocument(body).toJson());
+    _reviewReply = _reviewNetwork->post(request, QJsonDocument(body).toJson());
+}
+
+void VoicePlanStrategy::invalidateReview()
+{
+    if (auto* reply = _reviewReply.data()) {
+        _reviewReply.clear();
+        reply->abort();
+    }
+    if (!_reviewBusy && _reviewText.isEmpty()) return;
+    _reviewBusy = false;
+    _reviewText.clear();
+    emit reviewChanged();
 }
 
 void VoicePlanStrategy::_onReviewReplyFinished(QNetworkReply* reply)
 {
     reply->deleteLater();
+    if (reply != _reviewReply) return;
+    _reviewReply.clear();
     _reviewBusy = false;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status >= 300 && status < 400) {
@@ -674,17 +841,27 @@ void VoicePlanStrategy::_onReplyFinished(QNetworkReply* reply)
         return;
     }
 
-    if (_shell != nullptr) {
-        QString err;
-        if (_shell->applyMissionIntent(intent, err)) {
-            QString mode = intent[QStringLiteral("planMode")].toString();
-            _setStatus(tr("Done! %1 plan generated. Switch to the %1 tab.").arg(mode.toUpper()));
-        } else {
-            _setStatus(tr("Failed: %1").arg(err));
-        }
-    } else {
-        _setStatus(tr("LLM response received but no shell connected."));
+    _setStatus({});
+    emit draftReady(intent);
+}
+
+void VoicePlanStrategy::cancelInput()
+{
+    _audioRecorder->cancel();
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    if (auto* process = _decoder.data()) {
+        _decoder.clear();
+        process->kill();
     }
+#endif
+    for (auto* pending : {&_sttReply, &_llmReply}) {
+        if (auto* reply = pending->data()) {
+            pending->clear();
+            reply->abort();
+        }
+    }
+    _lastText.clear();
+    _setStatus({});
 }
 
 void VoicePlanStrategy::_setStatus(const QString& msg)

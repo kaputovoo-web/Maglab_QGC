@@ -8,6 +8,7 @@
  ****************************************************************************/
 
 #include "SpiralPlanStrategy.h"
+#include "SpiralMissionItemBuilder.h"
 #include "PlanParameterValidation.h"
 
 #include <QtMath>
@@ -78,7 +79,7 @@ void SpiralPlanStrategy::_initMetaData()
     _directionMetaData = new FactMetaData(FactMetaData::valueTypeInt32, this);
     _directionMetaData->setShortDescription(tr("Direction"));
     _directionMetaData->setRawDefaultValue(0);
-    _directionMetaData->setEnumInfo(QStringList{tr("Clockwise"), tr("Counter-Clockwise")}, {0, 1});
+    _directionMetaData->setEnumInfo(QStringList{tr("顺时针"), tr("逆时针")}, {0, 1});
     _direction.setMetaData(_directionMetaData, true);
 
     _flightSpeedMetaData = new FactMetaData(FactMetaData::valueTypeDouble, this);
@@ -93,7 +94,7 @@ void SpiralPlanStrategy::_initMetaData()
     _altitudeModeMetaData = new FactMetaData(FactMetaData::valueTypeInt32, this);
     _altitudeModeMetaData->setShortDescription(tr("Altitude Mode"));
     _altitudeModeMetaData->setRawDefaultValue(0);
-    _altitudeModeMetaData->setEnumInfo(QStringList{tr("Relative"), tr("AMSL"), tr("Terrain")}, {0, 1, 2});
+    _altitudeModeMetaData->setEnumInfo(QStringList{tr("相对起飞点"), tr("海拔"), tr("离地")}, {0, 1, 2});
     _altitudeMode.setMetaData(_altitudeModeMetaData, true);
 
     _maxBankAngleMetaData = new FactMetaData(FactMetaData::valueTypeDouble, this);
@@ -102,7 +103,7 @@ void SpiralPlanStrategy::_initMetaData()
     _maxBankAngleMetaData->setRawMax(35.0);
     _maxBankAngleMetaData->setRawDefaultValue(25.0);
     _maxBankAngleMetaData->setDecimalPlaces(1);
-    _maxBankAngleMetaData->setRawUnits(QStringLiteral("\302\260"));
+    _maxBankAngleMetaData->setRawUnits(QStringLiteral("°"));
     _maxBankAngle.setMetaData(_maxBankAngleMetaData, true);
 
     _rotationAngleMetaData = new FactMetaData(FactMetaData::valueTypeDouble, this);
@@ -111,7 +112,7 @@ void SpiralPlanStrategy::_initMetaData()
     _rotationAngleMetaData->setRawMax(360.0);
     _rotationAngleMetaData->setRawDefaultValue(0.0);
     _rotationAngleMetaData->setDecimalPlaces(0);
-    _rotationAngleMetaData->setRawUnits(QStringLiteral("\302\260"));
+    _rotationAngleMetaData->setRawUnits(QStringLiteral("°"));
     _rotationAngle.setMetaData(_rotationAngleMetaData, true);
 }
 
@@ -133,12 +134,12 @@ double SpiralPlanStrategy::firstArcRadius() const
 
 double SpiralPlanStrategy::safeEntrySpeed() const
 {
-    return _arcTargetSpeed.isEmpty() ? 0.0 : _arcTargetSpeed.first();
+    return _cruiseSpeed;
 }
 
 double SpiralPlanStrategy::requestedEntryBankAngle() const
 {
-    const double speed = qMax(0.0, safeEntrySpeed());
+    const double speed = qMax(0.0, specifiedFlightSpeed());
     if (_firstArcRadius <= 1e-6) {
         return 90.0;
     }
@@ -152,19 +153,7 @@ bool SpiralPlanStrategy::entrySpeedLimited() const
 
 double SpiralPlanStrategy::estimatedFlightTime() const
 {
-    if (_displayPath.isEmpty() || _arcTargetSpeed.isEmpty()) {
-        return 0.0;
-    }
-
-    // The brief entry hold is part of the mission timing; every segment flies
-    // at the single constant cruise speed.
-    double seconds = 0.5;
-    for (int i = 1; i < _displayPath.size(); ++i) {
-        const int arc = qBound(0, _pointArc.value(i, 0), _arcTargetSpeed.size() - 1);
-        seconds += _displayPath[i - 1].distanceTo(_displayPath[i])
-                 / qMax(0.3, _arcTargetSpeed[arc]);
-    }
-    return seconds;
+    return _cruiseSpeed > 0.0 ? 0.5 + _complexDistance / _cruiseSpeed : 0.0;
 }
 
 void SpiralPlanStrategy::recomputeGeometry(const QGeoCoordinate& center)
@@ -185,14 +174,12 @@ void SpiralPlanStrategy::_recomputeIfReady()
     const double rotation = _rotationAngle.rawValue().toDouble();
     const double configuredFirstRadius = _startRadius.rawValue().toDouble();
 
-    if (spacing <= 0.0 || turns <= 0.0) {
+    _wingPath.clear();
+    if (!PlanParameterValidation::spiral(saveParams())) {
         _displayPath.clear();
         _arcBoundaryPoints.clear();
-        _pointRadius.clear();
-        _pointArc.clear();
-        _arcTargetSpeed.clear();
+        _cruiseSpeed = 0.0;
         _arcSegments.clear();
-        _numArcs = 0;
         _lastItemCount = 0;
         _complexDistance = 0.0;
         emit geometryChanged();
@@ -206,8 +193,7 @@ void SpiralPlanStrategy::_recomputeIfReady()
     // geometry change from the operator.
     _firstArcRadius = qMax(1.0, configuredFirstRadius > 0.0 ? configuredFirstRadius : spacing);
     const double totalTheta = turns * 2.0 * M_PI;
-    const int halfTurnCount = qMax(1, static_cast<int>(qCeil(totalTheta / M_PI)));
-    _spiralB = spacing / (2.0 * M_PI);
+    const int halfTurnCount = qMax(1, qCeil(turns * 2.0));
 
     double sampleDistance = qBound(6.0, spacing * 0.25, 12.0);
     double estimatedLength = 0.0;
@@ -224,14 +210,16 @@ void SpiralPlanStrategy::_recomputeIfReady()
     _displayPath.clear();
     _arcSegments.clear();
     _arcBoundaryPoints.clear();
-    _pointRadius.clear();
-    _pointArc.clear();
     _complexDistance = 0.0;
 
     const double directionSign = (direction == 0) ? 1.0 : -1.0;
     const double maxAngularStep = qDegreesToRadians(kMaxAngularStepDeg);
     QGeoCoordinate previousPoint;
     bool firstPoint = true;
+    // Very short consecutive legs keep ArduPlane steering toward a moving
+    // tangent. Fit longer chords, constrained by the survey line spacing.
+    const double maxSagitta = qMin(spacing * 0.5, 10.0);
+    bool wingFits = true;
 
     for (int arc = 0; arc < halfTurnCount; ++arc) {
         const double arcStart = arc * M_PI;
@@ -261,6 +249,21 @@ void SpiralPlanStrategy::_recomputeIfReady()
         segment.clockwise = (direction == 0);
         _arcSegments.append(segment);
 
+        if (wingFits) {
+            const double step = qMin(qDegreesToRadians(45.0),
+                                     2.0 * qAcos(qMax(0.0, 1.0 - maxSagitta / arcRadius)));
+            const int legs = qMax(1, qCeil(arcSweep / step));
+            if (_wingPath.size() + legs + (arc == 0 ? 1 : 0) > kMaxPoints) {
+                _wingPath.clear();
+                wingFits = false;
+            } else {
+                for (int i = arc == 0 ? 0 : 1; i <= legs; ++i) {
+                    const double azimuth = boundaryAzimuth + directionSign * segment.sweepAngleDeg * i / legs;
+                    _wingPath.append(arcCenter.atDistanceAndAzimuth(arcRadius, azimuth));
+                }
+            }
+        }
+
         const double angularStep =
                 qMin(sampleDistance / qMax(arcRadius, 0.1), maxAngularStep);
         const int samples = qMax(1, static_cast<int>(qCeil(arcSweep / angularStep)));
@@ -272,8 +275,6 @@ void SpiralPlanStrategy::_recomputeIfReady()
             const QGeoCoordinate point =
                     arcCenter.atDistanceAndAzimuth(arcRadius, pointAzimuth);
             _displayPath.append(point);
-            _pointRadius.append(arcRadius);
-            _pointArc.append(arc);
             if (!firstPoint) {
                 _complexDistance += previousPoint.distanceTo(point);
             }
@@ -285,8 +286,7 @@ void SpiralPlanStrategy::_recomputeIfReady()
     if (!_displayPath.isEmpty()) {
         _arcBoundaryPoints.append(_displayPath.last());
     }
-    _numArcs = halfTurnCount;
-    _rebuildArcSpeedTargets();
+    _updateCruiseSpeed();
     _recomputeMissionItemCount();
 
     emit geometryChanged();
@@ -294,19 +294,8 @@ void SpiralPlanStrategy::_recomputeIfReady()
     emit lastSequenceNumberChanged();
 }
 
-double SpiralPlanStrategy::_safeSpeedForRadius(double radius, double requestedSpeed) const
+void SpiralPlanStrategy::_updateCruiseSpeed()
 {
-    const double bankDeg = qBound(5.0, _maxBankAngle.rawValue().toDouble(), 35.0);
-    const double lateralBudget =
-            qMin(kGravity * qTan(qDegreesToRadians(bankDeg)) * kBankSafetyFactor,
-                 kMaxLatAccel);
-    const double curveLimit = qSqrt(qMax(0.0, lateralBudget * qMax(radius, 0.0)));
-    return qMax(0.3, qMin(requestedSpeed, curveLimit));
-}
-
-void SpiralPlanStrategy::_rebuildArcSpeedTargets()
-{
-    _arcTargetSpeed.clear();
     const double requestedSpeed = qMax(0.3, _flightSpeed.rawValue().toDouble());
     const double bankDeg = qBound(5.0, _maxBankAngle.rawValue().toDouble(), 35.0);
     const double lateralBudget =
@@ -316,47 +305,13 @@ void SpiralPlanStrategy::_rebuildArcSpeedTargets()
     _neededAccelCmss = static_cast<float>(lateralBudget * 100.0);
     _plannedJerkMsss = static_cast<float>(qBound(1.0, lateralBudget * 1.25, 6.0));
 
-    // Constant-speed spiral: fly every arc at the speed the tightest (inner)
-    // radius safely allows. Uniform ground speed is better for magnetic
-    // sampling and removes the per-arc DO_CHANGE_SPEED "pumping" that jitters
-    // the vehicle at each waypoint on tight spirals.
-    const double constantSpeed = _safeSpeedForRadius(_firstArcRadius, requestedSpeed);
-    _arcTargetSpeed.reserve(_numArcs);
-    for (int arc = 0; arc < _numArcs; ++arc) {
-        _arcTargetSpeed.append(constantSpeed);
-    }
+    // The tightest arc constrains the entire scan. Avoid stepping speed between arcs.
+    _cruiseSpeed = qMin(requestedSpeed, qSqrt(lateralBudget * _firstArcRadius));
 }
 
 void SpiralPlanStrategy::_recomputeMissionItemCount()
 {
-    if (_displayPath.isEmpty() || _pointArc.isEmpty() || _arcTargetSpeed.isEmpty()) {
-        _lastItemCount = 0;
-        return;
-    }
-
-    // Entry speed + first waypoint hold.
-    int count = 2;
-    double commandedSpeed = _arcTargetSpeed.first();
-    int previousArc = _pointArc.first();
-    const double requestedSpeed = specifiedFlightSpeed();
-
-    for (int i = 1; i < _displayPath.size(); ++i) {
-        const int arc = _pointArc.value(i, previousArc);
-        if (arc != previousArc && arc >= 0 && arc < _arcTargetSpeed.size()) {
-            const double nextSpeed = _arcTargetSpeed[arc];
-            const bool reachedRequested =
-                    qAbs(nextSpeed - requestedSpeed) < 0.05 &&
-                    qAbs(commandedSpeed - requestedSpeed) >= 0.05;
-            if (qAbs(nextSpeed - commandedSpeed) >= kSpeedEmitDelta || reachedRequested) {
-                ++count;
-                commandedSpeed = nextSpeed;
-            }
-            previousArc = arc;
-        }
-        ++count; // spline waypoint
-    }
-
-    _lastItemCount = count;
+    _lastItemCount = SpiralMissionItemBuilder::itemCount(*this, false, {false, true, false});
 }
 
 double SpiralPlanStrategy::minAMSLAltitude() const
@@ -371,61 +326,7 @@ double SpiralPlanStrategy::maxAMSLAltitude() const
 
 QList<MissionItem*> SpiralPlanStrategy::missionItems(double relAlt, MAV_FRAME frame, QObject* parent)
 {
-    QList<MissionItem*> items;
-    if (_displayPath.isEmpty()) {
-        if (_lastCenter.isValid()) {
-            recomputeGeometry(_lastCenter);
-        }
-        if (_displayPath.isEmpty() || _arcTargetSpeed.isEmpty()) {
-            return items;
-        }
-    }
-
-    const double spacing = _spacing.rawValue().toDouble();
-    const int pointCount = _displayPath.size();
-    const double entryAcceptance = qMin(qBound(1.2, spacing * 0.25, 8.0), 2.0);
-    const double cruiseSpeed = _arcTargetSpeed.first();
-
-    // Fly to the first semicircle start at the single cruise speed, hold
-    // briefly, then follow the spline. One DO_CHANGE_SPEED for the whole spiral
-    // keeps ground speed uniform and avoids per-arc speed stepping.
-    items.append(new MissionItem(0, MAV_CMD_DO_CHANGE_SPEED, MAV_FRAME_MISSION,
-                                  1, cruiseSpeed, -1, 0, 0, 0, 0,
-                                  true, false, parent));
-    items.append(new MissionItem(0, MAV_CMD_NAV_WAYPOINT, frame,
-                                  0.5, entryAcceptance, 0.0, 0.0,
-                                  _displayPath[0].latitude(), _displayPath[0].longitude(), relAlt,
-                                  true, false, parent));
-
-    double commandedSpeed = _arcTargetSpeed.first();
-    int previousArc = _pointArc.value(0, 0);
-    const double requestedSpeed = specifiedFlightSpeed();
-
-    for (int i = 1; i < pointCount; ++i) {
-        const int arc = _pointArc.value(i, previousArc);
-        if (arc != previousArc && arc >= 0 && arc < _arcTargetSpeed.size()) {
-            const double nextSpeed = _arcTargetSpeed[arc];
-            const bool reachedRequested =
-                    qAbs(nextSpeed - requestedSpeed) < 0.05 &&
-                    qAbs(commandedSpeed - requestedSpeed) >= 0.05;
-            if (qAbs(nextSpeed - commandedSpeed) >= kSpeedEmitDelta || reachedRequested) {
-                items.append(new MissionItem(0, MAV_CMD_DO_CHANGE_SPEED, MAV_FRAME_MISSION,
-                                             1, nextSpeed, -1, 0, 0, 0, 0,
-                                             true, false, parent));
-                commandedSpeed = nextSpeed;
-            }
-            previousArc = arc;
-        }
-
-        items.append(new MissionItem(0, MAV_CMD_NAV_SPLINE_WAYPOINT, frame,
-                                      0.0, 0.0, 0.0, 0.0,
-                                      _displayPath[i].latitude(), _displayPath[i].longitude(), relAlt,
-                                      true, false, parent));
-    }
-
-
-    _lastItemCount = items.size();
-    return items;
+    return SpiralMissionItemBuilder::build(*this, false, {false, true, false}, relAlt, frame, parent);
 }
 
 QJsonObject SpiralPlanStrategy::saveParams() const

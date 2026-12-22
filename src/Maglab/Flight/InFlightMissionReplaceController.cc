@@ -14,7 +14,8 @@
 #include "MissionSettingsItem.h"
 #include "Planning/MaglabMissionValidation.h"
 
-#include <QDebug>
+#include <QDataStream>
+#include <cmath>
 
 namespace {
 bool missionItemsEqual(const MissionItem* a, const MissionItem* b)
@@ -32,7 +33,12 @@ bool missionItemsEqual(const MissionItem* a, const MissionItem* b)
         const double bv = param == 1 ? b->param1() : param == 2 ? b->param2() :
                           param == 3 ? b->param3() : param == 4 ? b->param4() :
                           param == 5 ? b->param5() : param == 6 ? b->param6() : b->param7();
-        if (!qFuzzyCompare(av + 1.0, bv + 1.0)) {
+        if (std::isnan(av) && std::isnan(bv)) continue;
+        if (!std::isfinite(av) || !std::isfinite(bv)) return false;
+        // MISSION_ITEM_INT quantizes coordinates, other scalar fields use float.
+        if (param == 5 || param == 6) {
+            if (a->frame() == MAV_FRAME_MISSION ? av != bv : std::abs(av - bv) > 1.e-7) return false;
+        } else if (static_cast<float>(av) != static_cast<float>(bv)) {
             return false;
         }
     }
@@ -49,14 +55,67 @@ InFlightMissionReplaceController::InFlightMissionReplaceController(QObject* pare
         if (!_busy) {
             return;
         }
-        _setBusy(false);
-        _setStatus(tr("任务已上传；未在超时内确认新的当前航点"));
+        _finishWithError(tr("飞控已接收任务，未确认当前航点。请核对飞机状态。"));
     });
+    _appendTimer.setSingleShot(true);
+    _appendTimer.setInterval(750);
+    connect(&_appendTimer, &QTimer::timeout, this, &InFlightMissionReplaceController::_startPartialUpload);
 }
 
 InFlightMissionReplaceController::~InFlightMissionReplaceController()
 {
+    _detachTransfer();
     _clearPending();
+}
+
+void InFlightMissionReplaceController::_detachTransfer()
+{
+    _currentTimeout.stop();
+    _appendTimer.stop();
+    _awaitingAck = false;
+    disconnect(_currentReport);
+    if (_targetVehicle) {
+        disconnect(_targetVehicle, nullptr, this, nullptr);
+        if (auto* manager = _targetVehicle->missionManager()) disconnect(manager, nullptr, this, nullptr);
+    }
+    _targetVehicle.clear();
+}
+
+bool InFlightMissionReplaceController::_sameTarget() const
+{
+    auto* vehicle = _vehicle();
+    if (!vehicle || vehicle != _targetVehicle || !vehicle->vehicleLinkManager() ||
+        vehicle->vehicleLinkManager()->communicationLost() ||
+        vehicle->flying() != _preview.value("flying").toBool() ||
+        vehicle->armed() != _preview.value("armed").toBool() ||
+        vehicle->flightMode() != _preview.value("mode").toString()) return false;
+    const auto link = vehicle->vehicleLinkManager()->primaryLink().lock();
+    return link && link->linkConfiguration() && !link->linkConfiguration()->isHighLatency();
+}
+
+static QByteArray serializeItems(const QList<MissionItem*>& items)
+{
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    out << qint64(items.size());
+    for (const auto* item : items) {
+        out << item->sequenceNumber() << int(item->command()) << int(item->frame()) << item->autoContinue()
+            << item->param1() << item->param2() << item->param3() << item->param4()
+            << item->param5() << item->param6() << item->param7();
+    }
+    return bytes;
+}
+
+QByteArray InFlightMissionReplaceController::_snapshot() const
+{
+    return serializeItems(_pendingItems) + serializeItems(_partialReplaceItems) + serializeItems(_partialAppendItems);
+}
+
+QByteArray InFlightMissionReplaceController::_baseline() const
+{
+    auto* vehicle = _vehicle();
+    auto* manager = vehicle ? vehicle->missionManager() : nullptr;
+    return manager ? serializeItems(manager->missionItems()) : QByteArray();
 }
 
 void InFlightMissionReplaceController::setPlanMasterController(QObject* controller)
@@ -67,7 +126,15 @@ void InFlightMissionReplaceController::setPlanMasterController(QObject* controll
     _clearPending();
     _ready = false;
     _preview.clear();
+    if (_busy) _finishWithError(tr("规划控制器已切换，请重新读取任务"));
+    if (_planMasterController) disconnect(_planMasterController, nullptr, this, nullptr);
     _planMasterController = qobject_cast<PlanMasterController*>(controller);
+    if (_planMasterController) {
+        connect(_planMasterController, &PlanMasterController::managerVehicleChanged, this, [this]() {
+            if (_busy) _finishWithError(tr("目标飞机已更换，已停止后续操作。请核对原飞机任务。"));
+            else reset();
+        });
+    }
     emit planMasterControllerChanged();
     emit previewChanged();
 }
@@ -79,7 +146,7 @@ void InFlightMissionReplaceController::setCurrentMissionController(MissionContro
     }
     _currentMissionController = controller;
     emit currentMissionControllerChanged();
-    if (_ready) {
+    if (_ready && !_busy) {
         _ready = false;
         _preview.clear();
         emit previewChanged();
@@ -88,6 +155,7 @@ void InFlightMissionReplaceController::setCurrentMissionController(MissionContro
 
 void InFlightMissionReplaceController::setPlanOnly(bool planOnly)
 {
+    if (_busy) return;
     if (_planOnly != planOnly) {
         _planOnly = planOnly;
         _ready = false;
@@ -104,6 +172,7 @@ void InFlightMissionReplaceController::setPlanOnly(bool planOnly)
 
 void InFlightMissionReplaceController::setUpdateMode(int mode)
 {
+    if (_busy) return;
     mode = mode == 1 ? 1 : 0;
     if (_updateMode != mode) {
         _updateMode = mode;
@@ -160,6 +229,7 @@ void InFlightMissionReplaceController::_clearPending()
 
 void InFlightMissionReplaceController::_finishWithError(const QString& error)
 {
+    _detachTransfer();
     _clearPending();
     _ready = false;
     _uploading = false;
@@ -169,14 +239,14 @@ void InFlightMissionReplaceController::_finishWithError(const QString& error)
     _preview.clear();
     _setBusy(false);
     _setError(error);
-    _setStatus(tr("替换未完成"));
+    _setStatus({});
     emit previewChanged();
     emit finished(false);
 }
 
 void InFlightMissionReplaceController::reset()
 {
-    if (_uploading) {
+    if (_busy) {
         return;
     }
     _currentCommandSent = false;
@@ -213,7 +283,7 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
     }
     // A full replacement can be prepared on the ground. If the vehicle is
     // armed, it must not be in the middle of a non-mission flight mode.
-    if (vehicle->armed() && vehicle->flightMode() != vehicle->missionFlightMode()) {
+    if (vehicle->armed() && (vehicle->missionFlightMode().isEmpty() || vehicle->flightMode() != vehicle->missionFlightMode())) {
         error = tr("全量替换只能在未解锁状态或任务模式下执行");
         return false;
     }
@@ -222,6 +292,11 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
         return false;
     }
 
+    const auto* planned = pmc->controllerVehicle();
+    if (!planned || planned->firmwareType() != vehicle->firmwareType() || planned->vehicleClass() != vehicle->vehicleClass()) {
+        error = tr("计划机型或固件不匹配，请重新读取飞控任务");
+        return false;
+    }
     MissionManager* manager = vehicle->missionManager();
     MissionController* mission = pmc->missionController();
     if (!manager || !mission) {
@@ -232,17 +307,25 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
         error = tr("飞控任务正在同步，请稍后再试");
         return false;
     }
+    if (mission->readyForSaveState() != VisualMissionItem::ReadyForSave) {
+        error = tr("航线数据未就绪");
+        return false;
+    }
     if (!MaglabMissionValidation::validate(mission->visualItems())) {
         error = tr("计划包含无效的 LLM 输出，无法上传");
         return false;
     }
     const SharedLinkInterfacePtr sharedLink = vehicle->vehicleLinkManager()->primaryLink().lock();
-    if (!sharedLink || sharedLink->linkConfiguration()->isHighLatency()) {
+    if (vehicle->vehicleLinkManager()->communicationLost() || !sharedLink || !sharedLink->linkConfiguration() || sharedLink->linkConfiguration()->isHighLatency()) {
         error = tr("当前链路不支持可靠的任务替换");
         return false;
     }
 
     int current = manager->currentIndex();
+    if (vehicle->armed() && (current < 0 || current >= manager->missionItems().size())) {
+        error = tr("当前任务序号无效");
+        return false;
+    }
     if (current < 0) {
         current = 0;
     }
@@ -268,9 +351,7 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
     const QList<MissionItem*> newItems = mission->createMissionItems(&owner);
 
     // Full replacement re-executes the uploaded route from its first
-    // waypoint. Keep the vehicle Home as sequence 0, and upload every new
-    // route item after it. A Takeoff item is intentionally omitted: the
-    // operator is either already flying or preparing a mission on the ground.
+    // waypoint. Preserve the planned takeoff on the ground only.
     _pendingItems.append(new MissionItem(*oldHome));
     int nextSequence = 1;
     int routeCount = 0;
@@ -278,9 +359,13 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
         if (newItem->sequenceNumber() == 0) {
             continue;
         }
-        if (newItem->command() == MAV_CMD_NAV_TAKEOFF ||
-            newItem->command() == MAV_CMD_NAV_VTOL_TAKEOFF) {
-            continue;
+        if (newItem->command() == MAV_CMD_NAV_TAKEOFF || newItem->command() == MAV_CMD_NAV_VTOL_TAKEOFF) {
+            if (nextSequence != 1) {
+                error = tr("全量替换不支持航线中途起飞");
+                _clearPending();
+                return false;
+            }
+            if (vehicle->flying()) continue;
         }
         if (newItem->command() == MAV_CMD_DO_JUMP) {
             error = tr("暂不支持新航线中的 DO_JUMP 指令");
@@ -300,8 +385,15 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
 
     // Full replacement always sets current to the first uploaded route item.
     const int newCurrent = 1;
-    _hasChanges = true;
+    _hasChanges = _pendingItems.size() != oldCount;
+    for (int i = 1; !_hasChanges && i < oldCount; ++i) {
+        _hasChanges = !missionItemsEqual(_pendingItems.at(i), manager->missionItems().at(i));
+    }
 
+    _targetVehicle = vehicle;
+    _preview["flying"] = vehicle->flying();
+    _preview["vehicleId"] = vehicle->id();
+    _preview["revision"] = ++_revision;
     _preview[QStringLiteral("armed")] = vehicle->armed();
     _preview[QStringLiteral("mode")] = vehicle->flightMode();
     _preview[QStringLiteral("currentIndex")] = current;
@@ -319,8 +411,7 @@ bool InFlightMissionReplaceController::_buildSplice(QString& error)
     _targetCurrent = newCurrent;
     _ready = true;
     _setError({});
-    _setStatus(tr("全量替换：保留飞控 Home，重新上传 %1 个航点，并从序号 1 重新执行")
-               .arg(routeCount));
+    _setStatus(_hasChanges ? QString() : tr("航线未变化"));
     emit previewChanged();
     return true;
 }
@@ -350,7 +441,7 @@ bool InFlightMissionReplaceController::_buildPartialSplice(QString& error)
     }
     // Ground preparation is safe and useful for SITL/mission setup. In
     // flight, partial writes are only allowed in mission mode.
-    if (vehicle->armed() && vehicle->flightMode() != vehicle->missionFlightMode()) {
+    if (vehicle->armed() && (vehicle->missionFlightMode().isEmpty() || vehicle->flightMode() != vehicle->missionFlightMode())) {
         error = tr("部分更新只能在未解锁状态或任务模式下执行");
         return false;
     }
@@ -359,6 +450,11 @@ bool InFlightMissionReplaceController::_buildPartialSplice(QString& error)
         return false;
     }
 
+    const auto* planned = pmc->controllerVehicle();
+    if (!planned || planned->firmwareType() != vehicle->firmwareType() || planned->vehicleClass() != vehicle->vehicleClass()) {
+        error = tr("计划机型或固件不匹配，请重新读取飞控任务");
+        return false;
+    }
     MissionManager* manager = vehicle->missionManager();
     MissionController* mission = pmc->missionController();
     if (!manager || !mission) {
@@ -369,12 +465,16 @@ bool InFlightMissionReplaceController::_buildPartialSplice(QString& error)
         error = tr("飞控任务正在同步，请稍后再试");
         return false;
     }
+    if (mission->readyForSaveState() != VisualMissionItem::ReadyForSave) {
+        error = tr("航线数据未就绪");
+        return false;
+    }
     if (!MaglabMissionValidation::validate(mission->visualItems())) {
         error = tr("计划包含无效的 LLM 输出，无法更新");
         return false;
     }
     const SharedLinkInterfacePtr sharedLink = vehicle->vehicleLinkManager()->primaryLink().lock();
-    if (!sharedLink || sharedLink->linkConfiguration()->isHighLatency()) {
+    if (vehicle->vehicleLinkManager()->communicationLost() || !sharedLink || !sharedLink->linkConfiguration() || sharedLink->linkConfiguration()->isHighLatency()) {
         error = tr("当前链路不支持可靠的部分任务更新");
         return false;
     }
@@ -441,9 +541,8 @@ bool InFlightMissionReplaceController::_buildPartialSplice(QString& error)
     }
 
     // Partial update owns only the suffix after current. Prefix and current
-    // are never compared or written; this avoids rejecting an otherwise valid
-    // update because of terrain altitude, Home altitude or Takeoff metadata.
-    const int updateStart = vehicle->armed() ? qMin(oldCount, current + 1) : 1;
+    // must match the cached mission and are never written.
+    const int updateStart = qMin(oldCount, qMax(current + 1, isTakeoff(oldTakeoff) ? 2 : 1));
     const int oldSuffixCount = oldCount - updateStart;
     const int newCount = newItems.count();
     const int newSuffixCount = newCount - updateStart;
@@ -452,91 +551,119 @@ bool InFlightMissionReplaceController::_buildPartialSplice(QString& error)
         return false;
     }
 
-    QList<MissionItem*> replacement;
-    QList<MissionItem*> appended;
-    bool suffixChanged = false;
-
-    for (int i = 0; i < oldSuffixCount; ++i) {
-        const int seq = updateStart + i;
-        MissionItem* oldItem = findItem(manager->missionItems(), seq);
-        MissionItem* newItem = findItem(newItems, seq);
-        if (!oldItem || !newItem) {
-            error = tr("任务序号不连续，无法进行部分更新");
+    // Never splice the tail of a separate plan at the same numeric index.
+    // A transmitted WGS84 coordinate is rounded to 1e-7 degrees.
+    for (int seq = 1; seq < updateStart; ++seq) {
+        const auto* old = findItem(manager->missionItems(), seq);
+        const auto* next = findItem(newItems, seq);
+        if (!missionItemsEqual(old, next)) {
+            error = tr("当前及之前的航点与飞机不一致。独立航线请核对全量替换。");
             return false;
-        }
-        if (isTakeoff(newItem)) {
-            error = tr("新航线不能包含起飞指令");
-            return false;
-        }
-        if (newItem->command() == MAV_CMD_DO_JUMP) {
-            error = tr("首版不支持部分更新中的 DO_JUMP 指令");
-            return false;
-        }
-        MissionItem* copy = new MissionItem(*newItem);
-        replacement.append(copy);
-        if (!missionItemsEqual(oldItem, newItem)) {
-            suffixChanged = true;
         }
     }
-
+    int firstChanged = oldCount;
+    int lastChanged = -1;
+    for (int seq = updateStart; seq < newCount; ++seq) {
+        auto* newItem = findItem(newItems, seq);
+        auto* oldItem = seq < oldCount ? findItem(manager->missionItems(), seq) : nullptr;
+        if (!newItem || (seq < oldCount && !oldItem)) {
+            error = tr("任务序号不连续");
+            return false;
+        }
+        if (isTakeoff(newItem) || newItem->command() == MAV_CMD_DO_JUMP) {
+            error = tr("部分更新不支持起飞或跳转指令");
+            return false;
+        }
+        if (oldItem && !missionItemsEqual(oldItem, newItem)) {
+            firstChanged = qMin(firstChanged, seq);
+            lastChanged = seq;
+        }
+    }
+    // Allocate only after all validation succeeds. Do not rewrite an unchanged
+    // suffix on append-only updates.
+    for (int seq = firstChanged; seq <= lastChanged; ++seq) {
+        _partialReplaceItems.append(new MissionItem(*findItem(newItems, seq)));
+    }
     for (int seq = oldCount; seq < newCount; ++seq) {
-        MissionItem* newItem = findItem(newItems, seq);
-        if (!newItem) {
-            error = tr("新增范围缺少任务项");
-            return false;
-        }
-        if (isTakeoff(newItem)) {
-            error = tr("新航线不能包含起飞指令");
-            return false;
-        }
-        if (newItem->command() == MAV_CMD_DO_JUMP) {
-            error = tr("首版不支持部分更新中的 DO_JUMP 指令");
-            return false;
-        }
-        appended.append(new MissionItem(*newItem));
+        _partialAppendItems.append(new MissionItem(*findItem(newItems, seq)));
     }
-
-    _partialReplaceItems = replacement;
-    _partialAppendItems = appended;
-    _partialUpdateStart = updateStart;
+    _partialUpdateStart = firstChanged;
     _partialAppendStart = oldCount;
     _preparedCurrent = current;
     _targetCurrent = current;
-    _hasChanges = suffixChanged || !appended.isEmpty();
+    _hasChanges = !_partialReplaceItems.isEmpty() || !_partialAppendItems.isEmpty();
 
+    _targetVehicle = vehicle;
+    _preview["flying"] = vehicle->flying();
+    _preview["vehicleId"] = vehicle->id();
+    _preview["revision"] = ++_revision;
     _preview[QStringLiteral("armed")] = vehicle->armed();
     _preview[QStringLiteral("mode")] = vehicle->flightMode();
     _preview[QStringLiteral("currentIndex")] = current;
     _preview[QStringLiteral("oldCount")] = oldCount;
-    _preview[QStringLiteral("prefixEnd")] = current;
-    _preview[QStringLiteral("newStart")] = updateStart;
+    _preview[QStringLiteral("prefixEnd")] = firstChanged - 1;
+    _preview[QStringLiteral("newStart")] = firstChanged;
     _preview[QStringLiteral("newCurrent")] = current;
     _preview[QStringLiteral("newCount")] = newCount;
-    _preview[QStringLiteral("updateStart")] = updateStart;
-    _preview[QStringLiteral("updateEnd")] = oldCount - 1;
+    _preview[QStringLiteral("updateStart")] = firstChanged;
+    _preview[QStringLiteral("updateEnd")] = lastChanged;
     _preview[QStringLiteral("replaceCount")] = _partialReplaceItems.count();
     _preview[QStringLiteral("appendStart")] = oldCount;
     _preview[QStringLiteral("appendCount")] = _partialAppendItems.count();
     _preview[QStringLiteral("partial")] = true;
-    _preview[QStringLiteral("appendOnly")] = !suffixChanged && !appended.isEmpty();
+    _preview[QStringLiteral("appendOnly")] = _partialReplaceItems.isEmpty() && !_partialAppendItems.isEmpty();
     _preview[QStringLiteral("complexBoundary")] = false;
     _preview[QStringLiteral("complexName")] = QString();
     _preview[QStringLiteral("planOnly")] = false;
     _preview[QStringLiteral("hasChanges")] = _hasChanges;
     _ready = true;
     _setError({});
-    _setStatus(_hasChanges
-               ? tr("部分更新：更新序号 %1..%2，新增 %3 项；保持飞控当前序号 %4")
-                     .arg(updateStart).arg(qMax(updateStart, oldCount - 1)).arg(_partialAppendItems.count()).arg(current)
-               : tr("未检测到 current 之后的任务项变化"));
+    _setStatus(_hasChanges ? QString() : tr("未检测到后续航点变化"));
     emit previewChanged();
     return true;
 }
 
+void InFlightMissionReplaceController::refreshBaseline()
+{
+    if (_busy) return;
+    reset();
+    auto* vehicle = _vehicle();
+    auto* manager = vehicle ? vehicle->missionManager() : nullptr;
+    auto* links = vehicle ? vehicle->vehicleLinkManager() : nullptr;
+    const auto link = links ? links->primaryLink().lock() : SharedLinkInterfacePtr();
+    if (!manager || _planMasterController->offline() || _planMasterController->syncInProgress()
+        || manager->inProgress() || !link || !link->linkConfiguration() || link->linkConfiguration()->isHighLatency()
+        || links->communicationLost()) {
+        _finishWithError(tr("当前连接无法刷新任务"));
+        return;
+    }
+    _targetVehicle = vehicle;
+    _lastVehicleError.clear();
+    _setBusy(true);
+    _setStatus(tr("正在核对飞控任务…"));
+    connect(vehicle, &QObject::destroyed, this, [this]() { _finishWithError(tr("飞机已断开")); });
+    connect(manager, &PlanManager::error, this, &InFlightMissionReplaceController::_planError);
+    connect(manager, &PlanManager::newMissionItemsAvailable, this, [this, manager](bool removed) {
+        if (removed || !_targetVehicle || _vehicle() != _targetVehicle || !_lastVehicleError.isEmpty()
+            || manager->missionItems().isEmpty()) {
+            _finishWithError(_lastVehicleError.isEmpty() ? tr("飞控没有可用任务") : _lastVehicleError);
+            return;
+        }
+        _detachTransfer();
+        _setBusy(false);
+        prepare();
+    });
+    // Reading via PlanMasterController requests replacement of the editing model
+    // (plus fence/rally). Refresh only the per-vehicle mission cache here.
+    manager->loadFromVehicle();
+}
+
 void InFlightMissionReplaceController::prepare()
 {
+    if (_busy) return;
     _setBusy(true);
     QString error;
+    _confirmedBaseline = _baseline();
     const bool ok = _updateMode == 1 ? _buildPartialSplice(error) : _buildSplice(error);
     _setBusy(false);
     if (!ok) {
@@ -561,34 +688,24 @@ void InFlightMissionReplaceController::uploadReplacement()
         return;
     }
 
-    // Rebuild immediately before upload and require the same structural
-    // preview. This prevents uploading a stale plan after the user edits it
-    // without pressing "重新预览" again.
-    const bool partial = _updateMode == 1;
-    const int previewTarget = _targetCurrent;
-    const int previewCount = _preview.value(QStringLiteral("newCount")).toInt();
-    const int previewCurrent = _preview.value(QStringLiteral("currentIndex")).toInt();
-    const int previewPrefixEnd = _preview.value(QStringLiteral("prefixEnd")).toInt();
-    const int previewUpdateStart = _preview.value(QStringLiteral("updateStart")).toInt();
-    const int previewAppendCount = _preview.value(QStringLiteral("appendCount")).toInt();
+    if (!_sameTarget()) {
+        _finishWithError(tr("飞机、链路或飞行状态已变化，请重新预览"));
+        return;
+    }
+    if (_confirmedBaseline != _baseline()) {
+        _finishWithError(tr("飞控任务已变化，请刷新预览"));
+        return;
+    }
+    auto confirmed = _preview;
+    const auto sentItems = _snapshot();
     QString rebuildError;
-    const bool rebuilt = partial ? _buildPartialSplice(rebuildError) : _buildSplice(rebuildError);
-    if (!rebuilt) {
+    if (!(partialRequested ? _buildPartialSplice(rebuildError) : _buildSplice(rebuildError))) {
         _finishWithError(rebuildError);
         return;
     }
-    if (_targetCurrent != previewTarget ||
-        _preview.value(QStringLiteral("newCount")).toInt() != previewCount ||
-        _preview.value(QStringLiteral("currentIndex")).toInt() != previewCurrent ||
-        _preview.value(QStringLiteral("prefixEnd")).toInt() != previewPrefixEnd ||
-        (partial && (_preview.value(QStringLiteral("updateStart")).toInt() != previewUpdateStart ||
-                     _preview.value(QStringLiteral("appendCount")).toInt() != previewAppendCount))) {
-        _ready = false;
-        _clearPending();
-        _preview.clear();
-        _hasChanges = false;
-        _setStatus(tr("计划已变化，请重新预览并确认"));
-        emit previewChanged();
+    confirmed["revision"] = _preview.value("revision");
+    if (_preview != confirmed || sentItems != _snapshot()) {
+        _finishWithError(tr("计划或当前航点已变化，请重新预览"));
         return;
     }
     if (!_hasChanges) {
@@ -621,7 +738,9 @@ void InFlightMissionReplaceController::uploadReplacement()
     disconnect(manager, &MissionManager::currentIndexChanged, this, &InFlightMissionReplaceController::_currentIndexChanged);
     disconnect(manager, &PlanManager::error, this, &InFlightMissionReplaceController::_planError);
     _lastVehicleError.clear();
-    _partialDeniedRetryCount = 0;
+    connect(vehicle, &QObject::destroyed, this, [this]() {
+        if (_busy) _finishWithError(tr("目标飞机已断开，请核对任务"));
+    });
     connect(manager, &MissionManager::sendComplete, this, &InFlightMissionReplaceController::_sendComplete);
     connect(manager, &MissionManager::currentIndexChanged, this, &InFlightMissionReplaceController::_currentIndexChanged);
     connect(manager, &PlanManager::error, this, &InFlightMissionReplaceController::_planError);
@@ -634,6 +753,7 @@ void InFlightMissionReplaceController::uploadReplacement()
     // PlanManager takes ownership of the items; do not delete them after this call.
     const QList<MissionItem*> items = _pendingItems;
     _pendingItems.clear();
+    _awaitingAck = true;
     manager->writeMissionItems(items);
 }
 
@@ -645,12 +765,19 @@ void InFlightMissionReplaceController::_startPartialUpload()
         return;
     }
 
+    if (!_sameTarget() || manager->inProgress() ||
+        (_targetVehicle->armed() && manager->currentIndex() != _preparedCurrent) ||
+        (!_partialAppendItems.isEmpty() && manager->missionItems().size() != _partialAppendStart)) {
+        _finishWithError(tr("任务状态已变化，已停止后续写入。请重新读取飞控任务。"));
+        return;
+    }
     // Replace an existing contiguous range first.
     if (!_partialReplaceItems.isEmpty()) {
         const QList<MissionItem*> items = _partialReplaceItems;
         _partialReplaceItems.clear();
         _setStatus(tr("部分更新：替换序号 %1..%2")
                    .arg(_partialUpdateStart).arg(_partialUpdateStart + items.count() - 1));
+        _awaitingAck = true;
         manager->writePartialMissionItems(_partialUpdateStart, items);
         return;
     }
@@ -658,8 +785,9 @@ void InFlightMissionReplaceController::_startPartialUpload()
     // ArduPilot only permits one appended item per partial-list transaction.
     if (!_partialAppendItems.isEmpty()) {
         MissionItem* item = _partialAppendItems.takeFirst();
-        const int sequence = manager->missionItems().count();
+        const int sequence = _partialAppendStart++;
         _setStatus(tr("部分更新：追加序号 %1").arg(sequence));
+        _awaitingAck = true;
         manager->writePartialMissionItems(sequence, QList<MissionItem*>{ item });
         return;
     }
@@ -669,46 +797,29 @@ void InFlightMissionReplaceController::_startPartialUpload()
 
 void InFlightMissionReplaceController::_finishPartialSuccess()
 {
-    MissionManager* manager = _vehicle() ? _vehicle()->missionManager() : nullptr;
-    if (manager) {
-        disconnect(manager, &MissionManager::sendComplete,
-                   this, &InFlightMissionReplaceController::_sendComplete);
-        disconnect(manager, &MissionManager::currentIndexChanged,
-                   this, &InFlightMissionReplaceController::_currentIndexChanged);
-    }
-    _busy = false;
+    _detachTransfer();
     _uploading = false;
     _partialUploading = false;
     _ready = false;
     _preview.clear();
     _setBusy(false);
-    _setStatus(tr("部分更新完成，保持飞控当前序号 %1").arg(_preparedCurrent));
+    _setStatus(tr("飞控已确认部分更新 · 未切换执行序号"));
+    _hasChanges = false;
     emit previewChanged();
-    if (_planMasterController) {
-        _planMasterController->loadFromVehicle();
-    }
     emit finished(true);
 }
 
 void InFlightMissionReplaceController::_finishSuccess(int currentIndex)
 {
-    _currentTimeout.stop();
-    MissionManager* manager = _vehicle() ? _vehicle()->missionManager() : nullptr;
-    if (manager) {
-        disconnect(manager, &MissionManager::currentIndexChanged,
-                   this, &InFlightMissionReplaceController::_currentIndexChanged);
-    }
-    _busy = false;
+    _detachTransfer();
     _uploading = false;
     _currentCommandSent = false;
     _ready = false;
     _preview.clear();
     _setBusy(false);
     _setStatus(tr("替换完成，当前任务序号为 %1").arg(currentIndex));
+    _hasChanges = false;
     emit previewChanged();
-    if (_planMasterController) {
-        _planMasterController->loadFromVehicle();
-    }
     emit finished(true);
 }
 
@@ -720,120 +831,34 @@ void InFlightMissionReplaceController::_planError(int errorCode, const QString& 
 
 void InFlightMissionReplaceController::_sendComplete(bool error)
 {
-    if (!_uploading) {
+    if (!_uploading || !_awaitingAck) return;
+    _awaitingAck = false;
+    if (error || !_sameTarget()) {
+        const auto detail = _lastVehicleError.isEmpty() ? tr("传输中断或飞机状态变化") : _lastVehicleError;
+        _finishWithError(tr("%1。请重新读取任务，核对已写入项。").arg(detail));
         return;
     }
     if (_partialUploading) {
-        if (error) {
-            // ArduPilot returns MAV_MISSION_DENIED ("Not accepting any mission
-            // commands") if its previous upload receiver has not timed out
-            // yet, or if another GCS is uploading. Retry the idempotent
-            // partial suffix a couple of times after waiting for the receiver
-            // state to clear before reporting a hard failure.
-            const bool temporarilyDenied =
-                _lastVehicleError.contains(QStringLiteral("Not accepting"), Qt::CaseInsensitive) ||
-                _lastVehicleError.contains(QStringLiteral("mission commands"), Qt::CaseInsensitive) ||
-                _lastVehicleError.contains(QStringLiteral("不接受")) ||
-                _lastVehicleError.contains(QStringLiteral("任务命令"));
-            if (temporarilyDenied && _partialDeniedRetryCount < 2) {
-                ++_partialDeniedRetryCount;
-                _setStatus(tr("飞控暂时不接受任务命令，正在等待任务接收状态释放后重试（%1/2）…")
-                           .arg(_partialDeniedRetryCount));
-                _setError({});
-                // ArduPilot holds its mission receiver for 8 seconds after a
-                // failed/aborted transfer. Retrying earlier causes a second
-                // partial-list request while the old receiver is still
-                // waiting, followed by "Mission upload timeout". Wait beyond
-                // that timeout before retrying.
-                const int delayMs = 9000 + (2000 * (_partialDeniedRetryCount - 1));
-                QTimer::singleShot(delayMs, this, [this]() {
-                    if (!_busy || !_partialUploading) {
-                        return;
-                    }
-                    QString rebuildError;
-                    _lastVehicleError.clear();
-                    if (!_buildPartialSplice(rebuildError)) {
-                        _partialUploading = false;
-                        _uploading = false;
-                        _finishWithError(rebuildError);
-                        return;
-                    }
-                    _startPartialUpload();
-                });
-                return;
-            }
-            _partialUploading = false;
-            _uploading = false;
-            _finishWithError(_lastVehicleError.isEmpty()
-                             ? tr("部分任务更新失败")
-                             : tr("部分任务更新失败：%1").arg(_lastVehicleError));
-            return;
+        if (_partialAppendItems.isEmpty()) {
+            _finishPartialSuccess();
+        } else {
+            _appendTimer.start();
         }
-        Vehicle* partialVehicle = _vehicle();
-        if (!partialVehicle) {
-            _partialUploading = false;
-            _uploading = false;
-            _finishWithError(tr("飞控连接已断开"));
-            return;
-        }
-        // ArduPilot clears its partial-transfer receiver after sending the
-        // final ACK. Give that state time to settle before starting the next
-        // append transaction; otherwise the next write can be rejected with
-        // MAV_MISSION_DENIED or the old transfer can time out.
-        QTimer::singleShot(750, this, [this]() {
-            if (_busy && _partialUploading) {
-                _startPartialUpload();
-            }
-        });
-        return;
-    }
-
-    _uploading = false;
-    MissionManager* manager = _vehicle() ? _vehicle()->missionManager() : nullptr;
-    if (manager) {
-        disconnect(manager, &MissionManager::sendComplete,
-                   this, &InFlightMissionReplaceController::_sendComplete);
-    }
-
-    if (error) {
-        _finishWithError(tr("全量上传失败，未设置当前航点"));
         return;
     }
 
     Vehicle* vehicle = _vehicle();
-    if (!vehicle) {
-        _finishWithError(tr("飞控连接已断开"));
-        return;
-    }
-
-    if (vehicle->armed() && vehicle->flightMode() != vehicle->missionFlightMode()) {
-        _finishWithError(tr("上传完成前已退出任务模式，未设置当前航点"));
-        return;
-    }
-
+    // currentIndexChanged alone cannot confirm a repeated sequence number.
+    _currentReport = connect(vehicle, &Vehicle::mavlinkMessageReceived, this, [this](const mavlink_message_t& message) {
+        if (message.msgid == MAVLINK_MSG_ID_MISSION_CURRENT && _targetVehicle &&
+            message.sysid == _targetVehicle->id() && message.compid == _targetVehicle->defaultComponentId()) {
+            _currentIndexChanged(mavlink_msg_mission_current_get_seq(&message));
+        }
+    });
     _setStatus(tr("上传完成，正在设置当前航点…"));
-    vehicle->setCurrentMissionSequence(_targetCurrent);
     _currentCommandSent = true;
-
-    // A disarmed SITL/ground vehicle may not publish a new MISSION_CURRENT
-    // for the newly written list. The upload itself succeeded; report it and
-    // leave the vehicle ready to start from the requested first item.
-    if (!vehicle->armed()) {
-        _finishSuccess(_targetCurrent);
-        return;
-    }
-
-    if (_targetCurrent == _preparedCurrent) {
-        // A complex-item boundary keeps the same current index. The command was sent,
-        // but mission current will not necessarily change, so do not wait forever.
-        QTimer::singleShot(400, this, [this]() {
-            if (_busy) {
-                _finishSuccess(_targetCurrent);
-            }
-        });
-    } else {
-        _currentTimeout.start();
-    }
+    _currentTimeout.start();
+    vehicle->setCurrentMissionSequence(_targetCurrent);
 }
 
 void InFlightMissionReplaceController::_currentIndexChanged(int index)
@@ -841,5 +866,5 @@ void InFlightMissionReplaceController::_currentIndexChanged(int index)
     if (!_busy || !_currentCommandSent || _targetCurrent < 0 || index != _targetCurrent) {
         return;
     }
-    _finishSuccess(index);
+    if (_sameTarget()) _finishSuccess(index);
 }

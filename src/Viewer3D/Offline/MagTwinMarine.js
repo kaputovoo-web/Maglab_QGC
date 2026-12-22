@@ -43,7 +43,7 @@
             root.add(target);
             uav = global.MagTwinModels.createVehicle(THREE);
             root.add(uav.root);
-            survey = global.MagTwinSurvey.create(THREE, root, (x, y, z) => ({ x, y, z }), () => ocean.floorZ, true);
+            survey = global.MagTwinSurvey.create(THREE, root, (x, y, z) => ({ x, y, z }), () => ocean.surfaceZ, true);
             scene.add(root);
             let elapsed = 0, count = 0;
             const settings = {draft:2.15,speed:.12,heading:110*rad,

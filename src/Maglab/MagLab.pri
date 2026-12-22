@@ -32,9 +32,10 @@ HEADERS += \
     $$PWD/Planning/LLMPlan/LLMPlanCreator.h \
     $$PWD/Planning/LLMPlan/LLMPlanStrategy.h \
     $$PWD/Planning/LLMPlan/SpiralPlanStrategy.h \
+    $$PWD/Planning/LLMPlan/SpiralMissionItemBuilder.h \
     $$PWD/Planning/LLMPlan/CustomPlanStrategy.h \
-    $$PWD/Planning/LLMPlan/FomPlanStrategy.h \
     $$PWD/Planning/LLMPlan/SquarePlanStrategy.h \
+    $$PWD/Planning/LLMPlan/VoiceAudioRecorder.h \
     $$PWD/Planning/LLMPlan/VoicePlanStrategy.h \
     $$PWD/Planning/Sketch/SketchComplexItem.h \
     $$PWD/Planning/Sketch/SketchPlanCreator.h \
@@ -52,9 +53,10 @@ SOURCES += \
     $$PWD/Planning/LLMPlan/LLMComplexItem.cc \
     $$PWD/Planning/LLMPlan/LLMPlanCreator.cc \
     $$PWD/Planning/LLMPlan/SpiralPlanStrategy.cc \
+    $$PWD/Planning/LLMPlan/SpiralMissionItemBuilder.cc \
     $$PWD/Planning/LLMPlan/CustomPlanStrategy.cc \
-    $$PWD/Planning/LLMPlan/FomPlanStrategy.cc \
     $$PWD/Planning/LLMPlan/SquarePlanStrategy.cc \
+    $$PWD/Planning/LLMPlan/VoiceAudioRecorder.cc \
     $$PWD/Planning/LLMPlan/VoicePlanStrategy.cc \
     $$PWD/Planning/Sketch/SketchComplexItem.cc \
     $$PWD/Planning/Sketch/SketchPlanCreator.cc \

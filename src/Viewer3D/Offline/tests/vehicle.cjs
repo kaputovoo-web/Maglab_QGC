@@ -92,6 +92,32 @@ assert(!scene.getObjectByName('UAV_Upright'));
 const sample = (seq, fields) => ({ seq, ms: now, lon: 120, lat: 35.95, alt: 99, vector: false,
     a: 50500, b: 50000, fix: 3, ...fields });
 {
+    const survey=ctx.MagTwinSurvey.create(T,new T.Group(),vector,()=>0,true);
+    const [,line]=survey.root.children;
+    for(let i=0;i<3;i++) {
+        survey.append([sample(i,{lon:12+i,lat:14,alt:0,ms:i*50,a:50000+[0,8,1][i]})]);
+        survey.tick(i*50);
+    }
+    // The profile updates at input cadence without waiting for a map rebuild.
+    assert.equal(line.geometry.drawRange.count,12);
+    const positions=line.geometry.attributes.position;
+    for(let i=0;i<12;i++)assert(positions.getZ(i)>=1.59 && positions.getZ(i)<=5.11);
+    assert.deepEqual(Array.from(survey.history,p=>p.d),[0,8,1]);
+    survey.append([sample(6,{lon:16,lat:14,alt:0,ms:150})]);
+    survey.tick(150);
+    assert.equal(line.geometry.drawRange.count,12);
+    const saved=survey.snapshot();
+    assert(saved && saved.children.length);
+    const texture=saved.children[0].material.map;
+    assert.notEqual(texture.image.data,survey.root.children[0].children[0].material.map.image.data);
+    survey.reset();
+    assert.equal(survey.stats.mapped,0);
+    assert(texture.image.data.some(x=>x>0));
+    assert.equal(survey.snapshot(),null);
+    survey.dispose();
+    console.log('PASS: 20 Hz monotone profile, no gap interpolation, raw knots and isolated reference map');
+}
+{
     const parent = new T.Group();
     const survey = ctx.MagTwinSurvey.create(T, parent, vector, () => 0, true);
     const [tiles, line] = survey.root.children;
@@ -250,6 +276,21 @@ const sample = (seq, fields) => ({ seq, ms: now, lon: 120, lat: 35.95, alt: 99, 
     api.setSurveySettings(style,false,true,'');
     assert.equal(element('capture').getAttribute('aria-pressed'),'false');
     change('survey-zero',true);
+    api.setDetection({available:true,busy:false,count:2});
+    assert(!element('detectRun').hidden);
+    api.setSurveySettings(style,true,true,'');
+    assert(element('detectRun').hidden);
+    api.setSurveySettings(style,false,true,'');
+    api.setDetection({available:false});
+    api.resetSurvey(0,false,true);
+    const prior=scene.getObjectByName('PriorSurvey');
+    assert(prior);
+    let freed=0;
+    prior.children[0].material.map.addEventListener('dispose',()=>++freed);
+    api.resetSurvey(0,false,false);
+    assert.equal(freed,1);
+    assert(!scene.getObjectByName('PriorSurvey'));
+    console.log('PASS: detector availability, previous layer replacement and GPU disposal');
 }
 api.resetSurvey(1,false);
 frame(250);
@@ -263,6 +304,16 @@ assert.equal(element('value').textContent, '+12.00');
 const receiver = scene.getObjectByName('ReceiverSurvey');
 const [heat, trace, curtain] = receiver.children;
 assert.equal(heat.children.length, 4);
+const ocean = scene.getObjectByName('OceanReference');
+const water = ocean.children[1], bed = ocean.children[2];
+close(water.position.z, 0);
+assert(bed.position.z <= -100);
+for (const tile of heat.children) {
+    close(tile.position.z, .08);
+    assert(tile.renderOrder > water.renderOrder);
+}
+close(scene.fog.density, 0);
+console.log('PASS: heatmap above mean sea level, deep floor and clear aerial view');
 assert.equal(trace.geometry.drawRange.count, 2);
 assert.equal(curtain.geometry.drawRange.count, 6);
 close(trace.geometry.attributes.position.getZ(0), 1.6,1e-5);
@@ -303,6 +354,7 @@ assert(element('locate').disabled);
 api.appendSamples(1, [sample(5, { vector: true, axes:[50500,0,0,50000,0,0] })]);
 frame(250);
 assert.equal(heat.children.length, 4);
+
 assert(element('quality').textContent.includes('同帧定位'));
 element('clear').click();
 assert.equal(interpretation.children.length,0);
@@ -321,6 +373,7 @@ assert.equal(ship.geometry.index.count, 420900);
 close(underwater.position.z, .12);
 assert.equal(element('source').textContent, 'DEMO');
 assert(scene.getObjectByName('DemoSurvey').children[0].children.length);
+for (const tile of scene.getObjectByName('DemoSurvey').children[0].children) close(tile.position.z,.08);
 api.setCameraMode('target');
 frame(550);
 close(camera.position.distanceTo(underwater.position), 1.65);

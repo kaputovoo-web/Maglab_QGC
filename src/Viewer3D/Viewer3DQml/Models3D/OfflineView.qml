@@ -96,7 +96,10 @@ Item {
 
     Connections {
         target: MagTwinSession
-        function onEvidenceChanged() { root._pushEvidence() }
+        function onEvidenceChanged() {
+            root._pushEvidence()
+            root._pushDetection()
+        }
     }
     function _pushEvidence() {
         if (!_ready || !webLoader.item) return
@@ -108,17 +111,64 @@ Item {
         webLoader.item.runJavaScript("window.maglabOffline.setEvidence(" + JSON.stringify(packet) + ")")
     }
 
-    function _surveyResetScript() {
-        const vector = SimpleTest.surveyMode === MagSurveySettings.Vector
-        return "window.maglabOffline.resetSurvey(" + _generation + "," + vector + ")"
+    property bool _keepPrevious: true
+    property string _completedFile: ""
+    property int _resultCount: -1
+    property string _detectError: ""
+
+    function _pushDetection() {
+        if (!_ready || !webLoader.item) return
+        const state = {available: !SimpleTest.saveFlag && !!_completedFile && detector.libtorchAvailable
+                                 && _completedFile === SimpleTest.recordingFile
+                                 && _completedFile === MagTwinSession.evidence.raw,
+                       busy: detector.busy, count: _resultCount, error: _detectError}
+        webLoader.item.runJavaScript("window.maglabOffline.setDetection(" + JSON.stringify(state) + ")")
     }
 
-    function _resetSurvey() {
+    YoloDetectionController {
+        id: detector
+        property int runGeneration: -1
+        onFinished: function(success) {
+            // A worker can finish after a second recording or sensor switch.
+            if (runGeneration !== root._generation || SimpleTest.saveFlag || dataPath !== root._completedFile
+                    || MagTwinSession.evidence.raw !== dataPath) {
+                root._pushDetection()
+                return
+            }
+            if (success) {
+                const points = detections.filter(d => Number.isFinite(d.centerLon) && Number.isFinite(d.centerLat))
+                    .slice(0, 256).map(d => ({index: d.index, confidence: d.confidence,
+                        centerLon: d.centerLon, centerLat: d.centerLat, firstLon: d.lon1, firstLat: d.lat1,
+                        secondLon: d.lon2, secondLat: d.lat2}))
+                root._resultCount = points.length
+                MagTwinSession.publish("detection", {data: dataPath, detections: points})
+            } else {
+                root._detectError = errorString
+            }
+            root._pushDetection()
+        }
+    }
+
+    function _surveyResetScript(keep = false) {
+        const vector = SimpleTest.surveyMode === MagSurveySettings.Vector
+        return "window.maglabOffline.resetSurvey(" + _generation + "," + vector + "," + keep + ")"
+    }
+
+    function _resetSurvey(keep = false) {
+        // Dispatch the tail in the old generation before taking its reference image.
+        if (keep && _ready && webLoader.item && _samples.length) {
+            webLoader.item.runJavaScript("window.maglabOffline.appendSamples(" + _generation
+                                         + "," + JSON.stringify(_samples) + ")")
+        }
+        _completedFile = ""
+        _resultCount = -1
+        _detectError = ""
+        _pushDetection()
         ++_generation
         _samples = []
         _batchPending = false
         if (_ready && webLoader.item) {
-            webLoader.item.runJavaScript(_surveyResetScript())
+            webLoader.item.runJavaScript(_surveyResetScript(keep))
         }
     }
 
@@ -128,8 +178,12 @@ Item {
         function onSaveFlagChanged() {
             if (SimpleTest.saveFlag) {
                 MagTwinSession.beginSurvey(SimpleTest.recordingFile)
-                root._resetSurvey()
+                root._resetSurvey(root._keepPrevious)
+                root._keepPrevious = true
+            } else {
+                root._completedFile = SimpleTest.recordingFile
             }
+            root._pushDetection()
             root._sendSurveySettings()
         }
         function onDataUpdated() {
@@ -160,7 +214,7 @@ Item {
     }
 
     Timer {
-        interval: 100
+        interval: root.presenting ? 25 : 100
         repeat: true
         running: root._ready && root.active
         onTriggered: {
@@ -389,6 +443,7 @@ Item {
                         root._sendSurveySettings()
                         if (SimpleTest.saveFlag) MagTwinSession.beginSurvey(SimpleTest.recordingFile)
                         root._pushEvidence()
+                        root._pushDetection()
                         root._pushVehicle()
                         root._pushRoute()
                         root._pushMagneticPoints()
@@ -399,13 +454,27 @@ Item {
                 }
             }
             onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
-                if (message === "MAGTWIN_RECORD:start" || message === "MAGTWIN_RECORD:stop") {
+                if (message === "MAGTWIN_DETECT") {
+                    if (!root._ready || !root.presenting || detector.busy || !detector.libtorchAvailable ||
+                        !/^qrc:\/+amap\/offline\/MagTwinScene\.js$/.test(sourceID) ||
+                        SimpleTest.saveFlag || !root._completedFile || root._completedFile !== SimpleTest.recordingFile ||
+                        root._completedFile !== MagTwinSession.evidence.raw) return
+                    detector.runGeneration = root._generation
+                    root._detectError = ""
+                    detector.runForRecording(root._completedFile)
+                    root._pushDetection()
+                    return
+                }
+                if (["MAGTWIN_RECORD:start", "MAGTWIN_RECORD:keep", "MAGTWIN_RECORD:stop"].includes(message)) {
                     if (!root._ready || !root.presenting ||
                         !/^qrc:\/+amap\/offline\/MagTwinScene\.js$/.test(sourceID)) return
-                    const start = message.endsWith(":start")
+                    const start = !message.endsWith(":stop")
                     if (start !== SimpleTest.saveFlag) {
-                        if (start) SimpleTest.saveStart()
-                        else SimpleTest.saveStop()
+                        if (start) {
+                            root._keepPrevious = message.endsWith(":keep")
+                            SimpleTest.saveStart()
+                            root._keepPrevious = true
+                        } else SimpleTest.saveStop()
                     }
                     root._sendSurveySettings(start !== SimpleTest.saveFlag ? SimpleTest.errorString : "")
                     return

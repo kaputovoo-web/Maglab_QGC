@@ -11,7 +11,8 @@
 #include "LLMPlanStrategy.h"
 #include "VoicePlanStrategy.h"
 #include "SpiralPlanStrategy.h"
-#include "FomPlanStrategy.h"
+#include "PlanParameterValidation.h"
+#include "Settings/LLMSettings.h"
 #include "CustomPlanStrategy.h"
 #include "SquarePlanStrategy.h"
 #include "SpiralMissionItemBuilder.h"
@@ -48,18 +49,55 @@ LLMComplexItem::LLMComplexItem(PlanMasterController* masterController, bool flyV
     _editorQml = QStringLiteral("qrc:/maglab/LLMItemEditor.qml");
 
     _initStrategies();
-    _voiceStrategy->setShell(this);
+    connect(_voiceStrategy, &VoicePlanStrategy::draftReady, this, [this](const QJsonObject& intent) {
+        if (_planMode != Voice) return;
+        _draftMode = intent.value("planMode").toString().trimmed().toLower();
+        auto params = intent.value("params").toObject();
+        // The draft includes the effective values, including retained Facts.
+        LLMPlanStrategy* strategy = nullptr;
+        if (_draftMode == "spiral") strategy = _spiralStrategy;
+        if (_draftMode == "square") strategy = _squareStrategy;
+        if (_draftMode == "custom") strategy = _customStrategy;
+        const bool complete = (_draftMode == "spiral" && params.contains("spacing") && params.contains("turns"))
+            || (_draftMode == "square" && params.contains("spacing") && params.contains("legs"))
+            || (_draftMode == "custom" && params.contains("offsets"));
+        if (strategy && complete) {
+            LLMSettings settings;
+            auto defaults = strategy->saveParams();
+            defaults["flightSpeed"] = settings.defaultFlightSpeedValue();
+            defaults["altitudeMode"] = settings.defaultAltitudeModeValue();
+            defaults.remove("offsets");
+            for (auto it = defaults.constBegin(); it != defaults.constEnd(); ++it) {
+                if (!params.contains(it.key())) params.insert(it.key(), it.value());
+            }
+        }
+        if (_draftMode == "spiral" && wingSpiral()) {
+            params.remove("flightSpeed");
+            params.remove("maxBankAngle");
+        }
+        emit draftReady(_draftMode, params.toVariantMap());
+    });
     connect(_voiceStrategy, &VoicePlanStrategy::statusChanged, this, &LLMComplexItem::voiceStatusChanged);
     connect(_voiceStrategy, &VoicePlanStrategy::transcriptReady, this, &LLMComplexItem::voiceTranscriptReady);
     connect(_voiceStrategy, &VoicePlanStrategy::reviewChanged, this, &LLMComplexItem::safetyReviewChanged);
 
-    // Default to Spiral mode. A VTOL/fixed-wing route uses native half-circle
-    // loiter commands; a multi-rotor keeps the existing spline representation.
+    // Prefer sampled geometry on wings: native loiter has a secondary heading condition.
     _planMode = Spiral;
-    _spiralOutputMode = (_controllerVehicle != nullptr && !_controllerVehicle->multiRotor())
-                      ? SpiralLoiterTurns : SpiralSpline;
+    _spiralOutputMode = SpiralSpline;
+    if (wingSpiral()) _spiralStrategy->startRadius()->setRawValue(100.0);
     _activeStrategy = _spiralStrategy;
     _connectStrategy(_activeStrategy);
+    connect(this, &LLMComplexItem::pathChanged, _voiceStrategy, &VoicePlanStrategy::invalidateReview);
+    connect(this, &LLMComplexItem::pathChanged, this, &LLMComplexItem::readyForSaveStateChanged);
+    connect(this, &LLMComplexItem::spiralProfileChanged, this, [this]() {
+        emit exitCoordinateChanged(exitCoordinate());
+        emit pathChanged();
+        emit lastSequenceNumberChanged(lastSequenceNumber());
+    });
+    if (_controllerVehicle) {
+        connect(_controllerVehicle, &Vehicle::vehicleTypeChanged, this, &LLMComplexItem::spiralProfileChanged);
+        connect(_controllerVehicle, &Vehicle::firmwareTypeChanged, this, &LLMComplexItem::spiralProfileChanged);
+    }
 
     // Debounced polygon resize: drag vertex → pathChanged fires → restart timer.
     // 150ms after last drag event, apply resize.
@@ -75,7 +113,6 @@ void LLMComplexItem::_initStrategies()
 {
     _voiceStrategy  = new VoicePlanStrategy(this);
     _spiralStrategy = new SpiralPlanStrategy(this);
-    _fomStrategy    = new FomPlanStrategy(this);
     _customStrategy = new CustomPlanStrategy(this);
     _squareStrategy = new SquarePlanStrategy(this);
 }
@@ -102,17 +139,22 @@ void LLMComplexItem::_disconnectStrategy(LLMPlanStrategy* strategy)
     if (strategy == nullptr) {
         return;
     }
-    disconnect(strategy, nullptr, this, nullptr);
+    // Only detach the per-mode subscriptions. Voice status, transcription and
+    // draft delivery are wired once for the lifetime of this mission item.
+    disconnect(strategy, &LLMPlanStrategy::geometryChanged, this, &LLMComplexItem::_onStrategyGeometryChanged);
+    disconnect(strategy, &LLMPlanStrategy::complexDistanceChanged, this, &LLMComplexItem::_onStrategyDistanceChanged);
+    disconnect(strategy, &LLMPlanStrategy::lastSequenceNumberChanged, this, &LLMComplexItem::_onStrategyLastSequenceChanged);
 
     QList<Fact*> factList = strategy->facts();
     for (Fact* f : factList) {
-        disconnect(f, nullptr, this, nullptr);
+        disconnect(f, &Fact::valueChanged, this, &LLMComplexItem::_setDirty);
+        disconnect(f, &Fact::valueChanged, this, &LLMComplexItem::_rebuildPath);
     }
 }
 
 void LLMComplexItem::setPlanMode(int mode)
 {
-    if (mode < Voice || mode > Square) {
+    if (mode < Voice || mode == 2 || mode > Square) {
         qCWarning(LLMComplexItemLog) << "Invalid planMode:" << mode;
         return;
     }
@@ -120,6 +162,7 @@ void LLMComplexItem::setPlanMode(int mode)
         return;
     }
 
+    cancelVoiceInput();
     _disconnectStrategy(_activeStrategy);
 
     _planMode = mode;
@@ -140,24 +183,51 @@ void LLMComplexItem::setPlanMode(int mode)
     emit lastSequenceNumberChanged(lastSequenceNumber());
 }
 
+bool LLMComplexItem::wingSpiral() const
+{
+    return _controllerVehicle && (_controllerVehicle->fixedWing() || _controllerVehicle->vtol());
+}
+
+bool LLMComplexItem::vtolSpiral() const
+{
+    return _controllerVehicle && _controllerVehicle->vtol();
+}
+
 bool LLMComplexItem::spiralSplineAvailable() const
 {
-    return _controllerVehicle == nullptr || _controllerVehicle->multiRotor();
+    if (!_controllerVehicle || !_controllerVehicle->multiRotor()) {
+        return false;
+    }
+    const auto commands = _controllerVehicle->firmwarePlugin()->supportedMissionCommands(_controllerVehicle->vehicleClass());
+    return commands.isEmpty() || commands.contains(MAV_CMD_NAV_SPLINE_WAYPOINT);
 }
 
 int LLMComplexItem::spiralOutputMode() const
 {
-    // VTOL/fixed-wing routes always use native loiter semicircles, even when
-    // the plan was created while no vehicle was connected.
-    return spiralSplineAvailable() ? _spiralOutputMode : SpiralLoiterTurns;
+    return _spiralOutputMode;
+}
+
+void LLMComplexItem::setHoverAtEnd(bool enabled)
+{
+    if (enabled && wingSpiral() && (!vtolSpiral() || !_transitionLoiter)) return;
+    if (_hoverAtEnd == enabled) return;
+    _hoverAtEnd = enabled;
+    _setDirty();
+    emit spiralProfileChanged();
+}
+
+void LLMComplexItem::setTransitionLoiter(bool enabled)
+{
+    if (_transitionLoiter == enabled) return;
+    _transitionLoiter = enabled;
+    if (!enabled && wingSpiral()) _hoverAtEnd = false;
+    _setDirty();
+    emit spiralProfileChanged();
 }
 
 void LLMComplexItem::setSpiralOutputMode(int mode)
 {
     if (mode != SpiralSpline && mode != SpiralLoiterTurns) {
-        return;
-    }
-    if (mode == SpiralSpline && !spiralSplineAvailable()) {
         return;
     }
     if (mode == _spiralOutputMode) {
@@ -166,7 +236,7 @@ void LLMComplexItem::setSpiralOutputMode(int mode)
     _spiralOutputMode = mode;
     _setDirty();
     emit spiralOutputModeChanged(_spiralOutputMode);
-    emit lastSequenceNumberChanged(lastSequenceNumber());
+    emit spiralProfileChanged();
 }
 
 void LLMComplexItem::_activateStrategy(int mode)
@@ -174,7 +244,6 @@ void LLMComplexItem::_activateStrategy(int mode)
     switch (mode) {
     case Voice:   _activeStrategy = _voiceStrategy;  break;
     case Spiral:  _activeStrategy = _spiralStrategy; break;
-    case Fom:     _activeStrategy = _fomStrategy;    break;
     case Custom:  _activeStrategy = _customStrategy; break;
     case Square:  _activeStrategy = _squareStrategy; break;
     default:      _activeStrategy = _spiralStrategy; break;
@@ -192,7 +261,6 @@ Fact* LLMComplexItem::strategyFactForMode(int mode, const QString& factName)
     switch (mode) {
     case Voice:  strategy = _voiceStrategy;  break;
     case Spiral: strategy = _spiralStrategy; break;
-    case Fom:    strategy = _fomStrategy;    break;
     case Custom: strategy = _customStrategy; break;
     case Square: strategy = _squareStrategy; break;
     default:
@@ -212,7 +280,7 @@ Fact* LLMComplexItem::strategyFactForMode(int mode, const QString& factName)
 
 bool LLMComplexItem::applyMissionIntent(const QJsonObject& intent, QString& errorString)
 {
-    // Parse: {"planMode":"spiral"|"fom", "params":{...}}
+    // Only explicit confirmation of a draft reaches the strategy setters.
     if (!intent.value(QStringLiteral("planMode")).isString()) {
         errorString = tr("Missing 'planMode' in intent JSON");
         return false;
@@ -238,9 +306,6 @@ bool LLMComplexItem::applyMissionIntent(const QJsonObject& intent, QString& erro
     if (mode == QStringLiteral("spiral")) {
         target = _spiralStrategy;
         targetMode = Spiral;
-    } else if (mode == QStringLiteral("fom")) {
-        target = _fomStrategy;
-        targetMode = Fom;
     } else if (mode == QStringLiteral("custom")) {
         target = _customStrategy;
         targetMode = Custom;
@@ -248,7 +313,7 @@ bool LLMComplexItem::applyMissionIntent(const QJsonObject& intent, QString& erro
         target = _squareStrategy;
         targetMode = Square;
     } else {
-        errorString = tr("Unknown planMode: '%1'. Use 'spiral', 'fom', 'custom', 'square' or 'survey'.").arg(mode);
+        errorString = tr("Unknown planMode: '%1'. Use 'spiral', 'custom', 'square' or 'survey'.").arg(mode);
         return false;
     }
 
@@ -265,15 +330,6 @@ bool LLMComplexItem::applyMissionIntent(const QJsonObject& intent, QString& erro
     bool schemaOk = true;
     if (targetMode == Spiral) {
         schemaOk = needPositive("spacing") && needPositive("turns");
-    } else if (targetMode == Fom) {
-        if (params.contains(QStringLiteral("sideLength"))) {
-            schemaOk = needPositive("sideLength");
-        } else if (params.contains(QStringLiteral("radius"))) {
-            schemaOk = needPositive("radius");
-        } else {
-            schemaErr = tr("missing 'sideLength' or 'radius'");
-            schemaOk = false;
-        }
     } else if (targetMode == Square) {
         schemaOk = needPositive("spacing") && needPositive("legs");
     } else if (targetMode == Custom) {
@@ -301,6 +357,24 @@ bool LLMComplexItem::applyMissionIntent(const QJsonObject& intent, QString& erro
         return false;
     }
 
+    if (targetMode == Spiral && _spiralOutputMode == SpiralLoiterTurns) {
+        const auto halfTurns = params.value("turns").toDouble() * 2;
+        if (halfTurns > 100 || qAbs(halfTurns - std::round(halfTurns)) > 1e-9) {
+            errorString = tr("Loiter 圈数须为 0.5 的倍数");
+            return false;
+        }
+    }
+    const auto allowed = target->saveParams();
+    for (const auto& key : params.keys()) {
+        if (!allowed.contains(key) && !(targetMode == Custom && key == "offsets")) {
+            errorString = tr("不支持的参数 %1").arg(key);
+            return false;
+        }
+    }
+    if (!PlanParameterValidation::validate(params, {{"altitude", 1, 400}, {"flightSpeed", 1, 30}})) {
+        errorString = tr("请检查高度和速度");
+        return false;
+    }
     // Load params into the target strategy
     if (!target->loadParams(params)) {
         errorString = tr("Failed to load strategy parameters.");
@@ -330,6 +404,19 @@ bool LLMComplexItem::_buildNativeSurvey(const QJsonObject& params, QString& erro
         return false;
     }
 
+    const QStringList keys{"width", "height", "spacing", "angle", "altitude"};
+    for (const auto& key : params.keys()) {
+        if (!keys.contains(key)) {
+            errorString = tr("不支持的测区参数 %1").arg(key);
+            return false;
+        }
+    }
+    if (!PlanParameterValidation::validate(params, {
+        {"width", 1, 20000}, {"height", 1, 20000}, {"spacing", 1, 500},
+        {"angle", -360, 360}, {"altitude", 1, 400}})) {
+        errorString = tr("测区参数超出范围");
+        return false;
+    }
     const double width  = params.value(QStringLiteral("width")).toDouble(0.0);
     const double height = params.value(QStringLiteral("height")).toDouble(0.0);
     if (!std::isfinite(width) || !std::isfinite(height) || width <= 0.0 || height <= 0.0) {
@@ -338,8 +425,8 @@ bool LLMComplexItem::_buildNativeSurvey(const QJsonObject& params, QString& erro
     }
     const double spacing  = params.value(QStringLiteral("spacing")).toDouble(30.0);
     const double angle    = params.value(QStringLiteral("angle")).toDouble(0.0);
-    if (!std::isfinite(spacing) || spacing <= 0.0 || !std::isfinite(angle)) {
-        errorString = tr("Survey spacing must be positive and angle must be finite.");
+    if (!std::isfinite(spacing) || spacing <= 0.0 || !std::isfinite(angle) || std::hypot(width, height) / spacing > 500) {
+        errorString = tr("测区角度或间距无效，或预计测线超过 500 条。");
         return false;
     }
     // Survey is a native QGC item and must keep its own default altitude.
@@ -422,6 +509,24 @@ bool LLMComplexItem::_buildNativeSurvey(const QJsonObject& params, QString& erro
     return true;
 }
 
+bool LLMComplexItem::offlineVoice() const
+{
+    return _voiceStrategy->offline();
+}
+
+bool LLMComplexItem::offlineVoiceAvailable() const
+{
+    return _voiceStrategy->localModelAvailable();
+}
+
+void LLMComplexItem::setOfflineVoice(bool offline)
+{
+    if (offlineVoice() == offline) return;
+    cancelVoiceInput();
+    _voiceStrategy->setOffline(offline);
+    emit offlineVoiceChanged();
+}
+
 QString LLMComplexItem::voiceStatusText() const
 {
     return _voiceStrategy ? _voiceStrategy->statusText() : QString();
@@ -445,7 +550,6 @@ void LLMComplexItem::reviewSafety()
     switch (_planMode) {
     case Voice:  modeName = QStringLiteral("Voice");  break;
     case Spiral: modeName = QStringLiteral("Spiral"); break;
-    case Fom:    modeName = QStringLiteral("FOM");    break;
     case Custom: modeName = QStringLiteral("Custom"); break;
     case Square: modeName = QStringLiteral("Square"); break;
     default:     modeName = QStringLiteral("?");      break;
@@ -453,7 +557,19 @@ void LLMComplexItem::reviewSafety()
 
     QString paramsJson;
     if (_activeStrategy != nullptr) {
-        paramsJson = QString::fromUtf8(QJsonDocument(_activeStrategy->saveParams())
+        auto params = _activeStrategy->saveParams();
+        if (_planMode == Spiral) {
+            params["output"] = _spiralOutputMode == SpiralLoiterTurns ? "Loiter" :
+                                spiralSplineAvailable() ? "Spline" : "Sampled waypoints";
+            if (wingSpiral()) {
+                params.remove("flightSpeed");
+                params.remove("maxBankAngle");
+                params["wingCruise"] = true;
+                params["endHoverSeconds"] = (_hoverAtEnd && _spiralOutputMode == SpiralLoiterTurns) ? 5 : 0;
+                params["vtolTransitions"] = vtolSpiral() && _transitionLoiter && _spiralOutputMode == SpiralLoiterTurns;
+            }
+        }
+        paramsJson = QString::fromUtf8(QJsonDocument(params)
                                        .toJson(QJsonDocument::Compact));
     }
 
@@ -491,8 +607,33 @@ void LLMComplexItem::reviewSafety()
     emit safetyReviewChanged();
 }
 
+void LLMComplexItem::cancelVoiceInput()
+{
+    _draftMode.clear();
+    _voiceStrategy->cancelInput();
+}
+
+QString LLMComplexItem::confirmDraft(const QVariantMap& parameters)
+{
+    if (_planMode != Voice || _draftMode.isEmpty() || !_coordinate.isValid()) {
+        return tr("请重新预览航线");
+    }
+    for (const auto& value : parameters) {
+        if (value.isNull() || (value.typeId() == QMetaType::Double && !std::isfinite(value.toDouble()))) {
+            return tr("请填写有效参数");
+        }
+    }
+    const auto params = QJsonObject::fromVariantMap(parameters);
+    QString error;
+    if (!applyMissionIntent({{"planMode", _draftMode}, {"params", params}}, error)) return error;
+    _draftMode.clear();
+    return {};
+}
+
 void LLMComplexItem::sendToLLM(const QString& text)
 {
+    if (_planMode != Voice) return;
+    cancelVoiceInput();
     if (_voiceStrategy != nullptr) {
         _voiceStrategy->sendToLLM(text);
     }
@@ -500,6 +641,8 @@ void LLMComplexItem::sendToLLM(const QString& text)
 
 void LLMComplexItem::startVoiceRecording()
 {
+    if (_planMode != Voice) return;
+    cancelVoiceInput();
     if (_voiceStrategy != nullptr) {
         _voiceStrategy->startRecording();
     }
@@ -512,19 +655,41 @@ void LLMComplexItem::stopVoiceRecording()
     }
 }
 
+QList<QGeoCoordinate> LLMComplexItem::_plannedPath() const
+{
+    if (_planMode == Spiral && _spiralOutputMode == SpiralSpline && wingSpiral()
+        && _spiralStrategy && !_spiralStrategy->wingPath().isEmpty()) {
+        return _spiralStrategy->wingPath();
+    }
+    return _activeStrategy ? _activeStrategy->path() : QList<QGeoCoordinate>{};
+}
+
 QVariantList LLMComplexItem::path() const
 {
     QVariantList result;
     if (_activeStrategy == nullptr) {
         return result;
     }
-    QList<QGeoCoordinate> pts = _activeStrategy->path();
+    QList<QGeoCoordinate> pts = _plannedPath();
     qCDebug(LLMComplexItemLog) << "path() called, points:" << pts.size();
     result.reserve(pts.size());
     for (const QGeoCoordinate& pt : pts) {
         result.append(QVariant::fromValue(pt));
     }
     return result;
+}
+
+QVariantList LLMComplexItem::loiterGuides() const
+{
+    QVariantList guides;
+    if (_planMode == Spiral && _spiralOutputMode == SpiralLoiterTurns && wingSpiral()) {
+        const auto arcs = _spiralStrategy->arcSegments();
+        for (int i = 0; i < arcs.size(); ++i) {
+            if (qAbs(arcs.at(i).sweepAngleDeg - 180.0) > 1e-6) return {};
+            guides.append(QVariant::fromValue(SpiralMissionItemBuilder::exitGuide(arcs.at(i), i)));
+        }
+    }
+    return guides;
 }
 
 QVariantList LLMComplexItem::arcBoundaryPath() const
@@ -550,7 +715,12 @@ int LLMComplexItem::waypointCount() const
 double LLMComplexItem::estimatedFlightTime()
 {
     if (_planMode == Spiral && _spiralStrategy != nullptr) {
-        return _spiralStrategy->estimatedFlightTime();
+        const double dwell = _hoverAtEnd && _spiralOutputMode == SpiralLoiterTurns ? 5.0 : 0.0;
+        if (wingSpiral()) {
+            const double cruise = _controllerVehicle->defaultCruiseSpeed();
+            return dwell + (cruise > 0.0 ? complexDistance() / cruise : 0.0);
+        }
+        return dwell + _spiralStrategy->estimatedFlightTime();
     }
     double dist = complexDistance();
     double speed = specifiedFlightSpeed();
@@ -603,7 +773,7 @@ QGeoCoordinate LLMComplexItem::coordinate() const
 QGeoCoordinate LLMComplexItem::entryCoordinate() const
 {
     if (_activeStrategy != nullptr) {
-        const QList<QGeoCoordinate> points = _activeStrategy->path();
+        const QList<QGeoCoordinate> points = _plannedPath();
         if (!points.isEmpty()) {
             return points.first();
         }
@@ -613,8 +783,13 @@ QGeoCoordinate LLMComplexItem::entryCoordinate() const
 
 QGeoCoordinate LLMComplexItem::exitCoordinate() const
 {
+    if (_planMode == Spiral && _spiralOutputMode == SpiralLoiterTurns && wingSpiral()
+        && !(vtolSpiral() && _transitionLoiter)) {
+        const auto arcs = _spiralStrategy->arcSegments();
+        if (!arcs.isEmpty()) return SpiralMissionItemBuilder::exitGuide(arcs.last(), arcs.size() - 1);
+    }
     if (_activeStrategy != nullptr) {
-        const QList<QGeoCoordinate> points = _activeStrategy->path();
+        const QList<QGeoCoordinate> points = _plannedPath();
         if (!points.isEmpty()) {
             return points.last();
         }
@@ -627,7 +802,7 @@ bool LLMComplexItem::exitCoordinateSameAsEntry() const
     if (_activeStrategy == nullptr) {
         return true;
     }
-    const QList<QGeoCoordinate> points = _activeStrategy->path();
+    const QList<QGeoCoordinate> points = _plannedPath();
     return points.size() < 2 || points.first().distanceTo(points.last()) < 0.1;
 }
 
@@ -659,6 +834,9 @@ double LLMComplexItem::amslEntryAlt() const
 
 double LLMComplexItem::specifiedFlightSpeed()
 {
+    if (_planMode == Spiral) {
+        return wingSpiral() ? std::numeric_limits<double>::quiet_NaN() : spiralSafeEntrySpeed();
+    }
     return _activeStrategy ? _activeStrategy->specifiedFlightSpeed()
                            : std::numeric_limits<double>::quiet_NaN();
 }
@@ -669,10 +847,9 @@ QList<MissionItem*> LLMComplexItem::_generateStrategyItems(double relAlt, MAV_FR
         return {};
     }
     if (_planMode == Spiral && _spiralStrategy != nullptr) {
-        const bool loiterTurns = (_spiralOutputMode == SpiralLoiterTurns) ||
-                                 (_controllerVehicle != nullptr && !_controllerVehicle->multiRotor());
-        const bool vtol = _controllerVehicle != nullptr && _controllerVehicle->vtol();
-        return SpiralMissionItemBuilder::build(*_spiralStrategy, loiterTurns, vtol,
+        const bool loiterTurns = _spiralOutputMode == SpiralLoiterTurns;
+        const SpiralMissionItemBuilder::Profile profile{wingSpiral(), spiralSplineAvailable(), vtolSpiral() && _transitionLoiter, _hoverAtEnd};
+        return SpiralMissionItemBuilder::build(*_spiralStrategy, loiterTurns, profile,
                                                relAlt, frame, parent);
     }
     return const_cast<LLMPlanStrategy*>(_activeStrategy)->missionItems(relAlt, frame, parent);
@@ -684,10 +861,9 @@ int LLMComplexItem::_generatedStrategyItemCount() const
         return 0;
     }
     if (_planMode == Spiral && _spiralStrategy != nullptr) {
-        const bool loiterTurns = (_spiralOutputMode == SpiralLoiterTurns) ||
-                                 (_controllerVehicle != nullptr && !_controllerVehicle->multiRotor());
-        const bool vtol = _controllerVehicle != nullptr && _controllerVehicle->vtol();
-        return SpiralMissionItemBuilder::itemCount(*_spiralStrategy, loiterTurns, vtol);
+        const bool loiterTurns = _spiralOutputMode == SpiralLoiterTurns;
+        const SpiralMissionItemBuilder::Profile profile{wingSpiral(), spiralSplineAvailable(), vtolSpiral() && _transitionLoiter, _hoverAtEnd};
+        return SpiralMissionItemBuilder::itemCount(*_spiralStrategy, loiterTurns, profile);
     }
     return _activeStrategy->lastSequenceNumber();
 }
@@ -698,7 +874,7 @@ int LLMComplexItem::lastSequenceNumber() const
         return _sequenceNumber;
     }
     int count = _generatedStrategyItemCount();
-    const double specifiedSpeed = _activeStrategy->specifiedFlightSpeed();
+    const double specifiedSpeed = (_planMode == Spiral && wingSpiral()) ? 0.0 : _activeStrategy->specifiedFlightSpeed();
     if (std::isfinite(specifiedSpeed) && specifiedSpeed > 0.0 && _controllerVehicle != nullptr) {
         // appendMissionItems always restores a finite default/fallback speed.
         ++count;
@@ -765,7 +941,7 @@ void LLMComplexItem::appendMissionItems(QList<MissionItem*>& items, QObject* mis
         }
         const bool navigationItem = item->command() == MAV_CMD_NAV_WAYPOINT ||
                                     item->command() == MAV_CMD_NAV_SPLINE_WAYPOINT ||
-                                    item->command() == MAV_CMD_NAV_LOITER_TURNS;
+                                    item->command() == MAV_CMD_NAV_LOITER_TURNS || item->command() == MAV_CMD_NAV_LOITER_TIME;
         if (navigationItem &&
                 (!std::isfinite(item->param5()) || !std::isfinite(item->param6()) ||
                  !std::isfinite(item->param7()) ||
@@ -807,10 +983,10 @@ void LLMComplexItem::appendMissionItems(QList<MissionItem*>& items, QObject* mis
     }
 
     // Restore the vehicle's default mission speed after this complex item. MAV_CMD_DO_CHANGE_SPEED
-    // is mission-stateful: without this, Spiral/FOM/Square speeds leak into following Survey/Sketch
+    // is mission-stateful: without this, Spiral/Square speeds leak into following Survey/Sketch
     // items. This is intentionally a mission item (not WPNAV_* PARAM_SET), so it is local to the
     // uploaded mission and does not alter vehicle-global parameters.
-    const double specifiedSpeed = _activeStrategy->specifiedFlightSpeed();
+    const double specifiedSpeed = (_planMode == Spiral && wingSpiral()) ? 0.0 : _activeStrategy->specifiedFlightSpeed();
     if (std::isfinite(specifiedSpeed) && specifiedSpeed > 0.0 && _controllerVehicle != nullptr) {
         double restoreSpeed = (_controllerVehicle->multiRotor() || _controllerVehicle->vtol())
                             ? _controllerVehicle->defaultHoverSpeed()
@@ -835,7 +1011,7 @@ void LLMComplexItem::appendMissionItems(QList<MissionItem*>& items, QObject* mis
     if (!std::isfinite(amslAlt)) {
         amslAlt = 0.0;
     }
-    QList<QGeoCoordinate> pts = _activeStrategy->path();
+    QList<QGeoCoordinate> pts = _plannedPath();
     for (int i = 1; i < pts.size(); ++i) {
         _appendFlightPathSegment(FlightPathSegment::SegmentTypeGeneric,
                                   pts[i-1], amslAlt, pts[i], amslAlt);
@@ -887,7 +1063,7 @@ bool LLMComplexItem::validateMissionOutput() const
         }
         const int command = item->command();
         if (command == MAV_CMD_NAV_WAYPOINT || command == MAV_CMD_NAV_SPLINE_WAYPOINT ||
-                command == MAV_CMD_NAV_LOITER_TURNS) {
+                command == MAV_CMD_NAV_LOITER_TURNS || command == MAV_CMD_NAV_LOITER_TIME) {
             if (item->frame() != frame || !std::isfinite(item->param7()) ||
                     !std::isfinite(item->param5()) || !std::isfinite(item->param6()) ||
                     !QGeoCoordinate(item->param5(), item->param6()).isValid()) {
@@ -921,11 +1097,18 @@ bool LLMComplexItem::validateMissionOutput() const
 
 VisualMissionItem::ReadyForSaveState LLMComplexItem::readyForSaveState() const
 {
-    if (_activeStrategy == nullptr || _activeStrategy->path().size() < 2) {
+    if (_activeStrategy == nullptr || _plannedPath().size() < 2) {
         return NotReadyForSaveData;
     }
-    if (_planMode == Spiral && spiralOutputMode() == SpiralSpline && !spiralSplineAvailable()) {
-        return NotReadyForSaveData;
+    if (_planMode == Spiral && _generatedStrategyItemCount() == 0) return NotReadyForSaveData;
+    if (_planMode == Spiral && _controllerVehicle) {
+        const auto commands = _controllerVehicle->firmwarePlugin()->supportedMissionCommands(_controllerVehicle->vehicleClass());
+        if (!commands.isEmpty() && spiralOutputMode() == SpiralLoiterTurns &&
+            (!commands.contains(MAV_CMD_NAV_LOITER_TURNS) ||
+             (vtolSpiral() && _hoverAtEnd && !commands.contains(MAV_CMD_NAV_LOITER_TIME)) ||
+             (vtolSpiral() && _transitionLoiter && !commands.contains(MAV_CMD_DO_VTOL_TRANSITION)))) {
+            return NotReadyForSaveData;
+        }
     }
     if (_planMode == Spiral && spiralOutputMode() == SpiralLoiterTurns && _spiralStrategy != nullptr) {
         const double turns = _spiralStrategy->turns()->rawValue().toDouble();
@@ -943,7 +1126,7 @@ VisualMissionItem::ReadyForSaveState LLMComplexItem::readyForSaveState() const
             (mode != 0.0 && mode != 1.0 && mode != 2.0)) {
         return NotReadyForSaveData;
     }
-    for (const QGeoCoordinate& point : _activeStrategy->path()) {
+    for (const QGeoCoordinate& point : _plannedPath()) {
         if (!point.isValid() ||
                 !std::isfinite(point.latitude()) ||
                 !std::isfinite(point.longitude())) {
@@ -958,7 +1141,7 @@ double LLMComplexItem::greatestDistanceTo(const QGeoCoordinate& other) const
     if (_activeStrategy == nullptr) {
         return 0.0;
     }
-    QList<QGeoCoordinate> pts = _activeStrategy->path();
+    QList<QGeoCoordinate> pts = _plannedPath();
     double maxDist = 0.0;
     for (const QGeoCoordinate& pt : pts) {
         double d = pt.distanceTo(other);
@@ -978,6 +1161,8 @@ void LLMComplexItem::save(QJsonArray& missionItems)
     obj[QStringLiteral("version")]         = 1;
     obj[QStringLiteral("planMode")]        = _planMode;
     obj[QStringLiteral("spiralOutputMode")] = spiralOutputMode();
+    obj[QStringLiteral("hoverAtEnd")] = _hoverAtEnd;
+    obj[QStringLiteral("transitionLoiter")] = _transitionLoiter;
 
     QJsonObject centerObj;
     centerObj[QStringLiteral("lat")]       = _coordinate.latitude();
@@ -1001,6 +1186,9 @@ bool LLMComplexItem::load(const QJsonObject& complexObject, int sequenceNumber, 
         { "center",   QJsonValue::Object, true },
         { "version",  QJsonValue::Double, true },
         { "spiralOutputMode", QJsonValue::Double, false },
+        { "hoverAtEnd", QJsonValue::Bool, false },
+        { "transitionLoiter", QJsonValue::Bool, false },
+        { "strategyParams", QJsonValue::Object, false },
     };
     if (!JsonParsing::validateKeys(complexObject, keyInfoList, errorString)) {
         return false;
@@ -1012,35 +1200,44 @@ bool LLMComplexItem::load(const QJsonObject& complexObject, int sequenceNumber, 
         return false;
     }
 
-    int planMode = complexObject[QStringLiteral("planMode")].toInt();
+    int planMode = complexObject[QStringLiteral("planMode")].toInt(-1);
+    if (planMode == 2) {
+        errorString = tr("该计划包含已停用的 FOM 航段，请先替换此航段。");
+        return false;
+    }
     if (planMode < Voice || planMode > Square) {
         errorString = tr("Unknown LLM planMode: %1").arg(planMode);
         return false;
     }
 
     QJsonObject centerObj = complexObject[QStringLiteral("center")].toObject();
+    if (!centerObj.value("lat").isDouble() || !centerObj.value("lon").isDouble() ||
+            !QGeoCoordinate(centerObj.value("lat").toDouble(), centerObj.value("lon").toDouble()).isValid()) {
+        errorString = tr("无效的航线中心");
+        return false;
+    }
     _coordinate = QGeoCoordinate(centerObj[QStringLiteral("lat")].toDouble(),
                                   centerObj[QStringLiteral("lon")].toDouble(),
                                   centerObj[QStringLiteral("alt")].toDouble());
 
     // Activate the saved planMode (but don't emit unnecessary signals during load)
+    cancelVoiceInput();
     _disconnectStrategy(_activeStrategy);
     _planMode = planMode;
     _activateStrategy(planMode);
     _connectStrategy(_activeStrategy);
 
-    // Old plans have no spiralOutputMode. Keep their legacy spline behaviour
-    // on multi-rotors; VTOL/fixed-wing must use native loiter segments.
-    _spiralOutputMode = SpiralSpline;
-    if (complexObject.contains(QStringLiteral("spiralOutputMode"))) {
-        const int savedMode = complexObject[QStringLiteral("spiralOutputMode")].toInt();
-        if (savedMode == SpiralSpline || savedMode == SpiralLoiterTurns) {
-            _spiralOutputMode = savedMode;
-        }
+    const auto savedMode = complexObject.value(QStringLiteral("spiralOutputMode"));
+    _spiralOutputMode = savedMode.isUndefined() ? (wingSpiral() ? SpiralLoiterTurns : SpiralSpline)
+                                                : savedMode.toInt(-1);
+    if (_spiralOutputMode != SpiralSpline && _spiralOutputMode != SpiralLoiterTurns) {
+        errorString = tr("无效的螺旋输出方式");
+        return false;
     }
-    if (!spiralSplineAvailable()) {
-        _spiralOutputMode = SpiralLoiterTurns;
-    }
+    // Existing QuadPlane Loiter plans included explicit transitions. New plans opt in.
+    _hoverAtEnd = complexObject.value(QStringLiteral("hoverAtEnd")).toBool(false);
+    _transitionLoiter = complexObject.value(QStringLiteral("transitionLoiter")).toBool(
+        vtolSpiral() && planMode == Spiral && _spiralOutputMode == SpiralLoiterTurns);
 
     // Restore strategy params
     if (complexObject.contains(QStringLiteral("strategyParams"))) {
@@ -1064,7 +1261,8 @@ bool LLMComplexItem::load(const QJsonObject& complexObject, int sequenceNumber, 
 
 void LLMComplexItem::_rebuildPath()
 {
-    if (_activeStrategy != nullptr && _coordinate.isValid()) {
+    // Spiral Facts already rebuilt the geometry before this slot runs.
+    if (_activeStrategy != nullptr && _activeStrategy != _spiralStrategy && _coordinate.isValid()) {
         _activeStrategy->recomputeGeometry(_coordinate);
     }
     _updateSurveyAreaPolygon();
@@ -1078,7 +1276,7 @@ void LLMComplexItem::_updateSurveyAreaPolygon()
     if (_polygonChanging || !_coordinate.isValid() || _activeStrategy == nullptr) { return; }
 
     double outerR = 0.0;
-    QList<QGeoCoordinate> pts = _activeStrategy->path();
+    QList<QGeoCoordinate> pts = _plannedPath();
     for (const QGeoCoordinate& pt : pts) {
         double d = _coordinate.distanceTo(pt);
         if (std::isfinite(d) && d > outerR) { outerR = d; }
@@ -1140,36 +1338,17 @@ void LLMComplexItem::_onPolygonResized()
     bool centerMoved = (newCenter.distanceTo(_coordinate) > 0.5);
     SpiralPlanStrategy* spiral = qobject_cast<SpiralPlanStrategy*>(_activeStrategy);
     if (spiral != nullptr) {
-        // A pure translate (regular box) must NOT change size. Only a corner drag
-        // (irregular) resizes — and then turns is recovered with the CORRECT inverse
-        // of outerR = rInner + spacing·turns, i.e. turns = (outerR − rInner)/spacing
-        // (the old newR/spacing − 1 assumed rInner == spacing and shrank on every drag).
+        // Snap a corner drag to a half turn. The outer edge includes the
+        // alternating arc centre offset of one quarter of the spacing.
         if (!irregular && !centerMoved) { return; }
 
         _coordinate = newCenter;
         _polygonChanging = true;
         if (irregular) {
             double spacing = qMax(1.0, spiral->spacing()->rawValue().toDouble());
-            double rInner  = qMax(spiral->startRadius()->rawValue().toDouble(), 3.0);
-            double newTurns = qMax(0.5, (newR - rInner) / spacing);
+            double rInner = spiral->firstArcRadius();
+            double newTurns = qBound(0.5, qRound(2.0 * (newR - rInner) / spacing + 0.5) * 0.5, 50.0);
             spiral->turns()->setRawValue(newTurns);
-        }
-        _activeStrategy->recomputeGeometry(_coordinate);
-        _polygonChanging = false;
-        _updateSurveyAreaPolygon();
-    }
-
-    FomPlanStrategy* fom = qobject_cast<FomPlanStrategy*>(_activeStrategy);
-    if (fom != nullptr) {
-        // Square: corner distance from centre R = (L/2)·√2 → L = R·√2.
-        double newSide = newR * 1.41421356;
-        double oldSide = fom->sideLength()->rawValue().toDouble();
-        bool sizeChanged = (qAbs(oldSide - newSide) >= 0.5);
-        if (!centerMoved && !sizeChanged) { return; }
-        _coordinate = newCenter;
-        _polygonChanging = true;
-        if (sizeChanged) {
-            fom->sideLength()->setRawValue(newSide);
         }
         _activeStrategy->recomputeGeometry(_coordinate);
         _polygonChanging = false;

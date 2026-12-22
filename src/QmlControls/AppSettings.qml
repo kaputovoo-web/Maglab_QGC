@@ -183,32 +183,33 @@ Rectangle {
                 name: qsTr("Survey Settings"),
                 nameKey: "Survey Communication",
                 url: "qrc:/maglab/SurveySettingsPage.qml",
-                iconUrl: "qrc:/maglab/heu.svg"
+                iconUrl: "qrc:/maglab/Images/Survey.svg"
             })
             settingsPagesModel.append({
-                name: qsTr("Camera Snapshot and Recording"),
+                name: qsTr("拍照与录像"),
                 nameKey: "Camera Snapshot and Recording",
                 url: "qrc:/maglab/MediaCapturePage.qml",
-                iconUrl: "qrc:/maglab/heu.svg"
+                iconUrl: "qrc:/maglab/Images/Capture.svg"
             })
             settingsPagesModel.append({
                 name: qsTr("Mission Records & Archive"),
                 nameKey: "Mission Archive",
                 url: "qrc:/maglab/MissionArchivePanel.qml",
-                iconUrl: "qrc:/maglab/heu.svg"
+                iconUrl: "qrc:/maglab/Images/Archive.svg"
             })
             settingsPagesModel.append({
-                name: qsTr("Maglab Diagnostics"),
+                name: qsTr("MagLab 诊断"),
                 nameKey: "Maglab Diagnostics",
                 url: "qrc:/maglab/DiagnosticPage.qml",
-                iconUrl: "qrc:/maglab/heu.svg"
+                iconUrl: "qrc:/maglab/Images/Pulse.svg"
             })
         }
         // Find and select the default page
-        var targetUrl = globals.commingFromRIDIndicator
+        const hasGlobals = typeof globals !== "undefined"
+        var targetUrl = hasGlobals && globals.commingFromRIDIndicator
             ? "qrc:/qml/QGroundControl/AppSettings/RemoteIDSettings.qml"
             : "qrc:/qml/QGroundControl/AppSettings/GeneralSettings.qml"
-        globals.commingFromRIDIndicator = false
+        if (hasGlobals) globals.commingFromRIDIndicator = false
 
         for (var i = 0; i < settingsPagesModel.count; i++) {
             var entry = settingsPagesModel.get(i)
@@ -236,7 +237,7 @@ Rectangle {
 
     ColumnLayout {
         id:                 leftPanel
-        width:              Math.max(buttonColumn.implicitWidth + _horizontalMargin, ScreenTools.defaultFontPixelWidth * 22)
+        width:              Math.min(parent.width * 0.39, Math.max(226, Math.min(320, _defaultTextWidth * 31)))
         anchors.topMargin:  _verticalMargin
         anchors.top:        parent.top
         anchors.bottom:     parent.bottom
@@ -257,6 +258,7 @@ Rectangle {
 
         QGCFlickable {
             id:                 buttonList
+            indicatorColor:     settingsView._muted
             objectName:         "settings_buttonList"
             Layout.fillWidth:   true
             Layout.fillHeight:  true
@@ -264,160 +266,154 @@ Rectangle {
             flickableDirection:  Flickable.VerticalFlick
             clip:               true
 
-        ColumnLayout {
-            id:         buttonColumn
-            width:      buttonList.width
-            spacing:    0
+            ColumnLayout {
+                id:         buttonColumn
+                width:      buttonList.width
+                spacing:    3
 
-            Repeater {
-                id:     buttonRepeater
-                model:  settingsPagesModel
+                Repeater {
+                    id:     buttonRepeater
+                    model:  settingsPagesModel
 
-                ColumnLayout {
-                    id:     pageColumn
-                    spacing: 0
-                    Layout.fillWidth: true
-
-                    required property int index
-                    required property var model
-
-                    property string pageName:    model.name ?? ""
-                    property string pageUrl:     model.url ?? ""
-                    property string pageIconUrl: model.iconUrl ?? ""
-                    property var    pageVisible: model.pageVisible ?? function() { return true }
-                    property var    pageSections: pageVisible() ? settingsView._pageSections(model) : []
-                    property var    visiblePageSections: pageSections.filter(function(section) {
-                        return section.visible
-                    })
-                    property bool pageAvailable: pageVisible() &&
-                                                 (pageSections.length === 0 || visiblePageSections.length > 0)
-                    property bool isSelected: settingsView._selectedPageIndex === index
-                    property bool hasMultipleSections: visiblePageSections.length > 1
-                    property bool isSearching: settingsView._searchQuery.trim() !== ""
-                    property bool matchesSearch: pageAvailable && settingsView._pageMatchesSearch(index)
-                    property bool isExpanded: hasMultipleSections && (isSearching ? matchesSearch : settingsView._isExpanded(index))
-
-                    onPageSectionsChanged: {
-                        let sections = pageSections ?? []
-                        let visibleCount = sections.filter(function(section) { return section.visible }).length
-                        if (isSelected && pageAvailable && settingsView._selectedSectionIndex !== -1 &&
-                                (visibleCount <= 1 ||
-                                 !settingsView._sectionAvailable(sections, settingsView._selectedSectionIndex))) {
-                            settingsView._navigateTo(index, -1)
-                        }
-                    }
-
-                    onPageAvailableChanged: {
-                        if (isSelected && !pageAvailable) {
-                            settingsView._navigateToFirstAvailablePage()
-                        }
-                    }
-
-                    visible: {
-                        if (pageName === "Divider") return settingsView._dividerVisible(index)
-                        if (!pageAvailable) return false
-                        if (isSearching) return matchesSearch
-                        return true
-                    }
-
-                    SidebarDivider {
-                        objectName: pageName === "Divider" ? "settingsDivider_" + index : ""
-                        visible:    pageName === "Divider"
-                    }
-
-                    // Page button
-                    SettingsButton {
+                    ColumnLayout {
+                        id:     pageColumn
+                        spacing: 0
                         Layout.fillWidth: true
-                        objectName:    "settingsButton_" + (model.nameKey ?? pageName)
-                        text:          pageName
-                        icon.source:   pageIconUrl
-                        expandable:    hasMultipleSections
-                        expanded:      isExpanded
-                        checked:       isSelected && settingsView._selectedSectionIndex === -1
-                        visible:       pageName !== "Divider" && pageAvailable
 
-                        onClicked: {
-                            if (mainWindow.allowViewSwitch()) {
+                        required property int index
+                        required property var model
+
+                        property string pageName:    model.name ?? ""
+                        property string pageUrl:     model.url ?? ""
+                        property string pageIconUrl: model.iconUrl ?? ""
+                        property var    pageVisible: model.pageVisible ?? function() { return true }
+                        property var    pageSections: pageVisible() ? settingsView._pageSections(model) : []
+                        property var    visiblePageSections: pageSections.filter(function(section) {
+                            return section.visible
+                        })
+                        property bool pageAvailable: pageVisible() &&
+                                                     (pageSections.length === 0 || visiblePageSections.length > 0)
+                        property bool isSelected: settingsView._selectedPageIndex === index
+                        property bool hasMultipleSections: visiblePageSections.length > 1
+                        property bool isSearching: settingsView._searchQuery.trim() !== ""
+                        property bool matchesSearch: pageAvailable && settingsView._pageMatchesSearch(index)
+                        property bool isExpanded: hasMultipleSections && (isSearching ? matchesSearch : settingsView._isExpanded(index))
+
+                        onPageSectionsChanged: {
+                            let sections = pageSections ?? []
+                            let visibleCount = sections.filter(function(section) { return section.visible }).length
+                            if (isSelected && pageAvailable && settingsView._selectedSectionIndex !== -1 &&
+                                    (visibleCount <= 1 ||
+                                     !settingsView._sectionAvailable(sections, settingsView._selectedSectionIndex))) {
                                 settingsView._navigateTo(index, -1)
-                                if (hasMultipleSections) {
-                                    // Toggle expand/collapse when re-clicking the same page
-                                    if (isSelected && isExpanded) {
-                                        settingsView._setExpanded(index, false)
-                                    } else if (!isExpanded) {
-                                        settingsView._setExpanded(index, true)
+                            }
+                        }
+
+                        onPageAvailableChanged: {
+                            if (isSelected && !pageAvailable) {
+                                settingsView._navigateToFirstAvailablePage()
+                            }
+                        }
+
+                        visible: {
+                            if (pageName === "Divider") return settingsView._dividerVisible(index)
+                            if (!pageAvailable) return false
+                            if (isSearching) return matchesSearch
+                            return true
+                        }
+
+                        SidebarDivider {
+                            lineColor: settingsView._border
+                            Layout.leftMargin: 12
+                            Layout.rightMargin: 12
+                            objectName: pageName === "Divider" ? "settingsDivider_" + index : ""
+                            visible:    pageName === "Divider"
+                        }
+
+                        // Page button
+                        SettingsButton {
+                            Layout.fillWidth: true
+                            objectName:    "settingsButton_" + (model.nameKey ?? pageName)
+                            text:          pageName
+                            icon.source:   pageIconUrl
+                            expandable:    hasMultipleSections
+                            expanded:      isExpanded
+                            checked:       isSelected && settingsView._selectedSectionIndex === -1
+                            visible:       pageName !== "Divider" && pageAvailable
+
+                            onClicked: {
+                                if (mainWindow.allowViewSwitch()) {
+                                    settingsView._navigateTo(index, -1)
+                                    if (hasMultipleSections) {
+                                        // Toggle expand/collapse when re-clicking the same page
+                                        if (isSelected && isExpanded) {
+                                            settingsView._setExpanded(index, false)
+                                        } else if (!isExpanded) {
+                                            settingsView._setExpanded(index, true)
+                                        }
                                     }
+                                }
+                            }
+
+                            onToggleExpand: {
+                                if (!mainWindow.allowViewSwitch()) {
+                                    return
+                                }
+                                var expanding = !isExpanded
+                                settingsView._setExpanded(index, expanding)
+                                if (!expanding && isSelected) {
+                                    settingsView._navigateTo(index, -1)
                                 }
                             }
                         }
 
-                        onToggleExpand: {
-                            if (!mainWindow.allowViewSwitch()) {
-                                return
-                            }
-                            var expanding = !isExpanded
-                            settingsView._setExpanded(index, expanding)
-                            if (!expanding && isSelected) {
-                                settingsView._navigateTo(index, -1)
-                            }
-                        }
-                    }
+                        // Section sub-items (indented, shown when page is expanded)
+                        Repeater {
+                            model: isExpanded ? visiblePageSections : []
 
-                    // Section sub-items (indented, shown when page is expanded)
-                    Repeater {
-                        model: isExpanded ? visiblePageSections : []
+                            Button {
+                                id:             sectionBtn
+                                Layout.fillWidth: true
+                                padding:        ScreenTools.defaultFontPixelWidth * 0.75
+                                leftPadding:    ScreenTools.defaultFontPixelWidth * 3
+                                hoverEnabled:   !ScreenTools.isMobile
 
-                        Button {
-                            id:             sectionBtn
-                            Layout.fillWidth: true
-                            padding:        ScreenTools.defaultFontPixelWidth * 0.75
-                            leftPadding:    ScreenTools.defaultFontPixelWidth * 3
-                            hoverEnabled:   !ScreenTools.isMobile
+                                property int sectionIndex: modelData.index
+                                property bool sectionChecked: pageColumn.isSelected && settingsView._selectedSectionIndex === sectionIndex
+                                property bool sectionMatchesSearch: {
+                                    if (!pageColumn.isSearching) return true
+                                    var matches = settingsView._matchingSections(pageColumn.index)
+                                    return matches.indexOf(sectionIndex) !== -1
+                                }
+                                property color textColor: sectionChecked || pressed ? "#007B86" : "#50667A"
+                                visible: sectionMatchesSearch
 
-                            property int sectionIndex: modelData.index
-                            property bool sectionChecked: pageColumn.isSelected && settingsView._selectedSectionIndex === sectionIndex
-                            property bool sectionMatchesSearch: {
-                                if (!pageColumn.isSearching) return true
-                                var matches = settingsView._matchingSections(pageColumn.index)
-                                return matches.indexOf(sectionIndex) !== -1
-                            }
-                            property color textColor: sectionChecked || pressed ? qgcPal.buttonHighlightText : qgcPal.buttonText
-                            visible: sectionMatchesSearch
+                                background: Rectangle {
+                                    color: sectionBtn.sectionChecked || sectionBtn.pressed ? "#E7F6F8" : sectionBtn.enabled && sectionBtn.hovered ? "#F1F5F9" : "transparent"
+                                    radius:  ScreenTools.defaultFontPixelWidth / 2
+                                }
 
-                            background: Rectangle {
-                                color:   qgcPal.buttonHighlight
-                                opacity: sectionBtn.sectionChecked || sectionBtn.pressed ? 1 : sectionBtn.enabled && sectionBtn.hovered ? 0.2 : 0
-                                radius:  ScreenTools.defaultFontPixelWidth / 2
-                            }
+                                contentItem: QGCLabel {
+                                    text:  modelData.name
+                                    color: sectionBtn.textColor
+                                    elide: Text.ElideRight
+                                    font.weight: sectionBtn.sectionChecked ? Font.DemiBold : Font.Normal
+                                    font.pointSize: ScreenTools.defaultFontPointSize * 0.95
+                                    horizontalAlignment: Text.AlignLeft
+                                }
 
-                            contentItem: QGCLabel {
-                                text:  modelData.name
-                                color: sectionBtn.textColor
-                                font.pointSize: ScreenTools.defaultFontPointSize * 0.9
-                                horizontalAlignment: Text.AlignLeft
-                            }
-
-                            onClicked: {
-                                if (mainWindow.allowViewSwitch()) {
-                                    settingsView._navigateTo(pageColumn.index, sectionIndex)
+                                onClicked: {
+                                    if (mainWindow.allowViewSwitch()) {
+                                        settingsView._navigateTo(pageColumn.index, sectionIndex)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        Image {
-            Layout.preferredWidth: Math.min(180, leftPanel.width - 24)
-            Layout.preferredHeight: width / 6.8
-            Layout.alignment: Qt.AlignHCenter
-            Layout.bottomMargin: 8
-            source: "qrc:/maglab/xunxun.png"
-            fillMode: Image.PreserveAspectFit
-            opacity: 0.48
-            smooth: true
         }
-    }
     }
 
     Rectangle {

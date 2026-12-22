@@ -24,7 +24,7 @@ ToolStripActionList {
         ToolStripAction {
             objectName: "flyToolStrip_missionReplaceButton"
             text: qsTr("航线更新")
-            iconSource: "/res/waypoint.svg"
+            iconSource: "qrc:/maglab/Images/RouteSync.svg"
             groupStart: true
             visible: QGroundControl.corePlugin.maglabModulesEnabled
             onTriggered: _root.displayMissionReplace()
@@ -32,8 +32,7 @@ ToolStripActionList {
         ToolStripAction {
             objectName: "flyToolStrip_maglabButton"
             text: qsTr("MagLab")
-            iconSource: "qrc:/maglab/heu.svg"
-            fullColorIcon: true
+            iconSource: "qrc:/maglab/Images/MagField.svg"
             visible: QGroundControl.corePlugin.maglabModulesEnabled
             onTriggered: _root.displayMaglab()
         },

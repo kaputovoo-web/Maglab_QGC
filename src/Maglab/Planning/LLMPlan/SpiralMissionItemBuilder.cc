@@ -14,8 +14,6 @@
 
 namespace {
 
-constexpr double kSpeedEmitDelta = 0.4;
-
 MissionItem* changeSpeed(double speed, QObject* parent)
 {
     return new MissionItem(0, MAV_CMD_DO_CHANGE_SPEED, MAV_FRAME_MISSION,
@@ -25,97 +23,111 @@ MissionItem* changeSpeed(double speed, QObject* parent)
 
 } // namespace
 
+QGeoCoordinate SpiralMissionItemBuilder::exitGuide(const LLMArcSegment& arc, int index)
+{
+    // ArduPlane also waits for a heading toward the following NAV command.
+    // A target at the next centre can cause a full extra revolution. This
+    // empirical QuadPlane SITL lead is not an exact exit constraint in wind.
+    const double lead = qMin(26.0, 8.0 + 2.0 * index);
+    const double bearing = arc.startAngleDeg + (arc.clockwise ? 1 : -1) * (180.0 + lead);
+    return arc.center.atDistanceAndAzimuth(arc.radius, bearing);
+}
+
 QList<MissionItem*> SpiralMissionItemBuilder::build(const SpiralPlanStrategy& strategy,
                                                     bool loiterTurns,
-                                                    bool vtol,
+                                                    Profile profile,
                                                     double relAlt,
                                                     MAV_FRAME frame,
                                                     QObject* parent)
 {
     QList<MissionItem*> items;
-    if (strategy._displayPath.isEmpty() || strategy._arcTargetSpeed.isEmpty()) {
+    if (itemCount(strategy, loiterTurns, profile) == 0 || !qIsFinite(relAlt)) {
         return items;
     }
 
-    const double cruiseSpeed = strategy._arcTargetSpeed.first();
-    items.append(changeSpeed(cruiseSpeed, parent));
+    // A rotorcraft ground-speed cap is not an airspeed target for a wing.
+    if (!profile.wing) {
+        items.append(changeSpeed(strategy.safeEntrySpeed(), parent));
+    }
 
     if (loiterTurns) {
-        if (vtol) {
+        if (profile.transitionLoiter) {
             items.append(new MissionItem(0, MAV_CMD_DO_VTOL_TRANSITION, MAV_FRAME_MISSION,
                                          4.0, 0, 0, 0, 0, 0, 0,
                                          true, false, parent));
         }
 
+        const auto waypoint = [&](const QGeoCoordinate& point, double hold, double acceptance) {
+            items.append(new MissionItem(0, MAV_CMD_NAV_WAYPOINT, frame, hold, acceptance, 0, 0,
+                                         point.latitude(), point.longitude(), relAlt, true, false, parent));
+        };
+        // The loiter command contains the centre only. Establish the start bearing explicitly.
+        waypoint(strategy._displayPath.first(), profile.wing ? 0.0 : 0.5, 2.0);
+        int index = 0;
         for (const LLMArcSegment& arc : strategy._arcSegments) {
-            if (arc.sweepAngleDeg <= 0.0 || arc.radius <= 0.0 || !arc.center.isValid()) {
-                continue;
-            }
-            // Every spiral segment is one exact half turn. The geometry keeps
-            // adjacent centres/radii tangent, and the autopilot exits the
-            // loiter on the tangent towards the next waypoint.
+            // 0.5 is exactly representable by ArduPilot's fractional-turn encoding.
             constexpr double kHalfTurn = 0.5;
             const double radius = arc.clockwise ? arc.radius : -arc.radius;
             items.append(new MissionItem(0, MAV_CMD_NAV_LOITER_TURNS, frame,
                                          kHalfTurn, 1.0, radius, 1.0,
                                          arc.center.latitude(), arc.center.longitude(), relAlt,
                                          true, false, parent));
+            if (profile.wing) {
+                waypoint(exitGuide(arc, index++), 0.0,
+                         qBound(2, qRound(arc.radius * 0.5), 255));
+            }
         }
 
-        if (vtol) {
+        if (profile.transitionLoiter) {
             items.append(new MissionItem(0, MAV_CMD_DO_VTOL_TRANSITION, MAV_FRAME_MISSION,
                                          3.0, 0, 0, 0, 0, 0, 0,
                                          true, false, parent));
         }
+        // A VTOL transition alone is neither a destination nor a timed hold.
+        const auto& exit = strategy._displayPath.last();
+        if (profile.transitionLoiter) {
+            waypoint(exit, 0.0, 2.0);
+            if (profile.hoverAtEnd) {
+                items.append(new MissionItem(0, MAV_CMD_NAV_LOITER_TIME, frame, 5, 0, 0, 0,
+                                             exit.latitude(), exit.longitude(), relAlt, true, false, parent));
+            }
+        } else if (!profile.wing && profile.hoverAtEnd) {
+            waypoint(exit, 5.0, 2.0);
+        }
         return items;
     }
 
-    const double spacing = strategy._spacing.rawValue().toDouble();
-    const double entryAcceptance = qMin(qBound(1.2, spacing * 0.25, 8.0), 2.0);
-
-    // The first point is a normal waypoint so the vehicle settles at the entry
-    // point before starting the spline sequence.
-    items.append(new MissionItem(0, MAV_CMD_NAV_WAYPOINT, frame,
-                                 0.5, entryAcceptance, 0.0, 0.0,
-                                 strategy._displayPath[0].latitude(),
-                                 strategy._displayPath[0].longitude(), relAlt,
-                                 true, false, parent));
-
-    double commandedSpeed = cruiseSpeed;
-    const double requestedSpeed = strategy.specifiedFlightSpeed();
-    int previousArc = strategy._pointArc.value(0, 0);
-    for (int i = 1; i < strategy._displayPath.size(); ++i) {
-        const int arc = strategy._pointArc.value(i, previousArc);
-        if (arc != previousArc && arc >= 0 && arc < strategy._arcTargetSpeed.size()) {
-            const double nextSpeed = strategy._arcTargetSpeed[arc];
-            const bool reachedRequested =
-                    qAbs(nextSpeed - requestedSpeed) < 0.05 &&
-                    qAbs(commandedSpeed - requestedSpeed) >= 0.05;
-            if (qAbs(nextSpeed - commandedSpeed) >= kSpeedEmitDelta || reachedRequested) {
-                items.append(changeSpeed(nextSpeed, parent));
-                commandedSpeed = nextSpeed;
-            }
-            previousArc = arc;
-        }
-
-        items.append(new MissionItem(0, MAV_CMD_NAV_SPLINE_WAYPOINT, frame,
-                                     0.0, 0.0, 0.0, 0.0,
-                                     strategy._displayPath[i].latitude(),
-                                     strategy._displayPath[i].longitude(), relAlt,
-                                     true, false, parent));
+    const auto& path = profile.wing ? strategy.wingPath() : strategy._displayPath;
+    for (int i = 0; i < path.size(); ++i) {
+        const auto& point = path.at(i);
+        const bool spline = i > 0 && !profile.wing && profile.nativeSpline;
+        const bool settle = i == 0 && !profile.wing;
+        items.append(new MissionItem(0, spline ? MAV_CMD_NAV_SPLINE_WAYPOINT : MAV_CMD_NAV_WAYPOINT, frame,
+                                     settle ? 0.5 : 0.0,
+                                     settle ? qBound(1.2, strategy._spacing.rawValue().toDouble() * 0.25, 2.0) : 0.0,
+                                     0, 0, point.latitude(), point.longitude(), relAlt, true, false, parent));
     }
-
     return items;
 }
 
 int SpiralMissionItemBuilder::itemCount(const SpiralPlanStrategy& strategy,
                                         bool loiterTurns,
-                                        bool vtol)
+                                        Profile profile)
 {
-    if (loiterTurns) {
-        return 1 + strategy._arcSegments.size() + (vtol ? 2 : 0);
+    if (strategy._displayPath.size() < 2 || !(strategy.safeEntrySpeed() > 0.0)) {
+        return 0;
     }
-    // SpiralPlanStrategy keeps the exact spline count up to date whenever the
-    // geometry is recomputed.
-    return strategy._lastItemCount;
+    const int speedItems = profile.wing ? 0 : 1;
+    if (!loiterTurns) {
+        return profile.wing ? strategy.wingPath().size() : speedItems + strategy._displayPath.size();
+    }
+    if (strategy._arcSegments.isEmpty() || (profile.hoverAtEnd && profile.wing && !profile.transitionLoiter)
+        || (!profile.wing && profile.transitionLoiter)) return 0;
+    for (const auto& arc : strategy._arcSegments) {
+        if (!arc.center.isValid() || !(arc.radius >= 1 && arc.radius <= 2550) || qAbs(arc.sweepAngleDeg - 180.0) > 1e-6) {
+            return 0;
+        }
+    }
+    const int arcItems = strategy._arcSegments.size() * (profile.wing ? 2 : 1);
+    return speedItems + 1 + arcItems + (profile.transitionLoiter ? 3 : 0) + int(profile.hoverAtEnd);
 }

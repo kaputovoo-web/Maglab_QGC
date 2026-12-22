@@ -17,6 +17,7 @@ public:
 
     void start();
     void stop();
+    void cancel();
     bool isRecording() const { return _requested; }
 
 signals:

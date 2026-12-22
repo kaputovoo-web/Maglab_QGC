@@ -9,6 +9,8 @@ Item {
     Layout.fillWidth:       true
     Layout.preferredHeight: ScreenTools.defaultFontPixelHeight / 2
 
+    property color lineColor: qgcPal.windowShade
+
     QGCPalette { id: qgcPal }
 
     Rectangle {
@@ -16,6 +18,6 @@ Item {
         anchors.right:          parent.right
         anchors.verticalCenter: parent.verticalCenter
         height:                 1
-        color:                  qgcPal.windowShade
+        color:                  parent.lineColor
     }
 }

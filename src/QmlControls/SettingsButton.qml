@@ -8,6 +8,8 @@ import QGroundControl.Controls
 Button {
     id:             control
     padding:        ScreenTools.defaultFontPixelWidth * 0.75
+    leftPadding:    ScreenTools.defaultFontPixelWidth * 1.3
+    implicitHeight: Math.max(38, ScreenTools.defaultFontPixelHeight * 2.2)
     hoverEnabled:   !ScreenTools.isMobile
     autoExclusive:  true
     icon.color:     textColor
@@ -30,32 +32,15 @@ Button {
     background: Rectangle {
         color:      checked || pressed ? _accentSoft : (enabled && hovered ? _hoverSurface : "transparent")
         radius:     10
-        border.width: checked || pressed ? 1 : 0
-        border.color: "#9DDCE3"
-
-        // Settings directory rail. The active segment replaces the neutral
-        // 2px track for the current category.
+        Behavior on color { ColorAnimation { duration: 140 } }
         Rectangle {
-            anchors.left:   parent.left
-            anchors.top:    parent.top
-            anchors.bottom: parent.bottom
-            anchors.topMargin: 8
-            anchors.bottomMargin: 8
-            width:          2
-            radius:         1
-            color:          "#E4EBF2"
-        }
-
-        Rectangle {
-            anchors.left:   parent.left
-            anchors.top:    parent.top
-            anchors.bottom: parent.bottom
-            anchors.topMargin: 8
-            anchors.bottomMargin: 8
-            width:          2
-            radius:         1
-            color:          _accent
-            opacity:        checked || pressed ? 1 : 0
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3
+            height: control.checked || control.pressed ? parent.height * 0.55 : 0
+            radius: 2
+            color: control._accent
+            Behavior on height { NumberAnimation { duration: 140 } }
         }
     }
 
@@ -65,14 +50,17 @@ Button {
         QGCColoredImage {
             source: control.icon.source
             color:  control.icon.color
-            width:  ScreenTools.defaultFontPixelHeight
-            height: ScreenTools.defaultFontPixelHeight
+            Layout.preferredWidth: ScreenTools.defaultFontPixelHeight
+            Layout.preferredHeight: Layout.preferredWidth
         }
 
         QGCLabel {
             id:                     displayText
             Layout.fillWidth:       true
             text:                   control.text
+            elide:                  Text.ElideRight
+            ToolTip.visible:        truncated && control.hovered
+            ToolTip.text:           text
             color:                  control.textColor
             font.weight:            control.checked || control.pressed ? 650 : 400
             horizontalAlignment:    QGCLabel.AlignLeft
@@ -82,8 +70,9 @@ Button {
             visible:    control.expandable
             source:     "/InstrumentValueIcons/cheveron-right.svg"
             color:      control.textColor
-            width:      ScreenTools.defaultFontPixelHeight * 0.75
-            height:     width
+            Layout.preferredWidth: ScreenTools.defaultFontPixelHeight * 0.7
+            Layout.preferredHeight: Layout.preferredWidth
+            Behavior on rotation { NumberAnimation { duration: 130 } }
             rotation:   control.expanded ? 90 : 0
 
             MouseArea {

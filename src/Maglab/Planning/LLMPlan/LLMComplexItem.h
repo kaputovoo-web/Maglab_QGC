@@ -23,14 +23,13 @@ Q_DECLARE_LOGGING_CATEGORY(LLMComplexItemLog)
 class LLMPlanStrategy;
 class VoicePlanStrategy;
 class SpiralPlanStrategy;
-class FomPlanStrategy;
 class SquarePlanStrategy;
 
 class CustomPlanStrategy;
 
 /// @brief Shell ComplexMissionItem for the LLM pattern.
 ///
-/// Owns four sub-strategies (Voice, Spiral, FOM, Custom) and delegates all
+/// Owns four sub-strategies (Voice, Spiral, Square, Custom) and delegates all
 /// ComplexMissionItem/VisualMissionItem interface methods to the active one.
 ///
 /// To add a new sub-mode:
@@ -46,7 +45,7 @@ public:
     enum PlanMode {
         Voice   = 0,
         Spiral  = 1,
-        Fom     = 2,
+        // Value 2 is retired. Keep existing .plan IDs stable.
         Custom  = 3,
         Square  = 4,
     };
@@ -62,8 +61,13 @@ public:
 
     Q_PROPERTY(int           planMode      READ planMode      WRITE setPlanMode  NOTIFY planModeChanged)
     Q_PROPERTY(int           spiralOutputMode READ spiralOutputMode WRITE setSpiralOutputMode NOTIFY spiralOutputModeChanged)
-    Q_PROPERTY(bool          spiralSplineAvailable READ spiralSplineAvailable NOTIFY spiralOutputModeChanged)
+    Q_PROPERTY(bool          spiralSplineAvailable READ spiralSplineAvailable NOTIFY spiralProfileChanged)
+    Q_PROPERTY(bool wingSpiral READ wingSpiral NOTIFY spiralProfileChanged)
+    Q_PROPERTY(bool vtolSpiral READ vtolSpiral NOTIFY spiralProfileChanged)
+    Q_PROPERTY(bool hoverAtEnd READ hoverAtEnd WRITE setHoverAtEnd NOTIFY spiralProfileChanged)
+    Q_PROPERTY(bool transitionLoiter READ transitionLoiter WRITE setTransitionLoiter NOTIFY spiralProfileChanged)
     Q_PROPERTY(QVariantList  path          READ path                              NOTIFY pathChanged)
+    Q_PROPERTY(QVariantList  loiterGuides READ loiterGuides NOTIFY pathChanged)
     Q_PROPERTY(QVariantList  arcBoundaryPath READ arcBoundaryPath                 NOTIFY pathChanged)
     Q_PROPERTY(int           waypointCount READ waypointCount                     NOTIFY pathChanged)
     Q_PROPERTY(double        estimatedFlightTime READ estimatedFlightTime         NOTIFY pathChanged)
@@ -72,6 +76,8 @@ public:
     Q_PROPERTY(double        spiralRequestedEntryBankAngle READ spiralRequestedEntryBankAngle NOTIFY pathChanged)
     Q_PROPERTY(bool          spiralEntrySpeedLimited READ spiralEntrySpeedLimited   NOTIFY pathChanged)
     Q_PROPERTY(QGCMapPolygon* surveyAreaPolygon  READ surveyAreaPolygon             CONSTANT)
+    Q_PROPERTY(bool offlineVoice READ offlineVoice WRITE setOfflineVoice NOTIFY offlineVoiceChanged)
+    Q_PROPERTY(bool offlineVoiceAvailable READ offlineVoiceAvailable CONSTANT)
     Q_PROPERTY(QString        voiceStatusText    READ voiceStatusText               NOTIFY voiceStatusChanged)
     Q_PROPERTY(QString        safetyReviewText   READ safetyReviewText              NOTIFY safetyReviewChanged)
     Q_PROPERTY(bool           safetyReviewBusy   READ safetyReviewBusy             NOTIFY safetyReviewChanged)
@@ -79,8 +85,15 @@ public:
     int          planMode()            const { return _planMode; }
     int          spiralOutputMode()    const;
     bool         spiralSplineAvailable() const;
+    bool wingSpiral() const;
+    bool vtolSpiral() const;
+    bool hoverAtEnd() const { return _hoverAtEnd; }
+    void setHoverAtEnd(bool enabled);
+    bool transitionLoiter() const { return _transitionLoiter; }
+    void setTransitionLoiter(bool enabled);
     void         setSpiralOutputMode(int mode);
     QVariantList path()                const;
+    QVariantList loiterGuides() const;
     QVariantList arcBoundaryPath()     const;
     int          waypointCount()       const;
     double       estimatedFlightTime();
@@ -89,6 +102,9 @@ public:
     double       spiralRequestedEntryBankAngle() const;
     bool         spiralEntrySpeedLimited() const;
     QGCMapPolygon* surveyAreaPolygon() { return &_surveyAreaPolygon; }
+    bool offlineVoice() const;
+    bool offlineVoiceAvailable() const;
+    void setOfflineVoice(bool offline);
     QString        voiceStatusText()   const;
     QString        safetyReviewText()  const;
     bool           safetyReviewBusy()  const;
@@ -108,9 +124,8 @@ public:
     /// editors from binding to a same-named Fact owned by the active strategy.
     Q_INVOKABLE Fact* strategyFactForMode(int mode, const QString& name);
 
-    /// Future voice seam: apply a Mission-Intent JSON to set planMode + strategy params.
-    /// TODO: voice/LLM — implement when cloud multimodal LLM integration is ready.
-    Q_INVOKABLE bool applyMissionIntent(const QJsonObject& intent, QString& errorString);
+    Q_INVOKABLE void cancelVoiceInput();
+    Q_INVOKABLE QString confirmDraft(const QVariantMap& parameters);
 
     // Overrides from ComplexMissionItem
     QString patternName()    const final { return name; }
@@ -158,10 +173,13 @@ public:
 
 signals:
     void planModeChanged(int planMode);
+    void spiralProfileChanged();
     void spiralOutputModeChanged(int mode);
     void pathChanged();
+    void offlineVoiceChanged();
     void voiceStatusChanged();
     void safetyReviewChanged();
+    void draftReady(const QString& mode, const QVariantMap& parameters);
     void voiceTranscriptReady(const QString& text);
 
 private slots:
@@ -179,8 +197,11 @@ public:
 private:
     /// Insert + configure a native QGC Survey from an LLM/voice intent
     /// ({width,height,spacing,angle,altitude}), centred on this item.
+    QString _draftMode;
+    bool applyMissionIntent(const QJsonObject& intent, QString& errorString);
     bool _buildNativeSurvey(const QJsonObject& params, QString& errorString);
 
+    QList<QGeoCoordinate> _plannedPath() const;
     void _initStrategies();
     void _activateStrategy(int mode);
     QList<MissionItem*> _generateStrategyItems(double relAlt, MAV_FRAME frame, QObject* parent) const;
@@ -189,6 +210,8 @@ private:
     void _connectStrategy(LLMPlanStrategy* strategy);
 
     int _planMode = Voice;
+    bool _transitionLoiter = false;
+    bool _hoverAtEnd = false;
     int _spiralOutputMode = SpiralSpline;
     int _sequenceNumber = 0;
     bool _dirty = false;
@@ -202,7 +225,6 @@ private:
     LLMPlanStrategy*      _activeStrategy = nullptr;
     VoicePlanStrategy*    _voiceStrategy  = nullptr;
     SpiralPlanStrategy*   _spiralStrategy = nullptr;
-    FomPlanStrategy*      _fomStrategy    = nullptr;
     CustomPlanStrategy*   _customStrategy = nullptr;
     SquarePlanStrategy*   _squareStrategy = nullptr;
 };

@@ -1,78 +1,47 @@
-# LLM Mission Pattern — Architecture
+# Maglab 航线规划
 
-## Shell + Strategy Design
+在 Plan View 新建 LLM 航段，使用螺旋、方形、自定义或语音。任务文件保留原有模式编号 0、1、3、4。旧编号 2 已停用，读取时会提示处理旧航段，以免改变航线含义。
 
-The LLM pattern uses a **shell + strategy** architecture under `src/MissionManager/LLMPlan/`.
+## 语音和文字
 
-### Classes
+默认使用离线规划。按住录音、松开转写，核对识别文字后点「预览参数」。本机使用 whisper.cpp 中文转写和本地参数解析，不请求网络。缺少语音包时仍可键入文字。只有主动选择「在线」才会向配置的转写服务发送录音，未匹配的文字可交给在线模型。切换模式或取消会丢弃迟到的回复。
 
-```
-LLMPlanStrategy (abstract)
-├── VoicePlanStrategy   (stub)
-├── SpiralPlanStrategy  (Archimedean spiral)
-└── FomPlanStrategy     (FOM calibration circles)
+支持「螺旋三圈，间距二十米，高度八十五米，逆时针」「方形十二段，间距二十五米」「测区 200 米乘 100 米，间距 10 米，高度 80 米」。方向、数字、未提及的默认值或保留值均应人工核对。语音只生成可编辑草案，选择「写入规划」后再检查地图。上传需单独确认。离线模式不调用在线风险复核。
 
-LLMComplexItem (ComplexMissionItem)  ← the shell
-LLMPlanCreator (PlanCreator)         ← pattern menu registration
-```
+### 桌面离线语音包
 
-### How It Works
+在有网络的开发机上首次构建时，使用 Python 3.12+、CMake 和本机 C++ 编译器。从仓库根目录执行以下命令，将构建目录换成实际桌面构建目录。
 
-1. **LLMComplexItem** is registered as the "LLM" pattern in QGC's Plan View.
-2. The editor shows a dropdown (planMode: Voice / Spiral / FOM).
-3. Switching planMode activates the matching `LLMPlanStrategy` subclass.
-4. All `ComplexMissionItem` / `VisualMissionItem` interface methods delegate to the active strategy.
-5. Any Fact change or center move → `strategy->recomputeGeometry()` → map + editor update.
-
-### Adding a New Sub-Mode
-
-1. Create `FooPlanStrategy.h/.cc` subclassing `LLMPlanStrategy`.
-2. Add `Foo` to the `LLMComplexItem::PlanMode` enum.
-3. Add factory entry in `LLMComplexItem::_initStrategies()`.
-4. Create `LLMFooEditor.qml` in `src/PlanView/`.
-5. Register QML in `qgroundcontrol.qrc`.
-
-No changes needed to the shell class or registration points.
-
-## Voice AI Seam
-
-The **VoicePlanStrategy** is a stub this round. The future integration entry point is:
-
-```cpp
-bool LLMComplexItem::applyMissionIntent(const QJsonObject& intent, QString& errorString);
+```sh
+python3 tools/maglab/prepare_offline_voice.py build/macos-qt6111
+cmake -S . -B build/macos-qt6111
+cmake --build build/macos-qt6111 --config Release --parallel 4
 ```
 
-Expected Mission-Intent JSON shape:
-```jsonc
-{
-    "planMode": "spiral",         // or "fom"
-    "origin": {
-        "mode": "vehicle",       // "vehicle" | "mapClick" | "absolute"
-        "lat": null,
-        "lon": null
-    },
-    "params": {                   // keys match the chosen strategy's Facts
-        "startRadius": 50,
-        "spacing": 25,
-        "turns": 5,
-        "altitude": 80,
-        "direction": 0
-    }
-}
-```
+准备脚本核验 whisper.cpp v1.8.2 源码及多语种 small-q5_1 权重的 SHA-256。可用 `--cache-dir` 指向预先下载的 `whisper.tar.gz` 和 `ggml-small-q5_1.bin`。应用构建只复制本地包，运行时从可执行文件旁的 `voice` 目录加载。模型约 181 MiB。Windows 需在对应的开发者终端构建本机解码器。移动端没有捆绑桌面解码器。
 
-The voice path will: capture audio → cloud multimodal LLM → parse response → call
-`applyMissionIntent()` which sets planMode, populates facts, and calls recomputeGeometry —
-reusing the exact same code path as the editor UI.
+## 螺旋输出
 
-## Files
+| 机型 | Spline | Loiter |
+| --- | --- | --- |
+| 支持样条的多旋翼 | 入口普通航点，后续原生样条 | 每半圈一个盘旋指令 |
+| ArduPlane / QuadPlane | 按半径和线距采样，以普通航点拟合 | 每半圈一个盘旋指令及一个出口引导点 |
 
-| File | Purpose |
-|------|---------|
-| `LLMPlanStrategy.h` | Abstract strategy interface |
-| `LLMComplexItem.h/.cc` | Shell ComplexMissionItem |
-| `SpiralPlanStrategy.h/.cc` | Archimedean spiral generator |
-| `FomPlanStrategy.h/.cc` | FOM calibration circle generator |
-| `VoicePlanStrategy.h/.cc` | Voice AI stub |
-| `LLMPlanCreator.h/.cc` | PlanCreator for pattern menu |
-| `README.md` | This file |
+Loiter 圈数须为 0.5 的倍数。盘旋实际切入、离开位置由飞控决定，图中显示计划几何。复合翼使用巡航设置，需核对首圈半径、空速和前飞空间。新建复合翼 Loiter 的前飞和悬停转换默认关闭，旧复合翼 Loiter 文件保留原有转换行为，加载后请核对选项。
+
+半圈表示旋转角度。末端悬停独立设置，默认关闭。多旋翼使用到点等待 5 秒。QuadPlane 需要同时勾选「转前飞，结束转悬停」和「末端悬停 5 s」，先结束前飞并回到计划端点，再执行定时等待。纯固定翼没有悬停选项。菱形为出口引导点，飞控可能提前切换航点，也可能继续绕转。复合翼拟合的每段圆心角不超过 45°，弦弧最大几何偏差约束为线距的一半与 10 m 中较小者，超出 520 个拟合点会拒绝生成。这个约束只描述规划几何。
+
+几何计算在 SpiralPlanStrategy，任务项生成与计数在 SpiralMissionItemBuilder。执行器不改写飞控全局参数。测试入口为 test/MissionManager/MaglabPlanStrategyTest.cc。
+
+## 2026-12-22 本地 SITL 验证
+
+ArduPilot 本地源码版本 `921002bb9f`，使用已构建的 quad 和 quadplane 仿真器。起点为 35.765556° N、119.951111° E，规划相对高度 60 m，线距 20 m，顺逆时针各测一次。航段从 QGC 导出，仿真任务在其前后加起飞和后续航点。另取首个半圈，将等待点移到圆的对径端，验证独立半圈。仿真仅连接隔离的本地端口。
+
+| 机型 | Spline 1.5 圈 | 连续 Loiter | 单半圈及其后等待 |
+| --- | --- | --- | --- |
+| 多旋翼，首圈半径 30 m | 原生样条，横向偏差 P95 约 1.2 m | 3 个半圈，180.40°–180.56° | 两次均约 180.48°，等待最后 5 s 低于 0.5 m/s 约 5 s |
+| QuadPlane，首圈半径 100 m | 普通航点拟合，横向偏差 P95 约 9.7 m | 10 个半圈，180.95°–182.07° | 181.83°、182.41°，转悬停后 5 s 中低于 0.5 m/s 约 3.7–3.9 s |
+
+横向偏差按 10 Hz 位置到理想螺旋密采样折线的最近距离估算，排除进入首点之前及切换到下一航段之后的样本。QuadPlane 巡航约 25 m/s，拟合调整前 P95 约 28 m。调整后最大偏差约 15.5 m，切换后续任务时仍可离最后一个目标约 19 m。盘旋角按该任务项激活期间相对于各自圆心的累计方位变化计算。连续飞行的切出方位有累积偏移，不保证准确经过半圆边界。
+
+没有校准 Q3000 的气动模型，没有测试风场、实机或空中动态替换。上述数值不能作为实机跟踪精度或安全距离保证。

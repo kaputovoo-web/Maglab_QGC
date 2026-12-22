@@ -1,145 +1,82 @@
-# MagLab Windows 构建
+# MagLab Windows x64 构建
 
-本文件只描述在 **Windows 10/11 x64** 上构建 MagLab 与 NSIS 安装包的流程。当前 macOS 工作机没有 Windows Qt/MSVC，不能在本机生成可信的 Windows 安装包。
+使用 Windows 10/11 x64、Visual Studio 2022 的 x64 Developer PowerShell 和 Release 配置。以下命令以 `E:\Code\Maglab_QGC` 为例。建议选择较短的英文路径。
 
-## 前置条件
+## 1. 准备环境
 
-- Windows 10/11 x64
-- Visual Studio 2022 Build Tools（C++ 工作负载）或 Community（Desktop development with C++）
-- Qt **6.11.1** MSVC 2022 64-bit，包含：
-  `qtgraphs qtlocation qtpositioning qtspeech qtmultimedia qtserialport qtimageformats qtshadertools qtconnectivity qtquick3d qtsensors qtscxml qtwebsockets qthttpserver`
-- CMake 3.25+；推荐 Ninja，也可用 Visual Studio 17 2022 generator
-- Python 3
-- NSIS（用于安装包）
-- 仓库全部 submodule
-
-## 1. 准备源码
-
-在 Windows 上克隆当前分支，或在 macOS 打包源码后复制到 Windows。必须包含：
-
-- `src/Maglab/`
-- `maglab/`
-- `docs/maglab/`
-- 当前分支的全部修改
-
-```bat
-git submodule update --init --recursive
-```
-
-## 2. 安装 Qt 与依赖
-
-使用 Qt Online Installer 安装 Qt 6.11.1 的 `MSVC 2022 64-bit` 和上述模块。默认路径示例：
+- Git、Python 3.12 x64（带 py 启动器）、CMake 3.25+、Ninja。
+- Visual Studio 2022 或 Build Tools，勾选「使用 C++ 的桌面开发」、MSVC v143 x64、Windows SDK、C++ CMake 工具。
+- Qt 6.11.1 的 **MSVC 2022 64-bit**，包含 Qt WebEngine、WebChannel、Quick 3D、Positioning、Location、Multimedia。完整模块列表如下。
 
 ```text
-C:\Qt\6.11.1\msvc2022_64
+qtgraphs qtlocation qtpositioning qtspeech qtmultimedia qtserialport qtimageformats
+qtshadertools qtconnectivity qtquick3d qtsensors qtscxml qtwebsockets qthttpserver
+qtwebchannel qtwebengine
 ```
 
-在仓库根目录执行依赖脚本（会安装 GStreamer；`--nsis` 安装安装器工具）：
+在 VS 终端里用 `$env:VSCMD_ARG_TGT_ARCH` 核对输出为 `x64`。若使用 x64 Native Tools Command Prompt，可以从里面运行 `powershell`，继承 MSVC 环境。
 
-```bat
-py -3 tools\setup\install_dependencies --platform windows --nsis
+## 2. 拉取代码
+
+首次克隆。
+
+```powershell
+git clone --branch maglab/qgc-5.1.5 --single-branch https://github.com/kaputovoo-web/Maglab_QGC.git E:\Code\Maglab_QGC
+Set-Location E:\Code\Maglab_QGC
 ```
 
-如果尚未安装 Visual Studio，可让脚本安装 Build Tools：
+已有独立的 Maglab_QGC 工作副本时，先检查本地修改和远端地址。若 `origin` 指向上游 mavlink/qgroundcontrol，将下面的 `origin` 换为实际指向 kaputovoo-web/Maglab_QGC 的远端名。不要覆盖未提交的编辑。
 
-```bat
-py -3 tools\setup\install_dependencies --platform windows --msvc --nsis
+```powershell
+Set-Location E:\Code\Maglab_QGC
+git status --short
+git remote -v
+git switch maglab/qgc-5.1.5
+git pull --ff-only origin maglab/qgc-5.1.5
+git log -1 --oneline
 ```
 
-安装完成后确认：
+## 3. 首次安装视频依赖
 
-```bat
-where makensis
-where cmake
+在仓库根目录执行。脚本安装项目指定的 Windows MSVC 版 GStreamer。需要 NSIS 安装包时加 `--nsis`，完成后重新打开 x64 开发终端，以便读取更新的环境变量。
+
+```powershell
+py -3.12 tools\setup\install_dependencies --platform windows --nsis
 ```
 
-## 3. 配置
+## 4. 构建与启动
 
-从 **x64 Native Tools Command Prompt for VS 2022** 进入仓库根目录。
+已有环境时从这一步开始。将 Qt 根目录改为本机安装位置，路径末尾为 `msvc2022_64`。初次设置会联网下载 SDK、导出工具、语音源码及模型。
 
-### 使用 Ninja（推荐）
-
-```bat
-C:\Qt\6.11.1\msvc2022_64\bin\qt-cmake.bat ^
-  -S . -B build\windows-maglab -G Ninja ^
-  -DCMAKE_BUILD_TYPE=Release ^
-  -DQGC_CUSTOM_DIR=maglab ^
-  -DQGC_BUILD_TESTING=OFF
+```powershell
+Set-Location E:\Code\Maglab_QGC
+$Qt = 'C:\Qt\6.11.1\msvc2022_64'
+py -3.12 tools\maglab\build_windows.py --qt $Qt --yolo --voice --jobs 4
+if ($LASTEXITCODE -ne 0) { throw 'MagLab build failed' }
+$env:Path = "$Qt\bin;C:\gstreamer\1.0\msvc_x86_64\bin;$env:Path"
+& .\build\windows-maglab-x64\Release\Maglab.exe
 ```
 
-### 或使用 Visual Studio generator
+内存紧张时用 `--jobs 2`。不使用离线语音或 YOLO 时可省略对应开关，已准备的资源仍可由 CMake 发现。仅需手动指定 LibTorch 时，在上面的构建命令追加 `--libtorch 'D:\SDK\libtorch'`。
 
-```bat
-C:\Qt\6.11.1\msvc2022_64\bin\qt-cmake.bat ^
-  -S . -B build\windows-maglab -G "Visual Studio 17 2022" -A x64 ^
-  -DQGC_CUSTOM_DIR=maglab ^
-  -DQGC_BUILD_TESTING=OFF
+| 资源 | Windows 准备方式 |
+| --- | --- |
+| 海域、Three.js、多旋翼、Q3000、船只、潜艇及其他目标 | 仓库内的 `src/Viewer3D/Offline` 资源随构建打包。无需 Blender、源 .blend、外部 CDN 或单独导入模型。保留 `QGC_ENABLE_CESIUM_3D=ON`，该开关也控制 Offline View。 |
+| LibTorch | 构建助手下载并校验 [2.15.0 CPU Windows x64 Release shared-with-deps](https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-2.15.0%2Bcpu.zip)，解压到 `build/maglab-deps/libtorch-2.15.0-cpu`。无需 CUDA。已有 SDK 目录须包含 `share/cmake/Torch/TorchConfig.cmake`、`lib/torch.lib` 和 `lib/torch_cpu.dll`。 |
+| ITL-ACNN | 链接上面的 C++ SDK。训练和补偿使用所选测量数据，无需导入 3D 模型。 |
+| YOLO | Git 包含 `yolo11m-5000.pt`。首次加 `--yolo` 在 `build/maglab-deps/yolo-env` 创建独立 Python 环境，导出并检查 CPU TorchScript。已验证的同名 .torchscript 也可直接放到 `src/Maglab/Compensation/Detect/Yolo`，再重新配置。 |
+| 离线中文语音 | `--voice` 构建 Windows whisper-cli.exe，校验并准备约 181 MiB 的多语种权重。运行时读取程序旁的 `voice` 子目录。 |
+| RTSP | 依赖 GStreamer。设备地址及相机选项在 Windows 上单独配置。 |
+
+脚本使用 Ninja 和 `QGC_CUSTOM_DIR=maglab`。CMake 将 LibTorch DLL、已有的本地 YOLO 模型和语音包复制到运行目录。检查配置输出中的 `MagLab: LibTorch found`，启动后选择应用设置中的 Three.js Offline 后端，分别验证语音预览和记录结束后的 YOLO 检测。实际航磁记录、照片、飞行日志、密钥和用户设置不随 Git 同步。
+
+## 5. 可选安装包
+
+已装 NSIS 时执行。勿只复制单个 Maglab.exe 到其他电脑，Qt WebEngine、QML、视频插件和 LibTorch 均需要运行时文件。
+
+```powershell
+cmake --install build\windows-maglab-x64 --config Release
+Get-ChildItem build\windows-maglab-x64 -Filter '*installer*.exe'
 ```
 
-保持 `QGC_ENABLE_GST_VIDEOSTREAMING=ON`（默认），以保留 GStreamer 视频能力。Windows x64 原生构建不要关闭该选项。
-
-## 4. 构建
-
-Ninja：
-
-```bat
-cmake --build build\windows-maglab --parallel
-```
-
-Visual Studio generator：
-
-```bat
-cmake --build build\windows-maglab --config Release --parallel
-```
-
-可执行文件通常在：
-
-```text
-build\windows-maglab\Maglab.exe
-build\windows-maglab\Release\Maglab.exe
-```
-
-实际路径以 CMake 输出为准。
-
-## 5. 生成 NSIS 安装包
-
-```bat
-cmake --install build\windows-maglab --config Release
-```
-
-输出通常为：
-
-```text
-build\windows-maglab\Maglab-installer-AMD64.exe
-```
-
-若使用 Visual Studio 多配置生成器，确保 `--config Release` 与已构建配置一致。`makensis` 必须在 PATH 中；缺失时 `cmake --install` 会失败。
-
-## 6. 品牌图标
-
-`maglab/cmake/CustomOverrides.cmake` 目前设置了 macOS 图标和 Android 包名，但 **没有覆盖 Windows 图标**，默认仍会使用 QGC 的 `WindowsQGC.ico`。正式发布前应准备 MagLab `.ico` 并配置：
-
-```bat
--DQGC_WINDOWS_ICON_PATH=C:/path/to/maglab.ico
-```
-
-可同时覆盖安装器头图：
-
-```bat
--DQGC_WINDOWS_INSTALL_HEADER_PATH=C:/path/to/maglab-installheader.bmp
-```
-
-## 7. 验证
-
-1. 运行 `Maglab.exe`，确认品牌、中文、MagLab 工具栏入口和设置页。
-2. 确认 GStreamer 插件被安装到 `lib\gstreamer-1.0`，视频设置可使用。
-3. 在 Windows 上实际打开 LLM／Sketch 编辑器、磁测工作台、磁图库和相机页面。
-4. 运行安装器，确认安装目录、开始菜单、卸载程序。
-5. 对正式分发版本使用 Windows 代码签名证书签名 `.exe` 和安装器；本项目没有内置 Windows 签名证书。
-
-## 当前限制
-
-- 没有在 Windows 上实际编译和验收本分支。
-- Windows 图标尚未切换为 MagLab。
-- 未生成 Windows 安装包；macOS 交叉编译需要额外的 MinGW／Wine／Windows GStreamer 环境，不属于当前支持路径。
-- 不把未在 Windows 真机验证的 exe 宣称为正式发布版。
+本轮在 macOS 核对了 Windows SDK 压缩包、CMake 资源复制逻辑、从 Git 权重导出及 CPU 前向推理。Windows MSVC 完整编译、NSIS 安装包及实机运行尚待 Windows 环境验收。

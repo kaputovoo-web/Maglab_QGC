@@ -8,4 +8,5 @@ class MaglabPlanStrategyTest : public UnitTest
 private slots:
     void testGeneratedOutput();
     void testSpiralMissionItemBuilders();
+    void testOfflineVoiceReentry();
 };

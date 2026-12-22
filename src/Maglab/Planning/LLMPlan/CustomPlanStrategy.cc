@@ -47,7 +47,7 @@ void CustomPlanStrategy::_initMetaData()
     _altitudeModeMetaData = new FactMetaData(FactMetaData::valueTypeInt32, this);
     _altitudeModeMetaData->setShortDescription(tr("Altitude Mode"));
     _altitudeModeMetaData->setRawDefaultValue(0);
-    _altitudeModeMetaData->setEnumInfo(QStringList{tr("Relative"), tr("AMSL"), tr("Terrain")}, {0, 1, 2});
+    _altitudeModeMetaData->setEnumInfo(QStringList{tr("相对起飞点"), tr("海拔"), tr("离地")}, {0, 1, 2});
     _altitudeMode.setMetaData(_altitudeModeMetaData, true);
 }
 

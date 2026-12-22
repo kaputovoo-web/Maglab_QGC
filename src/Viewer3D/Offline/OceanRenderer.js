@@ -67,13 +67,14 @@
             float light=max(0.,dot(r,sun));
             float glint=pow(light,160.)+.18*pow(light,16.);
             // Lighter blue-green at close range, deep cobalt towards the horizon.
-            float offshore=smoothstep(0.,105.,depth*.55+distanceToEye*.34);
+            float offshore=smoothstep(0.,105.,depth*.03+distanceToEye*.34);
             vec3 water=mix(vec3(.035,.57,.70),vec3(.021,.24,.455),offshore);
             water*=.66+.53*dot(sun,n);
             vec3 sky=mix(vec3(.76,.87,.91),vec3(.14,.45,.76),smoothstep(0.,.8,r.z));
             vec3 color=mix(water,sky,reflection*(.12+.72*fresnel));
             color+=reflection*glint*vec3(.94,.89,.74)*.8;
-            float fog=1.-exp(-distanceToEye*.00056*mist);
+            // Keep the overhead view clear at all survey scales.
+            float fog=.32*smoothstep(2500.,30000.,distanceToEye)*fresnel*mist;
             color=mix(color,vec3(.76,.87,.91),fog);
             // A bright window overhead disappears at grazing angles underwater.
             float dive=smoothstep(0.,.55,-cameraPosition.z);
@@ -91,7 +92,7 @@
         scene.add(root);
         const uniforms = {
             clock: { value: 0 }, quality: { value: 1 }, amplitude: { value: .16 },
-            mist: { value: 1 }, reflection: { value: 1 }, opacity: { value: .43 }, depth: { value: 6 },
+            mist: { value: 1 }, reflection: { value: 1 }, opacity: { value: .43 }, depth: { value: 120 },
             sun: { value: new T.Vector3(-.45,.79,.41).normalize() }
         };
         const sky = new T.Mesh(new T.SphereGeometry(1, 32, 16), new T.ShaderMaterial({
@@ -188,13 +189,13 @@
             scene.fog = fog;
             fog.color.copy(haze).lerp(below,dive);
             uniforms.mist.value=options.fog;
-            fog.density = .00032*options.fog + dive*.047;
+            fog.density = dive*.047;
             water.position.set(camera.position.x,camera.position.y,0);
             floor.position.set(camera.position.x,camera.position.y,floor.position.z);
             grid.position.x = Math.round(camera.position.x/5)*5;
             grid.position.y = Math.round(camera.position.y/5)*5;
         }
-        return { root, update, floorZ: floor.position.z,
+        return { root, update, surfaceZ: 0, floorZ: floor.position.z,
             waveAt(x,y) {
                 const t=uniforms.clock.value;
                 return uniforms.amplitude.value*(.65*Math.sin(.20*x+.28*y-.71*t)

@@ -19,10 +19,8 @@ Item {
     property string currentView: "fly"
     property string currentTool: ""
     property bool   advancedUI:  QGroundControl.corePlugin.showAdvancedUI
-    property real   _activeY:     0
-    property real   _activeH:     0
 
-    readonly property real _panelWidth: Math.max(220, Math.min(240, width - 16))
+    readonly property real _panelWidth: Math.min(width - 16, Math.max(244, Math.min(320, ScreenTools.defaultFontPixelWidth * 31)))
     readonly property real _topOffset:  ScreenTools.toolbarHeight
     readonly property color _surface:   "#FFFFFF"
     readonly property color _soft:      "#F8FAFC"
@@ -82,10 +80,10 @@ Item {
     // The drawer itself.
     Rectangle {
         id: panel
-        x: root.opened ? 0 : -width
-        y: root._topOffset
+        x: root.opened ? 8 : -width - 8
+        y: root._topOffset + 8
         width: root._panelWidth
-        height: parent.height - y
+        height: Math.max(1, parent.height - y - 8)
         color: root._surface
         radius: 16
         border.width: 1
@@ -95,19 +93,13 @@ Item {
             NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
         }
 
-        // A restrained shadow edge; no heavy drop shadow.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: -6
-            z: -1
-            radius: parent.radius + 6
-            color: "#100F172A"
-        }
+        // Block map clicks on blank parts of the panel.
+        MouseArea { anchors.fill: parent }
 
         ColumnLayout {
             id: content
             anchors.fill: parent
-            anchors.margins: 16
+            anchors.margins: 13
             spacing: 0
 
             RowLayout {
@@ -116,35 +108,25 @@ Item {
 
                 Image {
                     source:    "qrc:/maglab/heu.svg"
-                    width:     28
-                    height:    28
+                    Layout.preferredWidth: 34
+                    Layout.preferredHeight: 34
                     fillMode:  Image.PreserveAspectFit
                     smooth:     true
                     mipmap:     true
                 }
 
-                ColumnLayout {
+                QGCLabel {
                     Layout.fillWidth: true
-                    spacing: 1
-
-                    QGCLabel {
-                        text:       qsTr("Maglab")
-                        color:      root._text
-                        font.bold:  true
-                        font.pointSize: ScreenTools.mediumFontPointSize
-                    }
-
-                    QGCLabel {
-                        text:       qsTr("Navigation")
-                        color:      root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.9
-                    }
+                    text: "MagLab"
+                    font.pointSize: ScreenTools.mediumFontPointSize
+                    font.weight: Font.DemiBold
+                    color: root._text
                 }
 
                 Button {
                     objectName: "mainNavigation_closeButton"
-                    width:      32
-                    height:     32
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
                     padding:    0
                     flat:       true
                     hoverEnabled: !ScreenTools.isMobile
@@ -169,145 +151,125 @@ Item {
 
             // Menu groups. Keep the existing navigation entry points and
             // objectNames so QML UI tests continue to find them.
-            ColumnLayout {
-                id: menuColumn
+            QGCFlickable {
+                id: menuViewport
+                indicatorColor: root._muted
                 Layout.fillWidth: true
-                spacing: 0
+                Layout.fillHeight: true
+                clip: true
+                contentHeight: menuColumn.implicitHeight
+                flickableDirection: Flickable.VerticalFlick
+                ColumnLayout {
+                    id: menuColumn
+                    width: menuViewport.width
+                    spacing: 5
 
-            Repeater {
-                model: [
-                    { section: "FLIGHT", label: qsTr("Fly View"), objectName: "toolbar_viewFly", icon: "/qmlimages/PaperPlane.svg", key: "fly" },
-                    { section: "FLIGHT", label: qsTr("Plan View"), objectName: "toolbar_viewPlan", icon: "/qmlimages/Plan.svg", key: "plan" },
+                    Repeater {
+                        model: [
+                            { label: qsTr("Fly View"), objectName: "toolbar_viewFly", icon: "/qmlimages/PaperPlane.svg", key: "fly" },
+                            { label: qsTr("Plan View"), objectName: "toolbar_viewPlan", icon: "/qmlimages/Plan.svg", key: "plan" },
 
-                    { section: "CONFIGURATION", label: qsTr("Vehicle Setup"), objectName: "toolbar_viewConfigure", icon: "/res/GearWithPaperPlane.svg", key: "configure" },
-                    { section: "CONFIGURATION", label: qsTr("Application Settings"), objectName: "toolbar_viewSettings", icon: "qrc:/maglab/heu.svg", key: "settings", visible: !QGroundControl.corePlugin.options.combineSettingsAndSetup },
+                            { label: qsTr("Vehicle Setup"), objectName: "toolbar_viewConfigure", icon: "/res/GearWithPaperPlane.svg", key: "configure" },
+                            { label: qsTr("Application Settings"), objectName: "toolbar_viewSettings", icon: "qrc:/maglab/Images/Adjust.svg", key: "settings", visible: !QGroundControl.corePlugin.options.combineSettingsAndSetup },
 
-                    { section: "TOOLS", label: qsTr("Analyze"), objectName: "toolbar_viewAnalyze", icon: "/qmlimages/Analyze.svg", key: "analyze", visible: root.advancedUI }
-                ]
+                            { label: qsTr("Analyze"), objectName: "toolbar_viewAnalyze", icon: "/qmlimages/Analyze.svg", key: "analyze", visible: root.advancedUI }
+                        ]
 
-                delegate: ColumnLayout {
-                    id: menuDelegate
-                    Layout.fillWidth: true
-                    spacing: 0
+                        delegate: ColumnLayout {
+                            id: menuDelegate
+                            Layout.fillWidth: true
+                            spacing: 0
 
-                    required property int index
-                    required property var modelData
+                            required property int index
+                            required property var modelData
 
-                    property bool _showSection: index === 0 || index === 2 || (index === 4 && root.advancedUI)
-
-                    QGCLabel {
-                        Layout.fillWidth: true
-                        Layout.topMargin: index === 0 ? 0 : 12
-                        Layout.bottomMargin: 5
-                        visible: menuDelegate._showSection
-                        text: modelData.section
-                        color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.78
-                        font.letterSpacing: 0.8
-                    }
-
-                    Button {
-                        id: menuButton
-                        objectName: modelData.objectName
-                        Layout.fillWidth: true
-                        height: 44
-                        visible: modelData.visible !== false
-                        hoverEnabled: !ScreenTools.isMobile
-                        padding: 0
-
-                        property bool selected: {
-                            if (modelData.key === "fly") return root.currentView === "fly"
-                            if (modelData.key === "plan") return root.currentView === "plan"
-                            if (modelData.key === "configure") return root.currentView === "tool" && root.currentTool === qsTr("Vehicle Configuration")
-                            if (modelData.key === "settings") return root.currentView === "tool" && (root.currentTool === qsTr("Application Settings") || root.currentTool === qsTr("Settings"))
-                            if (modelData.key === "analyze") return root.currentView === "tool" && root.currentTool === qsTr("Analyze Tools")
-                            return false
-                        }
-
-                        onSelectedChanged: {
-                            if (selected) {
-                                var p = mapToItem(menuColumn, 0, 0)
-                                root._activeY = p.y
-                                root._activeH = height
-                            }
-                        }
-
-                        Component.onCompleted: {
-                            if (selected) {
-                                root._activeY = mapToItem(menuColumn, 0, 0).y
-                                root._activeH = height
-                            }
-                        }
-
-                        onClicked: {
-                            if (!mainWindow.allowViewSwitch()) return
-                            root.close()
-                            switch (modelData.key) {
-                            case "fly":     mainWindow.showFlyView(); break
-                            case "plan":    mainWindow.showPlanView(); break
-                            case "configure": mainWindow.showVehicleConfig(); break
-                            case "settings":  mainWindow.showSettingsTool(); break
-                            case "analyze":   mainWindow.showAnalyzeTool(); break
-                            }
-                        }
-
-                        background: Rectangle {
-                            radius: 10
-                            color: menuButton.selected ? root._accentSoft
-                                   : (menuButton.hovered ? root._soft : "transparent")
-                            border.width: menuButton.selected ? 1 : 0
-                            border.color: "#9DDCE3"
-                        }
-
-                        contentItem: RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 11
-
-                            QGCColoredImage {
-                                source:     modelData.icon
-                                width:      19
-                                height:     19
-                                fillMode:   Image.PreserveAspectFit
-                                color:      menuButton.selected ? root._accent : root._muted
+                            visible: modelData.visible !== false
+                            SidebarDivider {
+                                lineColor: root._border
+                                visible: index === 2 || index === 4
+                                Layout.leftMargin: 10
+                                Layout.rightMargin: 10
+                                Layout.bottomMargin: 4
                             }
 
-                            QGCLabel {
+                            Button {
+                                id: menuButton
+                                objectName: modelData.objectName
                                 Layout.fillWidth: true
-                                text:       modelData.label
-                                color:      menuButton.selected ? root._accent : root._text
-                                font.weight: menuButton.selected ? 650 : 400
-                                font.pointSize: ScreenTools.defaultFontPointSize
-                            }
+                                Layout.preferredHeight: Math.max(44, ScreenTools.defaultFontPixelHeight * 2.55)
+                                visible: modelData.visible !== false
+                                hoverEnabled: !ScreenTools.isMobile
+                                padding: 0
 
-                            QGCLabel {
-                                visible:    menuButton.selected
-                                text:       "›"
-                                color:      root._accent
-                                font.pointSize: ScreenTools.mediumFontPointSize
+                                property bool selected: {
+                                    if (modelData.key === "fly") return root.currentView === "fly"
+                                    if (modelData.key === "plan") return root.currentView === "plan"
+                                    if (modelData.key === "configure") return root.currentView === "tool" && root.currentTool === qsTr("Vehicle Configuration")
+                                    if (modelData.key === "settings") return root.currentView === "tool" && (root.currentTool === qsTr("Application Settings") || root.currentTool === qsTr("Settings"))
+                                    if (modelData.key === "analyze") return root.currentView === "tool" && root.currentTool === qsTr("Analyze Tools")
+                                    return false
+                                }
+
+                                onClicked: {
+                                    if (!mainWindow.allowViewSwitch()) return
+                                    root.close()
+                                    switch (modelData.key) {
+                                    case "fly":     mainWindow.showFlyView(); break
+                                    case "plan":    mainWindow.showPlanView(); break
+                                    case "configure": mainWindow.showVehicleConfig(); break
+                                    case "settings":  mainWindow.showSettingsTool(); break
+                                    case "analyze":   mainWindow.showAnalyzeTool(); break
+                                    }
+                                }
+
+                                background: Rectangle {
+                                    radius: 10
+                                    color: menuButton.selected ? root._accentSoft
+                                           : (menuButton.hovered ? root._soft : "transparent")
+                                    Behavior on color { ColorAnimation { duration: 140 } }
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 3
+                                        radius: 2
+                                        height: menuButton.selected ? parent.height * 0.55 : 0
+                                        color: root._accent
+                                        Behavior on height { NumberAnimation { duration: 150 } }
+                                    }
+                                }
+
+                                contentItem: RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 11
+
+                                    QGCColoredImage {
+                                        source:     modelData.icon
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+                                        fillMode:   Image.PreserveAspectFit
+                                        color:      menuButton.selected ? root._accent : root._muted
+                                    }
+
+                                    QGCLabel {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text:       modelData.label
+                                        color:      menuButton.selected ? root._accent : root._text
+                                        font.weight: menuButton.selected ? 650 : 400
+                                        font.pointSize: ScreenTools.defaultFontPointSize
+                                    }
+
+                                }
                             }
                         }
                     }
                 }
             }
-            }
-
-            Item { Layout.fillHeight: true }
-
-            Image {
-                Layout.fillWidth: true
-                Layout.preferredHeight: width / 6.8
-                Layout.bottomMargin: 10
-                source: "qrc:/maglab/xunxun.png"
-                fillMode: Image.PreserveAspectFit
-                opacity: 0.52
-                smooth: true
-            }
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                Layout.preferredHeight: 1
                 color: root._border
                 Layout.bottomMargin: 12
             }
@@ -318,15 +280,15 @@ Item {
 
                 QGCLabel {
                     Layout.fillWidth: true
-                    text:       QGroundControl.appName + "  " + QGroundControl.qgcVersion
+                    text:       QGroundControl.qgcVersion
                     color:      root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.82
+                    font.pointSize: ScreenTools.smallFontPointSize
                     elide:      Text.ElideRight
                 }
 
                 Button {
                     objectName: "toolbar_viewClose"
-                    text:       qsTr("Close")
+                    text:       qsTr("退出应用")
                     flat:       true
                     padding:    6
                     hoverEnabled: !ScreenTools.isMobile
@@ -337,46 +299,16 @@ Item {
                     }
 
                     contentItem: QGCLabel {
-                        text:       qsTr("Close")
+                        text:       parent.text
+                        horizontalAlignment: Text.AlignRight
+                        verticalAlignment: Text.AlignVCenter
                         color:      parent.hovered ? "#D64545" : root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.9
+                        font.pointSize: ScreenTools.defaultFontPointSize
                     }
                 }
             }
         }
 
-        // Scrollspy-style active rail. The Drawer uses the current view
-        // state instead of a web IntersectionObserver; the marker still
-        // follows the active directory entry and moves smoothly.
-        Rectangle {
-            id: menuRail
-            x: 7
-            y: content.y + menuColumn.y
-            width: 2
-            height: menuColumn.height
-            radius: 1
-            color: root._border
-            z: 1
-        }
-
-        Rectangle {
-            id: activeMenuRail
-            x: 6
-            y: content.y + menuColumn.y + root._activeY + (root._activeH - Math.min(root._activeH, 24)) / 2
-            width: 4
-            height: Math.min(root._activeH, 24)
-            radius: 2
-            color: root._accent
-            z: 2
-            opacity: root._activeH > 0 ? 1 : 0
-
-            Behavior on y {
-                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
-            }
-            Behavior on height {
-                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
-            }
-        }
     }
 
     Keys.onEscapePressed: (event) => {

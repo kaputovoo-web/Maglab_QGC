@@ -5,7 +5,7 @@
         {
             "name": "General",
             "qml": "GeneralSettings.qml",
-            "icon": "qrc:/maglab/heu.svg",
+            "icon": "qrc:/maglab/Images/Adjust.svg",
             "pageDefinition": "General.SettingsUI.json"
         },
         {

@@ -63,7 +63,7 @@ void SquarePlanStrategy::_initMetaData()
     _directionMetaData = new FactMetaData(FactMetaData::valueTypeInt32, this);
     _directionMetaData->setShortDescription(tr("Direction"));
     _directionMetaData->setRawDefaultValue(0);
-    _directionMetaData->setEnumInfo(QStringList{tr("Clockwise"), tr("Counter-Clockwise")}, {0, 1});
+    _directionMetaData->setEnumInfo(QStringList{tr("顺时针"), tr("逆时针")}, {0, 1});
     _direction.setMetaData(_directionMetaData, true);
 
     _flightSpeedMetaData = new FactMetaData(FactMetaData::valueTypeDouble, this);
@@ -78,7 +78,7 @@ void SquarePlanStrategy::_initMetaData()
     _altitudeModeMetaData = new FactMetaData(FactMetaData::valueTypeInt32, this);
     _altitudeModeMetaData->setShortDescription(tr("Altitude Mode"));
     _altitudeModeMetaData->setRawDefaultValue(0);
-    _altitudeModeMetaData->setEnumInfo(QStringList{tr("Relative"), tr("AMSL"), tr("Terrain")}, {0, 1, 2});
+    _altitudeModeMetaData->setEnumInfo(QStringList{tr("相对起飞点"), tr("海拔"), tr("离地")}, {0, 1, 2});
     _altitudeMode.setMetaData(_altitudeModeMetaData, true);
 
     _rotationAngleMetaData = new FactMetaData(FactMetaData::valueTypeDouble, this);
@@ -87,7 +87,7 @@ void SquarePlanStrategy::_initMetaData()
     _rotationAngleMetaData->setRawMax(360.0);
     _rotationAngleMetaData->setRawDefaultValue(0.0);
     _rotationAngleMetaData->setDecimalPlaces(0);
-    _rotationAngleMetaData->setRawUnits(QStringLiteral("\302\260"));
+    _rotationAngleMetaData->setRawUnits(QStringLiteral("°"));
     _rotationAngle.setMetaData(_rotationAngleMetaData, true);
 }
 

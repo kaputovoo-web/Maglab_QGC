@@ -216,7 +216,7 @@
         ranges('magRanges',[['offset','偏移 m',0,12,.2],['gain','振幅倍率',.1,3,.1],
             ['radius','线旁邻域 m',1,12,1],['interval','等值间隔',1,25,1],['opacity','磁图透明度',.05,1,.05]],true);
         ranges('magRanges',[['threshold','异常阈值',1,100,1]]);
-        ranges('seaRanges',[['fog','海雾',.2,2,.1],['wave','浪幅 m',0,.55,.01],['opacity','水面不透明度',0,1,.05]]);
+        ranges('seaRanges',[['fog','海雾',0,2,.1],['wave','浪幅 m',0,.55,.01],['opacity','水面不透明度',0,1,.05]]);
         ranges('demoRanges',[['draft','吃水 m',1,3,.05],['shipSpeed','船速 m/s',0,.5,.01],['shipHeading','船向 °',0,359,1]]);
         for(const [key,title] of [['shipLon','船只经度'],['shipLat','船只纬度'],['targetLon','异常点经度'],['targetLat','异常点纬度']]){
             const label=document.createElement('label'), input=document.createElement('input');
@@ -243,7 +243,7 @@
         el('layers').onclick=()=>open(drawer.hidden);
         el('close').onclick=()=>open(false);
         el('sceneMode').onchange=e=>api.switchTo(e.target.value);
-        el('clear').onclick=()=>{survey().reset();map.reset();};
+        el('clear').onclick=()=>{if(el('sceneMode').value==='marine')api.clearReference();survey().reset();map.reset();};
         el('pin').onclick=()=>{survey().pin();set('zero',true,true);};
         el('locate').onclick=()=>{api.focus(survey().latest);open(false);};
         el('lock').onclick=()=>{
@@ -297,7 +297,10 @@
         el('speed').onchange=e=>{const r=api.player();if(r)r.speed=+e.target.value;};
         el('stop').onclick=()=>api.switchTo('marine');
         global.addEventListener('keydown',event=>{
-            if(event.key==='Escape')open(false);
+            if(event.key==='Escape'){
+                el('runChoice').hidden=true;
+                open(false);
+            }
             if(event.target?.matches?.('input, select'))return;
             if(event.key==='Home')api.camera('follow');
         });
@@ -307,10 +310,27 @@
             dockHeight=v.dockHeight||0;
             document.documentElement.style.setProperty('--top',Math.max(52,v.top+3)+'px');
         }
-        let recorder=null;
+        let recorder=null, detection={available:false};
+        function setDetection(update) {
+            detection=update;
+            refreshRecorder();
+        }
+        el('detectRun').onclick=e=>{
+            if(!e.isTrusted || el('detectRun').hidden || detection.busy || recorder?.active)return;
+            if(o.style==='natural')set('style','clear',false);
+            if(!o.candidateLayer)set('candidateLayer',true,false);
+            console.info('MAGTWIN_DETECT');
+        };
         function refreshRecorder() {
             const button=el('capture');
             button.hidden=!recorder || el('sceneMode').value!=='marine';
+            if(button.hidden || recorder.active || !recorder.listening)el('runChoice').hidden=true;
+            const detect=el('detectRun');
+            detect.hidden=button.hidden || recorder?.active || !detection.available;
+            detect.disabled=!!detection.busy;
+            detect.textContent=detection.busy?'检测中…':detection.error?'检测失败 · 重试':
+                detection.count>=0?'YOLO · '+detection.count:'YOLO 检测';
+            detect.title=detection.error||'检测本次磁图';
             if(button.hidden)return;
             button.disabled=!recorder.active && !recorder.listening;
             button.textContent=recorder.active?'结束绘图并停录':button.disabled?'航磁未连接':'开始绘图并记录';
@@ -322,8 +342,18 @@
                     if(o.style==='natural')set('style','clear',false);
                     if(!survey().options.map)set('map',true,true);
                 }
+                if(!recorder.active && (survey().stats.mapped || !el('priorRow').hidden)) {
+                    el('runChoice').hidden=!el('runChoice').hidden;
+                    return;
+                }
                 console.info('MAGTWIN_RECORD:'+(recorder.active?'stop':'start'));
             }
+        };
+        for(const name of ['keepRun','newRun','cancelRun'])el(name).onclick=e=>{
+            if(!e.isTrusted || el('runChoice').hidden)return;
+            el('runChoice').hidden=true;
+            if(name==='cancelRun'||recorder.active||!recorder.listening||el('sceneMode').value!=='marine')return;
+            console.info('MAGTWIN_RECORD:'+(name==='keepRun'?'keep':'start'));
         };
         function setSurveySettings(style,active,listening) {
             recorder={active,listening};
@@ -362,7 +392,7 @@
             state.dockWidth=dockWidth;
             state.dockHeight=dockHeight;
             map.draw(state);
-            if(now-lastInfo<120 && lastSource===state.source)return;
+            if(now-lastInfo<50 && lastSource===state.source)return;
             lastInfo=now;
             lastSource=state.source;
             if(!state.demo&&!api.player())el('datum').textContent=state.source==='PROBE'?
@@ -419,7 +449,7 @@
                 frames=0;started=now;interval=[];maxFrame=0;
             }
         }
-        return {o,draw,viewport,mode,map,setSurveySettings,setEvidence,detect:()=>set('style','clear',false),close:()=>open(false)};
+        return {o,draw,viewport,mode,map,setDetection,setSurveySettings,setEvidence,detect:()=>set('style','clear',false),close:()=>open(false)};
     }
     global.MagTwinScene={create};
 })(window);

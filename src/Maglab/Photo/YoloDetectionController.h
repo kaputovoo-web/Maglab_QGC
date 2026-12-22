@@ -66,6 +66,7 @@ public:
 
     Q_INVOKABLE QString suggestedModelPath() const;
     Q_INVOKABLE void run();
+    Q_INVOKABLE void runForRecording(const QString& path);
     Q_INVOKABLE void runForData(const QString& dataPath);
     Q_INVOKABLE void clear();
 
@@ -84,6 +85,7 @@ private slots:
     void _onFinished();
 
 private:
+    void _run(bool recording);
     void _setError(const QString& message);
 
     QString _dataPath;
