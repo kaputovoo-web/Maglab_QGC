@@ -1,5 +1,6 @@
 #include "SimpleTest.h"
 #include "ScalarFrameParser.h"
+#include "ScalarBinaryParser.h"
 #include <qdebug.h>
 #include <QString>
 #include <QRegularExpression>
@@ -21,25 +22,25 @@ SimpleTest::SimpleTest()
     connect(_tcp, &QTcpSocket::disconnected, this, &SimpleTest::_onTcpDisconnected);
     connect(_tcpServer, &QTcpServer::newConnection, this, &SimpleTest::acceptTcpClient);
     connect(_tcp, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+        if (!_active || _transport != MagSurveySettings::TcpClient) return;
         _listening = false;
-        _errorString = tr("TCP connection failed: %1").arg(_tcp->errorString());
+        _errorString = tr("TCP 连接失败 · %1").arg(_tcp->errorString());
         emit errorStringChanged();
         emit udpStatusChanged();
         // A probe or the Wi-Fi/Ethernet network may not be available during
         // startup. Keep retrying the TCP client instead of requiring the
         // operator to reopen the survey page or restart MagLab.
-        if (_transport == MagSurveySettings::TcpClient && !_saveFlag && _tcpReconnectTimer.isActive() == false) {
+        if (!_tcpReconnectTimer.isActive()) {
             _tcpReconnectTimer.start();
         }
     });
     _tcpReconnectTimer.setInterval(3000);
     connect(&_tcpReconnectTimer, &QTimer::timeout, this, [this]() {
-        if (_transport != MagSurveySettings::TcpClient || _saveFlag) {
+        if (!_active || _transport != MagSurveySettings::TcpClient) {
             _tcpReconnectTimer.stop();
             return;
         }
-        if (_tcp->state() == QAbstractSocket::ConnectedState ||
-                _tcp->state() == QAbstractSocket::ConnectingState) {
+        if (_tcp->state() != QAbstractSocket::UnconnectedState) {
             return;
         }
         _tcp->abort();
@@ -57,49 +58,97 @@ SimpleTest::SimpleTest()
     reloadConnection();
 }
 
-void SimpleTest::reloadConnection()
+QString SimpleTest::validateEndpoint(int transport, const QString& local, const QString& remote, bool heartbeat) const
 {
-    if (_saveFlag) {
-        _errorString = tr("Stop recording before changing the survey connection mode.");
-        emit errorStringChanged();
-        return;
+    if (transport != MagSurveySettings::TcpClient && QHostAddress(local.trimmed()).isNull()) {
+        return tr("本地 IP 无效，监听全部 IPv4 地址请填 0.0.0.0");
     }
+    if (transport == MagSurveySettings::Udp && heartbeat && QHostAddress(remote.trimmed()).isNull()) {
+        return tr("UDP 心跳需要有效的目标 IP");
+    }
+    if (transport == MagSurveySettings::TcpClient &&
+        (remote.trimmed().isEmpty() || remote.trimmed().contains(QRegularExpression(QStringLiteral("[\\s/]"))))) {
+        return tr("请输入 TCP 服务端 IP 或主机名");
+    }
+    return {};
+}
+
+void SimpleTest::_closeTransport()
+{
+    // abort() may emit disconnected synchronously. Disable retries first.
+    _active = false;
     _requestTimer.stop();
     _tcpReconnectTimer.stop();
     _listening = false;
     _heartbeatCount = 0;
     _lastHeartbeatMs = 0;
     _autoSaveTriggered = false;
-    emit heartbeatChanged();
     buffer.clear();
-    if (client) client->abort();
-    if (_tcp) _tcp->abort();
-    _mode = MagSurveySettings::instance()->mode();
-    _transport = MagSurveySettings::instance()->transport();
-    _errorString.clear();
+    client->abort();
+    _tcp->abort();
+    _tcpServer->close();
+    while (_tcpServer->hasPendingConnections()) {
+        if (auto* pending = _tcpServer->nextPendingConnection()) {
+            pending->abort();
+            pending->deleteLater();
+        }
+    }
+    if (_serverClient) {
+        _serverClient->disconnect(this);
+        _serverClient->abort();
+        _serverClient->deleteLater();
+        _serverClient = nullptr;
+    }
+    emit heartbeatChanged();
+}
 
-    if (!MagSurveySettings::instance()->autoCollect() && !_manualCollection) {
+void SimpleTest::reloadConnection()
+{
+    _openTransport(MagSurveySettings::instance()->autoCollect());
+}
+
+void SimpleTest::_openTransport(bool start)
+{
+    if (_saveFlag) {
+        _errorString = tr("Stop recording before changing the survey connection mode.");
+        emit errorStringChanged();
+        return;
+    }
+    _closeTransport();
+    const auto* cfg = MagSurveySettings::instance();
+    _mode = cfg->mode();
+    _binaryScalar = _mode == MagSurveySettings::Scalar && cfg->scalarProtocol() == MagSurveySettings::FusionBinary;
+    _binarySequence = -1;
+    _binaryCrcErrors = 0;
+    _binaryFormatErrors = 0;
+    _transport = cfg->transport();
+    _magSamples.clear();
+    _vectorSamples.clear();
+    ++_sampleRevision;
+    ++_vectorRevision;
+    _lastSampleMs = 0;
+    _sampleRateHz = 0;
+    _lastStatsCount = _sampleCount;
+    _lastStatsMs = QDateTime::currentMSecsSinceEpoch();
+    emit statisticsChanged();
+    _errorString = validateEndpoint(_transport, cfg->localAddress(), cfg->remoteAddress(), cfg->heartbeatEnabled());
+    if (!start || !_errorString.isEmpty()) {
         emit surveyModeChanged();
         emit errorStringChanged();
         emit udpStatusChanged();
         return;
     }
 
-    const QHostAddress localAddress(MagSurveySettings::instance()->localAddress());
-    _tcpServer->close();
-    if (_serverClient) {
-        _serverClient->disconnect(this);
-        _serverClient->deleteLater();
-        _serverClient = nullptr;
-    }
+    _active = true;
+    const QHostAddress localAddress(cfg->localAddress());
     if (_transport == MagSurveySettings::Udp) {
         // Vector probes often have a fixed destination port. Use an exclusive
         // bind so a second MagLab/probe process reports a real conflict instead
         // of silently stealing unicast datagrams.
         const auto flags = QUdpSocket::DontShareAddress;
-        if (!client->bind(localAddress.isNull() ? QHostAddress::AnyIPv4 : localAddress,
+        if (!client->bind(localAddress,
                           quint16(MagSurveySettings::instance()->localPort()), flags)) {
-            _errorString = tr("UDP 端口 %1 已被其他程序占用（请关闭旧版 Maglab、其他探杆软件或改为其他端口）：%2")
+            _errorString = tr("UDP 端口 %1 绑定失败 · %2")
                     .arg(MagSurveySettings::instance()->localPort()).arg(client->errorString());
         } else {
             _listening = true;
@@ -112,7 +161,7 @@ void SimpleTest::reloadConnection()
         _tcp->connectToHost(MagSurveySettings::instance()->remoteAddress(),
                             quint16(MagSurveySettings::instance()->remotePort()));
     } else {
-        if (!_tcpServer->listen(localAddress.isNull() ? QHostAddress::AnyIPv4 : localAddress,
+        if (!_tcpServer->listen(localAddress,
                                 quint16(MagSurveySettings::instance()->localPort()))) {
             _errorString = tr("TCP 服务端监听失败：%1").arg(_tcpServer->errorString());
         } else {
@@ -120,50 +169,33 @@ void SimpleTest::reloadConnection()
         }
     }
 
-    if (MagSurveySettings::instance()->heartbeatEnabled()) {
-        _requestTimer.setInterval(MagSurveySettings::instance()->requestIntervalMs());
-        _requestTimer.start();
+    if (!_listening && _transport != MagSurveySettings::TcpClient) _active = false;
+    if (_active && cfg->heartbeatEnabled()) {
+        _requestTimer.start(cfg->requestIntervalMs());
+        if (_transport == MagSurveySettings::Udp) _requestData();
     }
     emit surveyModeChanged();
     emit errorStringChanged();
     emit udpStatusChanged();
-    if (MagSurveySettings::instance()->heartbeatEnabled()) {
-        _requestData();
-    }
 }
 
 void SimpleTest::startCollection()
 {
-    _manualCollection = true;
-    reloadConnection();
+    _openTransport(true);
 }
 
 void SimpleTest::stopCollection()
 {
-    _manualCollection = false;
-    _requestTimer.stop();
-    _tcpReconnectTimer.stop();
-    _listening = false;
-    buffer.clear();
-    if (client) client->abort();
-    if (_tcpServer) _tcpServer->close();
-    if (_serverClient) {
-        _serverClient->disconnect(this);
-        _serverClient->abort();
-        _serverClient->deleteLater();
-        _serverClient = nullptr;
-    }
-    if (_tcp) _tcp->abort();
-    _heartbeatCount = 0;
-    _lastHeartbeatMs = 0;
-    emit heartbeatChanged();
+    if (_saveFlag) return;
+    _closeTransport();
+    _errorString.clear();
     emit udpStatusChanged();
     emit errorStringChanged();
 }
 
 void SimpleTest::_requestData()
 {
-    if (!MagSurveySettings::instance()->heartbeatEnabled()) {
+    if (!_active || !_listening || !MagSurveySettings::instance()->heartbeatEnabled()) {
         return;
     }
     const QByteArray request("F8");
@@ -187,22 +219,29 @@ void SimpleTest::_requestData()
 
 void SimpleTest::acceptTcpClient()
 {
-    if (_transport != MagSurveySettings::TcpServer || !_tcpServer) return;
+    if (!_active || _transport != MagSurveySettings::TcpServer || !_tcpServer) return;
     while (_tcpServer->hasPendingConnections()) {
         QTcpSocket* socket = _tcpServer->nextPendingConnection();
         if (_serverClient) {
             _serverClient->disconnect(this);
+            _serverClient->abort();
             _serverClient->deleteLater();
         }
+        buffer.clear();
         _serverClient = socket;
         connect(socket, &QTcpSocket::readyRead, this, &SimpleTest::read_tcp_data);
         connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
-            if (_serverClient == socket) _serverClient = nullptr;
+            socket->deleteLater();
+            if (_serverClient != socket) return;
+            _serverClient = nullptr;
+            buffer.clear();
+            emit udpStatusChanged();
         });
         _listening = true;
         _errorString.clear();
         emit errorStringChanged();
         emit udpStatusChanged();
+        if (socket->bytesAvailable()) read_tcp_data();
         if (MagSurveySettings::instance()->heartbeatEnabled()) _requestData();
     }
 }
@@ -210,21 +249,23 @@ void SimpleTest::acceptTcpClient()
 QString SimpleTest::connectionState() const
 {
     if (_transport == MagSurveySettings::TcpClient) {
+        if (_active && _tcp->state() != QAbstractSocket::ConnectedState)
+            return _tcpReconnectTimer.isActive() ? tr("TCP 等待重连") : tr("TCP 连接中");
         return _tcp && _tcp->state() == QAbstractSocket::ConnectedState
                 ? tr("TCP 客户端已连接") : tr("TCP 客户端未连接");
     }
     if (_transport == MagSurveySettings::TcpServer) {
         if (!_tcpServer || !_tcpServer->isListening()) return tr("TCP 服务端未监听");
         return _serverClient && _serverClient->state() == QAbstractSocket::ConnectedState
-                ? tr("TCP 客户端已连接")
-                : tr("TCP 服务端已监听，等待客户端");
+                ? tr("TCP 服务端已连接")
+                : tr("TCP 等待客户端");
     }
     return _listening ? tr("UDP 已监听") : tr("UDP 未监听");
 }
 
 void SimpleTest::_onTcpConnected()
 {
-    if (_transport != MagSurveySettings::TcpClient) return;
+    if (!_active || _transport != MagSurveySettings::TcpClient) return;
     _tcpReconnectTimer.stop();
     _listening = true;
     _errorString.clear();
@@ -235,12 +276,11 @@ void SimpleTest::_onTcpConnected()
 
 void SimpleTest::_onTcpDisconnected()
 {
-    if (_transport != MagSurveySettings::TcpClient) return;
+    if (!_active || _transport != MagSurveySettings::TcpClient) return;
     _listening = false;
+    buffer.clear();
+    _tcpReconnectTimer.start();
     emit udpStatusChanged();
-    if (!_saveFlag) {
-        _tcpReconnectTimer.start();
-    }
 }
 
 void SimpleTest::_updateStatistics()
@@ -317,7 +357,7 @@ QVariantMap SimpleTest::surveyFileSeries(const QString& path, int columnIndex, b
         sampledTimes.append(times.at(i));
         sampledValues.append(values.at(i));
     }
-    if (sampledValues.size() < 2) {
+    if ((values.size() - 1) % stride != 0) {
         sampledTimes.append(times.last());
         sampledValues.append(values.last());
     }
@@ -351,6 +391,7 @@ SimpleTest::~SimpleTest()
     if (_saveFlag) {
         saveStop();
     }
+    _closeTransport();
 }
 
 void SimpleTest::setSaveFlag(bool saveFlag)
@@ -427,44 +468,73 @@ void SimpleTest::save_data(QString data)
 
 void SimpleTest::read_data()
 {
+    if (!_active || _transport != MagSurveySettings::Udp) return;
     while (client->hasPendingDatagrams()) {
         QByteArray datagram;
         datagram.resize(int(client->pendingDatagramSize()));
 
         QHostAddress sender;
-        quint16 senderPort;
-        client->readDatagram(datagram.data(), datagram.size(), &sender, &senderPort);
-
-        // 累加到缓冲区中
-        buffer.append(datagram);
-        // A missing newline or a noisy source must not grow memory indefinitely.
-        if (buffer.size() > 65536) {
-            buffer = buffer.right(4096);
+        quint16 senderPort = 0;
+        const qint64 bytesRead = client->readDatagram(datagram.data(), datagram.size(), &sender, &senderPort);
+        if (bytesRead < 0) {
+            break;
         }
+        datagram.truncate(bytesRead);
+
+        if (_binaryScalar) {
+            // Never assemble a packet from fragments sent by different boards.
+            if (_bufferSender != sender || _bufferSenderPort != senderPort) {
+                buffer.clear();
+                _bufferSender = sender;
+                _bufferSenderPort = senderPort;
+            }
+        }
+        buffer.append(datagram);
+        _processBuffer();
     }
-    _processBuffer();
 }
 
 void SimpleTest::read_tcp_data()
 {
+    if (!_active || _transport == MagSurveySettings::Udp) return;
     QTcpSocket* active = (_transport == MagSurveySettings::TcpServer) ? _serverClient : _tcp;
     if (!active) return;
-    buffer.append(active->readAll());
-    if (buffer.size() > 65536) {
-        buffer = buffer.right(4096);
+    while (active->bytesAvailable() > 0) {
+        const QByteArray chunk = active->read(16384);
+        if (chunk.isEmpty()) break;
+        buffer.append(chunk);
+        _processBuffer();
     }
-    _processBuffer();
 }
 
 void SimpleTest::_processBuffer()
 {
-    // === 逐帧解析 ===
+    if (_binaryScalar) {
+        while (!buffer.isEmpty()) {
+            ScalarFrameParser::Frame frame;
+            const auto result = ScalarBinaryParser::take(buffer, frame);
+            if (result == ScalarBinaryParser::Result::Incomplete) {
+                break;
+            }
+            ++_frameCount;
+            if (result == ScalarBinaryParser::Result::BadCrc) {
+                ++_binaryCrcErrors;
+            } else if (result == ScalarBinaryParser::Result::Invalid) {
+                ++_binaryFormatErrors;
+            } else {
+                _binarySequence = static_cast<int>(frame.count);
+                _appendScalarSample(frame);
+            }
+        }
+        return;
+    }
+
     while (true) {
         //找帧头 "UU"
         int headPos = buffer.indexOf("UU");
         if (headPos == -1) {
             // 没有头，清空无效数据
-            if (buffer.size() > 1024) buffer.clear();
+            buffer = buffer.endsWith('U') ? QByteArray("U") : QByteArray();
             return;
         }
 
@@ -486,6 +556,7 @@ void SimpleTest::_processBuffer()
         //移除已解析的部分
         buffer.remove(0, tailPos + 1);
 
+        ++_frameCount;
         //将字节转字符串
         QString str = QString::fromUtf8(frame).trimmed();
 
@@ -496,12 +567,11 @@ void SimpleTest::_processBuffer()
         }
 
         // === 解析数据 ===
-        if (_mode == MagSurveySettings::Scalar &&
-            str.split(QLatin1Char('+'), Qt::KeepEmptyParts).size() == 25) {
+        if (_mode == MagSurveySettings::Scalar && str.count(QLatin1Char('+')) == 24) {
             // A 25-field UU+len frame is the vector protocol. Scalar frames are
             // the 29-field variant and must continue to the scalar parser.
-            if (_errorString != tr("检测到矢量帧，但当前为标量模式；请切换到矢量 Vector")) {
-                _errorString = tr("检测到矢量帧，但当前为标量模式；请切换到矢量 Vector");
+            if (_errorString != tr("收到矢量帧，请在航磁设置切换为矢量")) {
+                _errorString = tr("收到矢量帧，请在航磁设置切换为矢量");
                 emit errorStringChanged();
             }
             continue;
@@ -566,104 +636,101 @@ void SimpleTest::_processBuffer()
             continue;
         }
         ScalarFrameParser::Frame scalarFrame;
-        if (!ScalarFrameParser::parse(frame, scalarFrame)) {
-            continue;
+        if (ScalarFrameParser::parse(frame, scalarFrame)) {
+            _appendScalarSample(scalarFrame);
         }
-        // UU + len + time/lon/lat/alt/fix/lidar +
-        // op1/op2 + mx/my/mz + gyroXYZ + accXYZ + roll/pitch/yaw + count + CRC
-        time = scalarFrame.time;
-        lon = scalarFrame.lon;
-        lat = scalarFrame.lat;
-        altitude = scalarFrame.altitude;
-        posAccuracy = scalarFrame.fixType;
-        grdClearance = scalarFrame.lidar;
-        const double scalar = scalarFrame.op1;
-        const double scalar2 = scalarFrame.op2;
-        fluxgateX = scalarFrame.mx;
-        fluxgateY = scalarFrame.my;
-        fluxgateZ = scalarFrame.mz;
-        rollAngle = scalarFrame.roll;
-        pitchAngle = scalarFrame.pitch;
-        yawAngle = scalarFrame.yaw;
-        Satellite = scalarFrame.satellites;
-        Barometer = scalarFrame.barometer;
-        Column1 = scalarFrame.column1;
-        Column2 = scalarFrame.column2;
-        Column3 = scalarFrame.column3;
-        AngularX = scalarFrame.gyroX;
-        AngularY = scalarFrame.gyroY;
-        AngularZ = scalarFrame.gyroZ;
-        AccX = scalarFrame.accX;
-        AccY = scalarFrame.accY;
-        AccZ = scalarFrame.accZ;
-
-        // 更新信号值
-        _scalar1 = scalar;
-        _scalar2 = scalar2;
-        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-        _magSamples.push_back({nowMs, scalar, scalar2});
-        _vectorSamples.push_back({nowMs, fluxgateX, fluxgateY, fluxgateZ,
-                                  fluxgateX, fluxgateY, fluxgateZ});
-        _lastSampleMs = nowMs;
-        ++_sampleCount;
-        ++_sampleRevision;
-        ++_vectorRevision;
-        const qint64 vectorOldestMs = nowMs - 105000;
-        while (!_vectorSamples.empty() &&
-               (_vectorSamples.front().ms < vectorOldestMs || _vectorSamples.size() > 50000)) {
-            _vectorSamples.pop_front();
-        }
-        emit dataUpdated();
-        const qint64 oldestMs = nowMs - 105000;
-        while (!_magSamples.empty() && (_magSamples.front().ms < oldestMs || _magSamples.size() > 50000)) {
-            _magSamples.pop_front();
-        }
-
-        QString fullData = QString("%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25")
-                               .arg(time, 0, 'f')
-                               .arg(lon, 0, 'f', DECIMAL_PLACES)
-                               .arg(lat, 0, 'f', DECIMAL_PLACES)
-                               .arg(altitude, 0, 'f')
-                               .arg(posAccuracy, 0, 'f')
-                               .arg(grdClearance, 0, 'f')
-                               .arg(_scalar1, 0, 'f')
-                               .arg(_scalar2, 0, 'f')
-                               .arg(fluxgateX, 0, 'f')
-                               .arg(fluxgateY, 0, 'f')
-                               .arg(fluxgateZ, 0, 'f')
-                               .arg(rollAngle, 0, 'f')
-                               .arg(pitchAngle, 0, 'f')
-                               .arg(yawAngle, 0, 'f')
-                               .arg(Satellite, 0, 'f')
-                               .arg(Barometer, 0, 'f')
-                               .arg(Column1, 0, 'f')
-                               .arg(Column2, 0, 'f')
-                               .arg(Column3, 0, 'f')
-                               .arg(AngularX, 0, 'f')
-                               .arg(AngularY, 0, 'f')
-                               .arg(AngularZ, 0, 'f')
-                               .arg(AccX, 0, 'f')
-                               .arg(AccY, 0, 'f')
-                               .arg(AccZ, 0, 'f');
-
-
-        _maybeAutoSave();
-        if(_saveFlag){
-            save_data(fullData);
-        }
-
-        emit scalar1_changed();
-        emit scalar2_changed();
-        emit vectorChanged();
-        // ✅ 打印验证
-        // qDebug() << "解析到帧: id=" << id << " lat=" << lat << " lon=" << lon << " val=" << scalar;
     }
 }
 
-QVariantMap SimpleTest::magSeries(int windowSeconds, bool removeMean)
+void SimpleTest::_appendScalarSample(const ScalarFrameParser::Frame& scalarFrame)
+{
+    time = scalarFrame.time;
+    lon = scalarFrame.lon;
+    lat = scalarFrame.lat;
+    altitude = scalarFrame.altitude;
+    posAccuracy = scalarFrame.fixType;
+    _lidar = scalarFrame.lidar;
+    const double scalar = scalarFrame.op1;
+    const double scalar2 = scalarFrame.op2;
+    fluxgateX = scalarFrame.mx;
+    fluxgateY = scalarFrame.my;
+    fluxgateZ = scalarFrame.mz;
+    rollAngle = scalarFrame.roll;
+    pitchAngle = scalarFrame.pitch;
+    yawAngle = scalarFrame.yaw;
+    Satellite = scalarFrame.satellites;
+    Barometer = scalarFrame.barometer;
+    Column1 = scalarFrame.column1;
+    Column2 = scalarFrame.column2;
+    Column3 = scalarFrame.column3;
+    _gyroX = scalarFrame.gyroX;
+    _gyroY = scalarFrame.gyroY;
+    _gyroZ = scalarFrame.gyroZ;
+    _accX = scalarFrame.accX;
+    _accY = scalarFrame.accY;
+    _accZ = scalarFrame.accZ;
+
+    // 更新信号值
+    _scalar1 = scalar;
+    _scalar2 = scalar2;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    _magSamples.push_back({nowMs, scalar, scalar2});
+    _vectorSamples.push_back({nowMs, fluxgateX, fluxgateY, fluxgateZ,
+                              fluxgateX, fluxgateY, fluxgateZ});
+    _lastSampleMs = nowMs;
+    ++_sampleCount;
+    ++_sampleRevision;
+    ++_vectorRevision;
+    const qint64 vectorOldestMs = nowMs - 105000;
+    while (!_vectorSamples.empty() &&
+           (_vectorSamples.front().ms < vectorOldestMs || _vectorSamples.size() > 50000)) {
+        _vectorSamples.pop_front();
+    }
+    const qint64 oldestMs = nowMs - 105000;
+    while (!_magSamples.empty() && (_magSamples.front().ms < oldestMs || _magSamples.size() > 50000)) {
+        _magSamples.pop_front();
+    }
+
+    _maybeAutoSave();
+    if (_saveFlag) {
+        const QString fullData = QString("%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25")
+                           .arg(time, 0, 'f')
+                           .arg(lon, 0, 'f', DECIMAL_PLACES)
+                           .arg(lat, 0, 'f', DECIMAL_PLACES)
+                           .arg(altitude, 0, 'f')
+                           .arg(posAccuracy, 0, 'f')
+                           .arg(_lidar, 0, 'f')
+                           .arg(_scalar1, 0, 'f')
+                           .arg(_scalar2, 0, 'f')
+                           .arg(fluxgateX, 0, 'f')
+                           .arg(fluxgateY, 0, 'f')
+                           .arg(fluxgateZ, 0, 'f')
+                           .arg(rollAngle, 0, 'f')
+                           .arg(pitchAngle, 0, 'f')
+                           .arg(yawAngle, 0, 'f')
+                           .arg(Satellite, 0, 'f')
+                           .arg(Barometer, 0, 'f')
+                           .arg(Column1, 0, 'f')
+                           .arg(Column2, 0, 'f')
+                           .arg(Column3, 0, 'f')
+                           .arg(_gyroX, 0, 'f')
+                           .arg(_gyroY, 0, 'f')
+                           .arg(_gyroZ, 0, 'f')
+                           .arg(_accX, 0, 'f')
+                           .arg(_accY, 0, 'f')
+                           .arg(_accZ, 0, 'f');
+        save_data(fullData);
+    }
+    emit dataUpdated();
+    emit scalar1_changed();
+    emit scalar2_changed();
+    emit vectorChanged();
+}
+
+QVariantMap SimpleTest::magSeries(int windowSeconds, bool removeMean, qint64 afterSample)
 {
     const int window = qBound(1, windowSeconds, 300);
-    if (_seriesCacheWindow == window &&
+    if (_seriesCacheAfter == afterSample && _seriesCacheWindow == window &&
         _seriesCacheRemoveMean == removeMean &&
         _seriesCacheRevision == _sampleRevision) {
         return _seriesCache;
@@ -673,12 +740,15 @@ QVariantMap SimpleTest::magSeries(int windowSeconds, bool removeMean)
     const qint64 fromMs = nowMs - qint64(window) * 1000;
 
     const int total = static_cast<int>(_magSamples.size());
-    int first = 0;
+    _seriesCacheAfter = afterSample;
+    int first = total - int(qBound(qint64(0), _sampleCount - afterSample, qint64(total)));
+    QVariantList times;
     while (first < total && _magSamples.at(first).ms < fromMs) {
         ++first;
     }
     const int count = total - first;
     if (count <= 0) {
+        result[QStringLiteral("time")] = QVariantList();
         result[QStringLiteral("count")] = 0;
         result[QStringLiteral("s1")] = QVariantList();
         result[QStringLiteral("s2")] = QVariantList();
@@ -729,11 +799,13 @@ QVariantMap SimpleTest::magSeries(int windowSeconds, bool removeMean)
         bin2 /= binCount;
         const double offset1 = removeMean ? mean1 : 0.0;
         const double offset2 = removeMean ? mean2 : 0.0;
+        times.append(_magSamples.at(end - 1).ms);
         s1.append(bin1 - offset1);
         s2.append(bin2 - offset2);
         diff.append((bin1 - bin2) - (removeMean ? meanDiff : 0.0));
     }
 
+    result[QStringLiteral("time")] = times;
     result[QStringLiteral("count")] = count;
     result[QStringLiteral("s1")] = s1;
     result[QStringLiteral("s2")] = s2;
@@ -748,10 +820,10 @@ QVariantMap SimpleTest::magSeries(int windowSeconds, bool removeMean)
     return _seriesCache;
 }
 
-QVariantMap SimpleTest::magVectorSeries(int windowSeconds, bool removeMean)
+QVariantMap SimpleTest::magVectorSeries(int windowSeconds, bool removeMean, qint64 afterSample)
 {
     const int window = qBound(1, windowSeconds, 300);
-    if (_vectorSeriesCacheWindow == window &&
+    if (_vectorSeriesCacheAfter == afterSample && _vectorSeriesCacheWindow == window &&
         _vectorSeriesCacheRemoveMean == removeMean &&
         _vectorSeriesCacheRevision == _vectorRevision) {
         return _vectorSeriesCache;
@@ -761,7 +833,9 @@ QVariantMap SimpleTest::magVectorSeries(int windowSeconds, bool removeMean)
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const qint64 fromMs = nowMs - qint64(window) * 1000;
     const int total = int(_vectorSamples.size());
-    int first = 0;
+    _vectorSeriesCacheAfter = afterSample;
+    int first = total - int(qBound(qint64(0), _sampleCount - afterSample, qint64(total)));
+    QVariantList times;
     while (first < total && _vectorSamples.at(first).ms < fromMs) {
         ++first;
     }
@@ -794,6 +868,7 @@ QVariantMap SimpleTest::magVectorSeries(int windowSeconds, bool removeMean)
                 ++bins;
             }
             if (bins <= 0) continue;
+            times.append(_vectorSamples.at(end - 1).ms);
             for (int c = 0; c < 9; ++c) {
                 sum[c] /= bins;
                 if (removeMean) sum[c] -= mean[c];
@@ -801,6 +876,7 @@ QVariantMap SimpleTest::magVectorSeries(int windowSeconds, bool removeMean)
             }
         }
     }
+    result[QStringLiteral("time")] = times;
     result[QStringLiteral("count")] = count;
     result[QStringLiteral("s1x")] = s1x; result[QStringLiteral("s1y")] = s1y; result[QStringLiteral("s1z")] = s1z;
     result[QStringLiteral("s2x")] = s2x; result[QStringLiteral("s2y")] = s2y; result[QStringLiteral("s2z")] = s2z;
@@ -853,6 +929,7 @@ int SimpleTest::recordingElapsedSeconds() const
 
 QString SimpleTest::recordingDirectory() const
 {
+    if (_saveFlag) return QFileInfo(_recordingFile).absolutePath();
     return MagLabPaths::instance()->surveyDirForMode(_mode);
 }
 
@@ -869,13 +946,14 @@ void SimpleTest::saveStart()
         emit errorStringChanged();
         return;
     }
-    const QString directory = MagLabPaths::instance()->surveyDirForMode(_mode);
+    const QString task = MissionArchiveManager::instance()->currentSessionName();
+    const QString directory = MagLabPaths::instance()->sessionDir("survey", task, _mode, true);
     if (directory.isEmpty()) {
         _errorString = tr("Survey storage is unavailable.");
         emit errorStringChanged();
         return;
     }
-    DataRecorder::instance()->startRecord(directory, MissionArchiveManager::instance()->currentSessionName());
+    DataRecorder::instance()->startRecord(directory, task);
     if (!DataRecorder::instance()->isRecording()) {
         _errorString = tr("Unable to start the survey recorder.");
         emit errorStringChanged();
@@ -887,6 +965,10 @@ void SimpleTest::saveStart()
         DataRecorder::instance()->push(QString::fromUtf8("时间(HHMMSS.ms),经度(°),纬度(°),海拔高度(m),定位类型,激光雷达高度(m),光泵1(nT),光泵2(nT),磁通门X(nT),磁通门Y(nT),磁通门Z(nT),翻滚角(°),俯仰角(°),偏航角(°),卫星数,气压高度(m),column1,column2,column3,陀螺仪X(°/s),陀螺仪Y(°/s),陀螺仪Z(°/s),加速度X(m/s²),加速度Y(m/s²),加速度Z(m/s²)"));
     }
 
+    // Starting manually before the first packet also consumes this
+    // connection's auto-start, so a later stop stays stopped.
+    _autoSaveTriggered = true;
+    _recordingFile = DataRecorder::instance()->filePath();
     _saveFlag = true;
     _recordingStartMs = QDateTime::currentMSecsSinceEpoch();
     _recordingTimer.start();

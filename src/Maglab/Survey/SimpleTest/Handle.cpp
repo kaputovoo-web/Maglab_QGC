@@ -2,7 +2,6 @@
 
 #include "Common/MagColorMap.h"
 #include "Common/MagLabPaths.h"
-#include "Archive/MissionArchiveManager.h"
 #include "Survey/MagSurveySettings.h"
 
 #include <QDateTime>
@@ -410,13 +409,18 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
                                         QStringLiteral("scalar1"), QStringLiteral("s1")});
     const int pump2Column = findColumn({QStringLiteral("光泵2"), QStringLiteral("pump2"),
                                         QStringLiteral("scalar2"), QStringLiteral("s2")});
-    const int compensatedColumn = findColumn({QStringLiteral("AMC"), QStringLiteral("补偿后"),
-                                              QStringLiteral("compensated"), QStringLiteral("b_comp"),
-                                              QStringLiteral("corrected")});
+    const int amcColumn = findColumn({QStringLiteral("AMC"), QStringLiteral("补偿后"),
+                                      QStringLiteral("compensated"), QStringLiteral("b_comp")});
+    const int itlacnnColumn = findColumn({QStringLiteral("ITLACNN"), QStringLiteral("ITL-ACNN"),
+                                          QStringLiteral("ITL_ACNN")});
     const QString selectedMode = dataMode.isEmpty() ? QStringLiteral("difference") : dataMode;
     if ((selectedMode == QStringLiteral("compensated") || selectedMode == QStringLiteral("amc")) &&
-        compensatedColumn < 0) {
-        res.error = QStringLiteral("数据文件缺少 AMC 数据列（AMC/补偿后/compensated）");
+        amcColumn < 0 && itlacnnColumn < 0) {
+        res.error = QStringLiteral("数据文件缺少补偿数据列（AMC/ITLACNN/补偿后/compensated）");
+        return res;
+    }
+    if (selectedMode == QStringLiteral("itlacnn") && itlacnnColumn < 0) {
+        res.error = QStringLiteral("数据文件缺少 ITLACNN 数据列");
         return res;
     }
 
@@ -459,9 +463,13 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
             b = cols.at(pump2Column).trimmed().toDouble(&okValue);
 
         double value = qQNaN();
-        if (selectedMode == QStringLiteral("compensated") || selectedMode == QStringLiteral("amc")) {
-            if (compensatedColumn >= 0 && cols.size() > compensatedColumn)
-                value = cols.at(compensatedColumn).trimmed().toDouble(&okValue);
+        if (selectedMode == QStringLiteral("itlacnn")) {
+            if (itlacnnColumn >= 0 && cols.size() > itlacnnColumn)
+                value = cols.at(itlacnnColumn).trimmed().toDouble(&okValue);
+        } else if (selectedMode == QStringLiteral("compensated") || selectedMode == QStringLiteral("amc")) {
+            const int column = amcColumn >= 0 ? amcColumn : itlacnnColumn;
+            if (column >= 0 && cols.size() > column)
+                value = cols.at(column).trimmed().toDouble(&okValue);
         } else if (selectedMode == QStringLiteral("pump1")) {
             value = a;
             okValue = std::isfinite(a);
@@ -676,7 +684,8 @@ void Handle::setDataMode(const QString& mode)
     const QString normalized = (mode == QStringLiteral("pump1") ||
                                 mode == QStringLiteral("pump2") ||
                                 mode == QStringLiteral("compensated") ||
-                                mode == QStringLiteral("amc"))
+                                mode == QStringLiteral("amc") ||
+                                mode == QStringLiteral("itlacnn"))
             ? mode : QStringLiteral("difference");
     if (_dataMode == normalized) return;
     _dataMode = normalized;
@@ -842,7 +851,7 @@ void Handle::generateMagImage(QVector<MagPoint> samples, int N)
         }
     }
 
-    const QString basePath = MagLabPaths::instance()->magMapDir();
+    const QString basePath = MagLabPaths::instance()->sessionDir("magmap", _magmapPath, -1);
     if (basePath.isEmpty()) {
         _errorString = tr("Magnetic map storage is unavailable.");
         emit errorStringChanged();
@@ -886,14 +895,14 @@ void Handle::_genMagmap()
     if (_busy) return;   // 生成中忽略重复触发
 
     // Resolve application-owned storage on the GUI thread before launching work.
-    const QString basePath = MagLabPaths::instance()->magMapDir();
+    const QString basePath = MagLabPaths::instance()->sessionDir("magmap", _magmapPath, -1);
     if (basePath.isEmpty()) {
         _errorString = tr("Magnetic map storage is unavailable.");
         emit errorStringChanged();
         return;
     }
     const QString csvPath = _magmapPath;
-    const QString fileStem = MissionArchiveManager::instance()->currentSessionName();
+    const QString fileStem = QFileInfo(csvPath).completeBaseName().left(96);
     const QVector<MagPoint> cachedPts  = _cachedPts;
     const std::vector<Triangle> cachedTris = _cachedTris;
     const bool reuse = !cachedTris.empty();

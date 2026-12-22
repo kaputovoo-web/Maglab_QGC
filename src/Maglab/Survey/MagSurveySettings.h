@@ -14,6 +14,7 @@ class MagSurveySettings : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY modeChanged)
+    Q_PROPERTY(int scalarProtocol READ scalarProtocol NOTIFY scalarProtocolChanged)
     Q_PROPERTY(int transport READ transport WRITE setTransport NOTIFY transportChanged)
     Q_PROPERTY(QString localAddress READ localAddress WRITE setLocalAddress NOTIFY localAddressChanged)
     Q_PROPERTY(int localPort READ localPort WRITE setLocalPort NOTIFY localPortChanged)
@@ -27,9 +28,15 @@ class MagSurveySettings : public QObject
     Q_PROPERTY(int magMapLevels READ magMapLevels WRITE setMagMapLevels NOTIFY magMapSettingsChanged)
     Q_PROPERTY(int magMapGridSize READ magMapGridSize WRITE setMagMapGridSize NOTIFY magMapSettingsChanged)
     Q_PROPERTY(QString photoAttitudeMode READ photoAttitudeMode WRITE setPhotoAttitudeMode NOTIFY photoAttitudeModeChanged)
+    Q_PROPERTY(double photoHfov READ photoHfov WRITE setPhotoHfov NOTIFY photoOverlaySettingsChanged)
+    Q_PROPERTY(double photoVfov READ photoVfov WRITE setPhotoVfov NOTIFY photoOverlaySettingsChanged)
+    Q_PROPERTY(QString photoMagMin READ photoMagMin WRITE setPhotoMagMin NOTIFY photoOverlaySettingsChanged)
+    Q_PROPERTY(QString photoMagMax READ photoMagMax WRITE setPhotoMagMax NOTIFY photoOverlaySettingsChanged)
 
 public:
     enum Mode { Scalar = 0, Vector = 1 };
+    enum ScalarProtocol { Ascii = 0, FusionBinary = 1 };
+    Q_ENUM(ScalarProtocol)
     enum Transport { Udp = 0, TcpClient = 1, TcpServer = 2 };
     Q_ENUM(Mode)
     Q_ENUM(Transport)
@@ -43,6 +50,7 @@ public:
     }
 
     int mode() const { return _mode; }
+    int scalarProtocol() const { return _scalarProtocol; }
     int transport() const { return _transport; }
     QString localAddress() const { return _localAddress; }
     int localPort() const { return _localPort; }
@@ -56,6 +64,10 @@ public:
     int magMapLevels() const { return _magMapLevels; }
     int magMapGridSize() const { return _magMapGridSize; }
     QString photoAttitudeMode() const { return _photoAttitudeMode; }
+    double photoHfov() const { return _photoHfov; }
+    double photoVfov() const { return _photoVfov; }
+    QString photoMagMin() const { return _photoMagMin; }
+    QString photoMagMax() const { return _photoMagMax; }
 
     void setMode(int value);
     void setTransport(int value);
@@ -71,14 +83,19 @@ public:
     void setMagMapLevels(int value);
     void setMagMapGridSize(int value);
     void setPhotoAttitudeMode(const QString& value);
+    void setPhotoHfov(double value);
+    void setPhotoVfov(double value);
+    void setPhotoMagMin(const QString& value);
+    void setPhotoMagMax(const QString& value);
     Q_INVOKABLE void applyConfiguration(int mode, int transport,
                                         const QString& localAddress, int localPort,
                                         const QString& remoteAddress, int remotePort,
                                         int requestIntervalMs, bool heartbeatEnabled,
-                                        bool autoCollect, bool autoSave);
+                                        bool autoCollect, bool autoSave, int scalarProtocol = -1);
 
 signals:
     void modeChanged();
+    void scalarProtocolChanged();
     void transportChanged();
     void localAddressChanged();
     void localPortChanged();
@@ -90,6 +107,7 @@ signals:
     void autoSaveChanged();
     void magMapSettingsChanged();
     void photoAttitudeModeChanged();
+    void photoOverlaySettingsChanged();
     void configurationChanged();
 
 private:
@@ -99,6 +117,7 @@ private:
 
     QSettings _settings;
     int _mode = Scalar;
+    int _scalarProtocol = Ascii;
     int _transport = Udp;
     QString _localAddress = QStringLiteral("0.0.0.0");
     int _localPort = 14551;
@@ -112,4 +131,8 @@ private:
     int _magMapLevels = 30;
     int _magMapGridSize = 200;
     QString _photoAttitudeMode = QStringLiteral("yaw");
+    double _photoHfov = 71.9;
+    double _photoVfov = 49.3;
+    QString _photoMagMin;
+    QString _photoMagMax;
 };

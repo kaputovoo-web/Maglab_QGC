@@ -1,0 +1,199 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QGC
+
+ColumnLayout {
+    id: root
+    property var files: []
+    property string selectedPath: ""
+    property bool locked: false
+    property bool images: false
+    property int mode: MagSurveySettings.mode
+    property string day: ""
+    property string task: ""
+    property string kind: ""
+    readonly property bool unclassified: files.some(f => f.mode < 0)
+    readonly property var byMode: files.filter(f => f.mode === mode).sort((a,b) =>
+        b.day.localeCompare(a.day) || b.task.localeCompare(a.task) || b.modified.localeCompare(a.modified))
+    readonly property var days: [qsTr("全部日期")].concat(Array.from(new Set(byMode.map(f => f.day))).sort().reverse())
+    readonly property var byDay: day ? byMode.filter(f => f.day === day) : byMode
+    readonly property var tasks: [qsTr("全部任务")].concat(Array.from(new Set(byDay.map(f => f.task))))
+    readonly property string needle: search.text.trim().toLowerCase()
+    readonly property var results: byDay.filter(f => (!task || f.task === task) && (!kind || kind === f.kind)
+            && (!needle || (f.path + " " + f.task + " " + f.day).toLowerCase().includes(needle)))
+    signal picked(var file)
+    spacing: 9
+
+    function reset(preferredMode) {
+        day = ""
+        task = ""
+        kind = ""
+        search.clear()
+        mode = preferredMode
+        if (!locked && files.length && !files.some(f => f.mode === mode)) mode = files[0].mode
+    }
+    onFilesChanged: {
+        if (day && !files.some(f => f.mode === mode && f.day === day)) { day = ""; task = "" }
+        if (task && !files.some(f => f.mode === mode && (!day || f.day === day) && f.task === task)) task = ""
+    }
+    function displayName(file) {
+        if (!images) return file.name
+        const suffix = file.name.match(/_(map|overlay)_([a-f0-9-]{12,})\./i)
+        if (!suffix) return file.name
+        return label(file) + "  " + file.modified.slice(11) + "  ·  " + suffix[2].slice(0, 8)
+    }
+    function label(file) {
+        switch (file.kind) {
+        case "photos": return qsTr("照片")
+        case "magmap": return qsTr("磁图")
+        case "photo-overlays": return qsTr("叠加")
+        case "raw": return qsTr("原始")
+        default: return file.kind
+        }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 5
+        Repeater {
+            model: [qsTr("标量"), qsTr("矢量"), qsTr("未分类")]
+            MagUi.Action {
+                required property int index
+                required property string modelData
+                readonly property int value: index === 2 ? -1 : index
+                visible: root.locked ? root.mode === value : (index < 2 || root.unclassified)
+                text: modelData
+                primary: root.mode === value
+                horizontalPadding: 10
+                onClicked: { root.mode = value; root.day = ""; root.task = ""; root.kind = "" }
+            }
+        }
+        Item { Layout.fillWidth: true }
+        MagUi.Caption { text: qsTr("%1 项").arg(root.results.length) }
+        MagUi.Action { text: qsTr("重置"); flatStyle: true; onClicked: root.reset(root.mode) }
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: root.width < 630 ? 2 : (root.images ? 3 : 4)
+        columnSpacing: 7
+        rowSpacing: 7
+        MagUi.Choice {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            model: root.days
+            currentIndex: Math.max(0, root.days.indexOf(root.day))
+            onActivated: i => { root.day = i ? root.days[i] : ""; root.task = "" }
+        }
+        MagUi.Choice {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            model: root.tasks
+            currentIndex: Math.max(0, root.tasks.indexOf(root.task))
+            onActivated: i => root.task = i ? root.tasks[i] : ""
+        }
+        MagUi.Choice {
+            visible: !root.images
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            readonly property var kinds: ["", "raw", "AMC", "ITL-ACNN"]
+            model: [qsTr("全部数据"), qsTr("原始数据"), "AMC", "ITL-ACNN"]
+            currentIndex: kinds.indexOf(root.kind)
+            onActivated: i => root.kind = kinds[i]
+        }
+        TextField {
+            id: search
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 190
+            Layout.preferredHeight: 35
+            Layout.columnSpan: root.images && root.width < 630 ? 2 : 1
+            color: "#18344D"
+            placeholderTextColor: "#648096"
+            placeholderText: qsTr("搜索文件名或路径")
+            font.pixelSize: 14
+            leftPadding: 10
+            background: Rectangle { color: "#F7FAFC"; radius: 6; border.color: search.activeFocus ? "#087B7B" : "#DCE5ED" }
+        }
+    }
+    ListView {
+        id: list
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        reuseItems: true
+        model: root.results
+        ScrollBar.vertical: ScrollBar {}
+        delegate: ItemDelegate {
+            id: entry
+            required property var modelData
+            width: list.width - 9
+            height: root.images ? 74 : 62
+            leftPadding: 9
+            rightPadding: 9
+            hoverEnabled: true
+            highlighted: modelData.path === root.selectedPath
+            onClicked: root.picked(modelData)
+            ToolTip.visible: hovered && !pressed
+            ToolTip.delay: 700
+            ToolTip.text: modelData.path
+            background: Rectangle {
+                radius: 6
+                color: entry.highlighted ? "#DEF4F1" : entry.hovered ? "#EFF7FA" : "#FFFFFF"
+            }
+            contentItem: RowLayout {
+                spacing: 10
+                Image {
+                    visible: root.images
+                    Layout.preferredWidth: 76
+                    Layout.preferredHeight: 50
+                    fillMode: Image.PreserveAspectFit
+                    sourceSize.width: 152
+                    asynchronous: true
+                    source: root.images && ["photos", "magmap", "photo-overlays"].includes(entry.modelData.kind) ? entry.modelData.url : ""
+                }
+                Rectangle {
+                    visible: !root.images
+                    Layout.preferredWidth: 66
+                    Layout.preferredHeight: 26
+                    radius: 6
+                    color: entry.modelData.kind === "raw" ? "#E8F0FB" : "#DAF1EC"
+                    Text {
+                        anchors.centerIn: parent
+                        text: root.label(entry.modelData)
+                        color: entry.modelData.kind === "raw" ? "#325F96" : "#086E65"
+                        font.pixelSize: 12
+                        font.bold: true
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.displayName(entry.modelData)
+                        color: "#132F49"
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideMiddle
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: entry.modelData.day + "   ·   " + entry.modelData.task + "   ·   " + entry.modelData.size
+                        color: "#537089"
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                }
+                MagUi.Caption { visible: list.width > 540; text: entry.modelData.modified }
+                Text { text: entry.highlighted ? "✓" : "›"; color: "#087B7B"; font.pixelSize: 19 }
+            }
+        }
+        MagUi.Caption {
+            anchors.centerIn: parent
+            visible: list.count === 0
+            text: qsTr("没有匹配的文件")
+        }
+    }
+}

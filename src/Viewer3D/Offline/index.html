@@ -2,56 +2,168 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MagLab Offline 3D Terrain</title>
-<style>
-html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#07131d}
-#status{position:absolute;left:12px;bottom:12px;z-index:2;color:#dbeafe;font:13px 'Times New Roman',serif;background:rgba(0,0,0,.55);padding:5px 9px;border-radius:4px}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Maglab · 海洋航磁</title>
+<link rel="stylesheet" href="MagTwin.css">
 </head>
 <body>
+<main id="stage">
 <div id="view"></div>
-<div id="status">MagLab offline terrain loading…</div>
+<canvas id="overlay"></canvas>
+<div id="reading" hidden></div>
+<div id="tools" hidden>
+    <div id="modes">
+        <select id="sceneMode" aria-label="场景">
+            <option value="marine">海洋测绘</option>
+            <option id="demo" value="demo">海域演示</option>
+            <option id="record" value="replay" hidden>记录回放</option>
+        </select>
+        <select aria-label="海面显示" id="style"><option value="natural">写实</option><option value="clear" selected>探测</option><option value="analysis">分析</option></select>
+    </div>
+    <nav id="cameraModes" aria-label="观察视角">
+        <button data-mode="follow">跟飞</button><button data-mode="free">自由</button><button data-mode="top">俯视</button>
+        <button data-mode="overview">总览</button><button data-mode="side">侧视</button><button data-mode="under">水下</button>
+        <button id="recenter" title="仅将当前视角对准无人机或探头" aria-label="居中">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/><circle cx="12" cy="12" r="1.5"/></svg>
+        </button>
+    </nav>
+    <div id="actions"><button id="capture" hidden title="同步绘制磁图与保存航磁数据">开始绘图并记录</button>
+    <button id="layers" aria-expanded="false" title="场景与航磁图层">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m2 7 10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg> 图层
+    </button></div>
+    <div id="context"><b id="source" hidden></b><span id="datum"></span></div>
+</div>
+<div id="status">正在加载离线场景…</div>
+<aside id="drawer" hidden>
+    <header>场景与图层 <button id="close" title="关闭图层">×</button></header>
+    <details open><summary>任务融合</summary>
+        <div id="fusionOptions"></div>
+        <small id="fusionSummary">暂无叠加图或检测结果</small>
+        <footer><button id="locateFusion" disabled>定位测区</button><button id="nextCandidate" disabled>下一候选点</button></footer>
+    </details>
+    <details><summary>飞行与测量</summary><div id="flightOptions"></div></details>
+    <details open><summary>航磁 · 实时磁图</summary>
+        <div id="magOptions"></div>
+        <label><span id="channelMode">通道</span><select id="channel"></select></label>
+        <small id="vectorReading" hidden></small>
+        <small>插值跟随航磁设置，异常检测仅使用实测点。</small>
+        <label>时间窗<select id="window"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="-1">连续段</option><option value="0">缓存全段</option></select></label>
+        <label>色标<select id="palette"></select></label>
+        <label>量程<select id="scale"><option value="fixed">固定</option><option value="auto">自动</option><option value="p95">P95</option></select></label>
+        <div id="magRanges"></div>
+        <footer><button id="pin">当前值设为基线</button><button id="locate">定位</button><button id="clear">清空</button></footer>
+        <small id="quality"></small>
+    </details>
+    <details><summary>海面与测区边界</summary>
+        <div id="seaOptions"></div><div id="seaRanges"></div>
+        <label>图形质量<select id="qualityLevel"><option value="0">低</option><option value="1" selected>中</option><option value="2">高</option></select></label>
+        <label class="upload">导入 WGS84 边界 · GeoJSON<input id="geojson" type="file" accept=".geojson,.json"></label>
+        <small>参考平面 −6 m · 无实测海深。投影显示航空测量值，未做向下延拓。</small>
+    </details>
+    <details id="objectsPanel"><summary>演示对象</summary>
+        <div id="demoOptions"></div><div id="demoRanges"></div>
+        <footer><button data-mode="ship">观察船只</button><button data-mode="target">查看异常点</button></footer>
+    </details>
+    <details><summary>本地回放与诊断</summary>
+        <label>记录时间<select id="clockType"><option value="clock">HHMMSS.ms</option><option value="seconds">累计秒</option></select></label>
+        <label class="upload" id="import">导入原始记录 / AMC / ITL-ACNN<input id="file" type="file" accept=".csv,.txt"></label>
+        <small>仅离线时可回放。连接载具或接收航磁数据将退出演示与文件回放。</small>
+        <div id="diagnostics"></div>
+    </details>
+</aside>
+<aside id="review" hidden aria-label="磁异常判读">
+    <header>磁异常判读 <button id="reviewClose" aria-label="关闭">×</button></header>
+    <div id="observation"></div>
+    <form id="reviewForm">
+        <fieldset id="kind"><legend>目标类型</legend>
+            <div id="kindChoices"></div>
+        </fieldset>
+        <label><span id="depthTitle">估计深度 · m</span><input type="number" min="0.001" max="10000" step="any" placeholder="未知" id="estimateDepth"></label>
+        <label>磁矩模长 · A·m²<input type="number" min="0" step="any" placeholder="未知" id="moment"></label>
+        <label>模型方位 · °<input type="number" min="0" max="359.999" step="any" placeholder="正北 0°" id="estimateYaw"></label>
+        <small>人工判断仅作标注。船体默认浮于海面，潜艇深度按艇体中心计算。</small>
+        <small role="alert" id="reviewMessage"></small>
+        <footer><button type="button" id="undoReview">撤销标注</button><button type="button" id="inspect">近看</button><button id="applyReview" type="submit">应用判断</button></footer>
+    </form>
+</aside>
+<section id="mini" hidden>
+    <canvas width="480" height="290" id="chart" title="拖动平移 · 滚轮缩放 · 双击俯视"></canvas>
+    <button id="resizeChart" aria-label="调整局部图大小" title="拖动调整窗口大小">⤢</button>
+    <nav><button id="miniToggle">局部图 ▾</button><button id="zoomIn">＋</button><button id="zoomOut">−</button><button id="mapHome" title="恢复局部图跟随">归中</button></nav>
+</section>
+<div id="legend" hidden title="双击恢复自动量程">
+    <header><b id="quantity"></b><span id="value"></span><button id="lock" title="锁定或自动调整量程">固定</button></header>
+    <div id="gradient"><i id="cursor"></i></div>
+    <footer><span id="low"></span><span id="mid"></span><span id="high"></span></footer>
+</div>
+<div id="playback" hidden>
+    <button id="pause">暂停</button><button id="restart">重播</button>
+    <input type="range" min="0" max="1" id="seek" aria-label="回放时间"><span id="elapsed"></span>
+    <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>5</option><option>10</option></select>×
+    <button id="stop">退出</button>
+</div>
+<pre id="stats" hidden></pre>
+</main>
 <script src="three.min.js"></script>
-<script src="terrain.js"></script>
+<script src="MagTwinModels.js"></script>
+<script src="QuadPlane3000.js"></script>
+<script src="MagTwinCharts.js"></script>
+<script src="MagTwinSurvey.js"></script>
+<script src="MagTwinMarine.js"></script>
+<script src="OceanRenderer.js"></script>
+<script src="MagTwinReplay.js"></script>
+<script src="SubmarineData.js"></script>
+<script src="MagTwinReview.js"></script>
+<script src="MagTwinMap.js"></script>
+<script src="MagTwinScene.js"></script>
+<script src="MagTwinUAVData.js"></script>
 <script>
 (function () {
     var status = document.getElementById('status');
-    var terrain = window.maglabTerrain;
-    if (!terrain) { status.textContent = 'Offline DEM data missing'; return; }
-
     var params = new URLSearchParams(window.location.search);
     function numberParam(name, fallback) {
+        if (!params.has(name)) return fallback;
         var value = Number(params.get(name));
         return isFinite(value) ? value : fallback;
     }
-    var heightScale = numberParam('heightScale', 1.5);
-    var terrainOpacity = numberParam('terrainOpacity', 0.55);
-    var demVerticalOffset = numberParam('demVerticalOffset', 0);
-    var terrainMode = Number(params.get('terrainMode'));
-    if (!isFinite(terrainMode)) terrainMode = 2;
     var fovVisible = params.get('fovVisible') !== 'false';
     var fovVertical = numberParam('fovVertical', 71);
     var fovHorizontal = numberParam('fovHorizontal', 45);
     var fovOpacity = numberParam('fovOpacity', 0.22);
-    if (terrainMode === 2) {
-        terrain.centerLon = 120.0;
-        terrain.centerLat = 35.95;
+    const radians = Math.PI / 180;
+    // Local east/north from WGS84 ECEF. Keep height independent of Earth curvature.
+    // Each source owns its origin, including recordings imported far from the live vehicle.
+    function projection() {
+        let origin;
+        return (lon,lat,z=0)=>{
+            const a=lon*radians,b=lat*radians;
+            const sin=Math.sin(b),cos=Math.cos(b),e2=.0066943799901413165;
+            const n=6378137/Math.sqrt(1-e2*sin*sin);
+            const x=n*cos*Math.cos(a),y=n*cos*Math.sin(a),up=n*(1-e2)*sin;
+            if(!origin)origin={x,y,up,sin,cos,e:Math.cos(a),f:Math.sin(a)};
+            const r=origin,dx=x-r.x,dy=y-r.y;
+            return new THREE.Vector3(dy*r.e-dx*r.f,(up-r.up)*r.cos-(dx*r.e+dy*r.f)*r.sin,z);
+        };
     }
-    var centerLon = terrain.centerLon || (terrain.minLon + terrain.maxLon) * 0.5;
-    var centerLat = terrain.centerLat || (terrain.minLat + terrain.maxLat) * 0.5;
-    var centerMetersPerLon = 111320 * Math.cos(centerLat * Math.PI / 180);
-    var metersPerLat = 111320;
+    let localPoint=projection(), reference=null, probeStart=null;
+    function surveyPoint(lon,lat,alt) {
+        probeStart ??= alt;
+        return localPoint(lon,lat,alt-(reference??probeStart));
+    }
 
     var scene = new THREE.Scene();
     scene.background = new THREE.Color(0x8ec9e8);
     scene.fog = new THREE.Fog(0x8ec9e8, 18000, 70000);
     var camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 5, 120000);
-    // The DEM/Three.js scene is Z-up, while Three.js cameras default to Y-up.
-    // Without this the terrain is rendered as a near-vertical wall after a
-    // center/follow operation.
     camera.up.set(0, 0, 1);
-    var renderer = new THREE.WebGLRenderer({ antialias: true });
+    var renderer;
+    try {
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+    } catch (error) {
+        status.textContent = 'WebGL 不可用，请切回二维地图';
+        document.getElementById('tools').hidden = true;
+        return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight);
     document.getElementById('view').appendChild(renderer.domElement);
@@ -63,188 +175,246 @@ html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;backgr
     fill.position.set(9000, 7000, 4000);
     scene.add(fill);
 
-    function lngLatToLocal(lon, lat) {
-        return {
-            x: (lon - centerLon) * centerMetersPerLon,
-            y: (lat - centerLat) * metersPerLat
-        };
-    }
-    function terrainElevationAt(lon, lat) {
-        var n = terrain.width;
-        var m = terrain.height;
-        var col = Math.max(0, Math.min(n - 1, Math.round((lon - terrain.minLon) / (terrain.maxLon - terrain.minLon) * (n - 1))));
-        var row = Math.max(0, Math.min(m - 1, Math.round((terrain.maxLat - lat) / (terrain.maxLat - terrain.minLat) * (m - 1))));
-        return terrain.values[row][col] + demVerticalOffset;
-    }
-    function terrainZ(alt) {
-        return alt * heightScale;
-    }
-    function makeTerrainGeometry() {
-        var n = terrain.width;
-        var m = terrain.height;
-        var positions = [], colors = [], uvs = [], indices = [];
-        for (var row = 0; row < m; row++) {
-            var lat = terrain.maxLat - (terrain.maxLat - terrain.minLat) * row / (m - 1);
-            for (var col = 0; col < n; col++) {
-                var lon = terrain.minLon + (terrain.maxLon - terrain.minLon) * col / (n - 1);
-                var local = lngLatToLocal(lon, lat);
-                var rawElevation = terrain.values[row][col];
-                var elevation = rawElevation + demVerticalOffset;
-                positions.push(local.x, local.y, elevation * heightScale);
-                var t = (rawElevation - terrain.minElevation) / Math.max(1, terrain.maxElevation - terrain.minElevation);
-                var color = new THREE.Color();
-                color.setHSL(0.30 - 0.12 * t, 0.42, 0.34 + 0.18 * t);
-                colors.push(color.r, color.g, color.b);
-                uvs.push(col / (n - 1), 1 - row / (m - 1));
-            }
-        }
-        for (var r = 0; r < m - 1; r++) {
-            for (var c = 0; c < n - 1; c++) {
-                var a = r * n + c, b = a + 1, cc = a + n, d = cc + 1;
-                indices.push(a, cc, b, b, cc, d);
-            }
-        }
-        var geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-        geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-        geometry.setIndex(indices);
-        geometry.computeVertexNormals();
-        return geometry;
-    }
-
-    var terrainGeometry = makeTerrainGeometry();
-    var terrainMaterial = new THREE.MeshPhongMaterial({
-        vertexColors: true,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: terrainOpacity,
-        depthTest: true,
-        depthWrite: true
-    });
-    var terrainMesh = new THREE.Mesh(terrainGeometry, terrainMaterial);
-    scene.add(terrainMesh);
-
+    const world=new THREE.Group();
+    scene.add(world);
+    let marine=null,player=null,routeInput=[],lastRouteVisibility=null;
     var target = new THREE.Vector3(0, 0, 0);
     var cameraYaw = 0;
     var cameraPitch = 55 * Math.PI / 180;
-    var requestedZoom = Number(params.get('zoom'));
-    if (!isFinite(requestedZoom)) requestedZoom = 17;
-    var cameraDistance = Math.max(400, 9000 * Math.pow(2, 11 - requestedZoom));
+    var cameraDistance = 90;
     var followVehicle = false;
     var lastVehicle = null;
-    var vehicleGroup = null;
-    var fovGroup = null;
+    var vehicleGroup = new THREE.Group();
+    vehicleGroup.visible = false;
+    world.add(vehicleGroup);
+    var aircraft = null;
+    var failedAirframe = null;
+    var session = null;
+    var lastUpdate = 0;
+    var lastAgl;
+    var detailDistance = 60;
+    var goalRotation = new THREE.Quaternion();
+    var goalEuler = new THREE.Euler();
+    var forward = new THREE.Vector3();
+    var viewMode = 'overview';
+    var modeButtons = document.querySelectorAll('[data-mode]');
+    var magneticGroup = null;
     var fovMesh = null;
+    // The demo and replay aircraft are disposable. Keep the shared camera
+    // geometry out of their model trees when switching between data sources.
+    const previewCamera = new THREE.Group();
+    scene.add(previewCamera);
+    const cornerRay = new THREE.Vector3();
+    const halfWidth = Math.tan(fovHorizontal * Math.PI / 360);
+    const halfHeight = Math.tan(fovVertical * Math.PI / 360);
     var routeGroup = null;
     var routeLinePoints = [];
-    var routePointSeqs = [];
     var routeTubeGroup = null;
     var routeMarkers = [];
+    var closeRoute = false;
     var groundMarkers = [];
-    var routePositions = [];
     var routeProgressIndex = -1;
     var currentWaypoint = -1;
 
+    let transition=null, shift=0, desiredShift=0;
+    function frameSubject() {
+        const w=Math.max(1,innerWidth), h=Math.max(1,innerHeight);
+        if (shift) camera.setViewOffset(w,h,0,-shift*h,w,h);
+        else camera.clearViewOffset();
+    }
     function cameraUpdate() {
-        var horizontal = cameraDistance * Math.cos(cameraPitch);
-        camera.position.set(
-            target.x + Math.sin(cameraYaw) * horizontal,
-            target.y - Math.cos(cameraYaw) * horizontal,
-            target.z + cameraDistance * Math.sin(cameraPitch));
+        const near=Math.min(5,cameraDistance*.014);
+        if(near!==camera.near){camera.near=near;camera.updateProjectionMatrix();}
+        if(closeRoute!==(cameraDistance<detailDistance)){
+            closeRoute=cameraDistance<detailDistance;
+            updateWaypointStates();
+            rebuildRouteTubes();
+        }
+        const horizontal=cameraDistance*Math.cos(cameraPitch);
+        camera.position.set(target.x+Math.sin(cameraYaw)*horizontal,
+            target.y-Math.cos(cameraYaw)*horizontal,target.z+cameraDistance*Math.sin(cameraPitch));
+        if(cameraPitch===Math.PI/2)camera.up.set(-Math.sin(cameraYaw),Math.cos(cameraYaw),0);
+        else camera.up.set(0,0,1);
         camera.lookAt(target);
     }
     cameraUpdate();
-
-    var drag = false, dragX = 0, dragY = 0;
-    renderer.domElement.addEventListener('pointerdown', function (e) {
-        drag = true; dragX = e.clientX; dragY = e.clientY;
-        renderer.domElement.setPointerCapture(e.pointerId);
-        if (followVehicle) {
-            followVehicle = false;
-            console.log('MAGLAB_FOLLOW:false');
+    function blendCamera(now) {
+        if (!transition) return;
+        cameraUpdate();
+        const t=THREE.MathUtils.smoothstep(now-transition.start,0,480);
+        camera.position.lerp(transition.from,1-t);
+        camera.quaternion.slerp(transition.rotation,1-t);
+        shift=THREE.MathUtils.lerp(transition.shift,desiredShift,t);
+        frameSubject();
+        if(t>=1)transition=null;
+    }
+    let drag=false, pan=false, dragX=0, dragY=0, clicked=false;
+    const surface=renderer.domElement;
+    function pointer(e) {
+        const v=window.visualViewport;
+        return v ? [(e.clientX-v.offsetLeft)*v.scale,(e.clientY-v.offsetTop)*v.scale] : [e.clientX,e.clientY];
+    }
+    surface.addEventListener('pointerdown',e=>{
+        if(e.button!==0 && e.button!==2 && e.button!==undefined)return;
+        ui.close();
+        pan=e.button===2||e.shiftKey;
+        drag=true;clicked=true;[dragX,dragY]=pointer(e);
+        surface.setPointerCapture(e.pointerId);
+    });
+    surface.addEventListener('pointerup',e=>{
+        if(clicked && !pan) ui.map.pick(...pointer(e));
+        drag=clicked=false;
+        if(surface.hasPointerCapture?.(e.pointerId))surface.releasePointerCapture(e.pointerId);
+    });
+    surface.addEventListener('pointercancel',()=>{drag=clicked=false;});
+    surface.addEventListener('pointermove',e=>{
+        if(!drag)return;
+        const [x,yPos]=pointer(e);
+        const dx=x-dragX,dy=yPos-dragY;
+        if(clicked && Math.hypot(dx,dy)<3)return;
+        if(clicked)setCameraMode('free');
+        clicked=false;
+        if(pan){
+            const u=2*cameraDistance*Math.tan(camera.fov*radians/2)/innerHeight;
+            const y=dy/Math.max(.15,Math.sin(cameraPitch));
+            target.x-=u*(dx*Math.cos(cameraYaw)+y*Math.sin(cameraYaw));
+            target.y+=u*(y*Math.cos(cameraYaw)-dx*Math.sin(cameraYaw));
+        }else{
+            cameraYaw-=dx*.005;
+            cameraPitch=THREE.MathUtils.clamp(cameraPitch+dy*.004,.04,Math.PI/2);
         }
-    });
-    renderer.domElement.addEventListener('pointerup', function (e) {
-        drag = false;
-        try { renderer.domElement.releasePointerCapture(e.pointerId); } catch (e) {}
-    });
-    renderer.domElement.addEventListener('pointermove', function (e) {
-        if (!drag) return;
-        cameraYaw -= (e.clientX - dragX) * 0.005;
-        cameraPitch = Math.max(12 * Math.PI / 180, Math.min(82 * Math.PI / 180, cameraPitch + (e.clientY - dragY) * 0.004));
-        dragX = e.clientX; dragY = e.clientY;
+        [dragX,dragY]=pointer(e);
         cameraUpdate();
     });
-    renderer.domElement.addEventListener('wheel', function (e) {
+    surface.addEventListener('wheel',e=>{
         e.preventDefault();
-        cameraDistance = Math.max(300, Math.min(50000, cameraDistance * (1 + e.deltaY * 0.001)));
+        if(viewMode==='overview')setCameraMode('free');
+        cameraDistance=THREE.MathUtils.clamp(cameraDistance*Math.exp(e.deltaY*.001),1.4,120000);
         cameraUpdate();
-    }, { passive: false });
-    renderer.domElement.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-
-    function setTargetFromVehicle() {
-        if (!lastVehicle) return;
-        target.set(lastVehicle.x, lastVehicle.y, lastVehicle.z);
-        if (followVehicle) {
-            cameraYaw = -lastVehicle.heading * Math.PI / 180;
+    },{passive:false});
+    surface.addEventListener('contextmenu',e=>e.preventDefault());
+    surface.addEventListener('dblclick',e=>{
+        const p=ui.map.pick(...pointer(e));
+        if(p)focusPoint(p);else setCameraMode('follow');
+    });
+    function focusPoint(p) {
+        if(!p||p.x===undefined)return;
+        setCameraMode('free');
+        target.set(p.x,p.y,p.z);
+        cameraDistance=30;cameraPitch=.8;cameraUpdate();
+    }
+    function subject(){
+        if(marine)return marine.aircraft;
+        if(player)return player.aircraft.visible?player.aircraft:null;
+        return lastVehicle?vehicleGroup:null;
+    }
+    function centerVehicle() {
+        const plane=subject();
+        if(!plane)return;
+        target.copy(plane.position);
+        if(viewMode==='follow'){
+            if (plane === vehicleGroup && aircraft) target.z += aircraft.root.position.z;
+            forward.set(0,1,0).applyQuaternion(plane.quaternion);
+            if(Math.hypot(forward.x,forward.y)>.001)cameraYaw=Math.atan2(-forward.x,forward.y);
         }
         cameraUpdate();
     }
-    function centerVehicle() {
-        if (!lastVehicle) return;
-        target.set(lastVehicle.x, lastVehicle.y, lastVehicle.z);
-        if (followVehicle) cameraYaw = -lastVehicle.heading * Math.PI / 180;
+    function fitOverview() {
+        const bounds=new THREE.Box3();
+        if(!marine && !player)for(const point of routeLinePoints) bounds.expandByPoint(point);
+        if(subject())bounds.expandByPoint(subject().position);
+        if(marine) {
+            bounds.expandByObject(marine.ship);
+            bounds.expandByPoint(marine.target.position);
+            bounds.expandByPoint(new THREE.Vector3(-28,-16,-6));
+            bounds.expandByPoint(new THREE.Vector3(28,14,19));
+        }
+        for(const p of currentSurvey().history)if(p.x!==undefined)bounds.expandByPoint(p);
+        if(bounds.isEmpty()){
+            target.set(0,0,0);
+            cameraDistance=90;
+        }else{
+            bounds.getCenter(target);
+            cameraDistance=Math.max(24,(marine ? .95 : 1.35)*bounds.getSize(new THREE.Vector3()).length()/Math.min(1,camera.aspect));
+        }
+        cameraYaw=.18;
+        cameraPitch=(marine?33:55)*radians;
+        cameraUpdate();
+    }
+    function followDistance() {
+        // The imported airframes use metres. Frame the wider wing without scaling the mesh.
+        const wideWing = selectedAirframe === 'Q3000' && !marine && !player;
+        const width = wideWing ? 3 / .23 : 1.205 / .16;
+        return THREE.MathUtils.clamp(width / (2 * camera.aspect * Math.tan(camera.fov * radians / 2)),
+            wideWing ? 4.5 : 2.6, wideWing ? 14 : 8);
+    }
+    function setCameraMode(mode) {
+        const inspect=mode==='ship'||mode==='target';
+        if(inspect?!marine:!['follow','free','top','overview','side','under'].includes(mode))return;
+        transition=mode==='free'?null:{from:camera.position.clone(),rotation:camera.quaternion.clone(),shift,start:performance.now()};
+        viewMode=mode;
+        desiredShift=mode==='free'?shift:mode==='overview' ? .163 : mode==='top' ? .015 : .14;
+        if(inspect){
+            target.copy(marine[mode].position);
+            if(mode==='ship')target.z+=5;
+            cameraDistance=mode==='ship'?Math.max(39,44/camera.aspect):1.65;
+            cameraPitch=(mode==='ship'?17:22)*radians;
+            cameraYaw=-.26;
+        }
+        for(const button of modeButtons)button.setAttribute('aria-pressed',String(button.dataset.mode===mode));
+        const tracking=['follow','top','side'].includes(mode);
+        if(followVehicle!==tracking){
+            followVehicle=tracking;
+            console.log('MAGLAB_FOLLOW:'+tracking);
+        }
+        if(mode==='overview')fitOverview();
+        if(tracking){
+            if (mode==='top') {
+                // Leave room above the survey legend and below the camera controls.
+                const height = Math.max(0,subject()?.position.z || 0);
+                const radius = height*Math.hypot(halfWidth,halfHeight);
+                cameraDistance = Math.max(48,radius/(.58*Math.tan(camera.fov*radians/2)*Math.min(1,camera.aspect))-height);
+            } else {
+                cameraDistance=mode==='side'?42:followDistance();
+            }
+            cameraPitch=mode==='top'?Math.PI/2:(mode==='side'?9:20)*radians;
+            cameraYaw=mode==='side'?Math.PI/2:0;
+            centerVehicle();
+        }
+        if((mode==='target'||mode==='under') && ui.o.style==='natural')ui.detect();
+        if(mode==='under'){
+            if(marine)target.copy(marine.target.position);
+            else if(subject())target.copy(subject().position);
+            target.z=-4.5;
+            cameraDistance=12;cameraPitch=.145;cameraYaw=.43;
+        }
         cameraUpdate();
     }
     function setFollowVehicle(enabled) {
-        followVehicle = !!enabled;
-        if (followVehicle) centerVehicle();
+        if(!!enabled!==followVehicle)setCameraMode(enabled?'follow':'free');
+    }
+    for(const button of modeButtons)button.onclick=()=>{ui.close();setCameraMode(button.dataset.mode);};
+    function releaseGroup(group) {
+        group.removeFromParent();
+        var materials = new Set();
+        group.traverse(function (node) {
+            if (node.geometry) node.geometry.dispose();
+            if (node.material) materials.add(node.material);
+        });
+        materials.forEach(function (material) {
+            if (material.map) material.map.dispose();
+            material.dispose();
+        });
+        group.clear();
     }
 
-    function addTextureOverlay(geometry) {
-        var size = 2048;
-        var canvas = document.createElement('canvas');
-        canvas.width = canvas.height = size;
-        var ctx = canvas.getContext('2d');
-        var image = new Image();
-        image.onload = function () {
-            var west = 119.849853499, east = 120.256347640, south = 35.648372913, north = 35.942439495;
-            var x0 = (west - terrain.minLon) / (terrain.maxLon - terrain.minLon) * size;
-            var x1 = (east - terrain.minLon) / (terrain.maxLon - terrain.minLon) * size;
-            var y0 = (terrain.maxLat - north) / (terrain.maxLat - terrain.minLat) * size;
-            var y1 = (terrain.maxLat - south) / (terrain.maxLat - terrain.minLat) * size;
-            ctx.drawImage(image, x0, y0, x1 - x0, y1 - y0);
-            var texture = new THREE.CanvasTexture(canvas);
-            texture.encoding = THREE.sRGBEncoding;
-            var material = new THREE.MeshPhongMaterial({
-                map: texture,
-                side: THREE.DoubleSide,
-                transparent: true,
-                opacity: 0.96,
-                depthTest: true,
-                depthWrite: false,
-                polygonOffset: true,
-                polygonOffsetFactor: -1
-            });
-            var mesh = new THREE.Mesh(geometry, material);
-            mesh.renderOrder = 1;
-            scene.add(mesh);
-        };
-        image.src = new URL('qd01.jpg', window.location.href).href;
-    }
-    if (terrainMode > 0) addTextureOverlay(terrainGeometry);
-
-    function localPoint(lon, lat, alt) {
-        var p = lngLatToLocal(lon, lat);
-        return new THREE.Vector3(p.x, p.y, alt * heightScale);
-    }
     function resolveRouteAltitude(p) {
-        var raw = Number(p.rawAlt);
-        if ((Number(p.frame) === 3 || Number(p.frame) === 4) && isFinite(raw)) {
-            return terrainElevationAt(p.lon, p.lat) + raw;
-        }
-        return Number(p.alt);
+        if (p.seq===0) return 0;
+        if (p.frame===1 && Number.isFinite(p.rawAlt)) return p.rawAlt;
+        const datum=reference ?? (routeInput[0]?.seq===0 ? routeInput[0].alt : null);
+        if (Number.isFinite(p.alt) && Number.isFinite(datum)) return p.alt-datum;
+        // Without an absolute reference, retain the horizontal path on the sea plane.
+        return 0;
     }
     function makeWaypointMarker(position) {
         return new THREE.Mesh(
@@ -256,7 +426,7 @@ html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;backgr
     }
     function rebuildRouteTubes() {
         if (!routeGroup) return;
-        if (routeTubeGroup) { routeGroup.remove(routeTubeGroup); routeTubeGroup = null; }
+        if (routeTubeGroup) { releaseGroup(routeTubeGroup); routeTubeGroup = null; }
         if (routeLinePoints.length < 2) return;
         routeTubeGroup = new THREE.Group();
         var split = routeProgressIndex;
@@ -264,8 +434,8 @@ html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;backgr
             if (points.length < 2) return;
             var curve = new THREE.CatmullRomCurve3(points);
             var tube = new THREE.Mesh(
-                new THREE.TubeGeometry(curve, Math.min(512, Math.max(12, points.length * 2)), 2.5, 8, false),
-                new THREE.MeshPhongMaterial({ color: color, emissive: emissive, shininess: 80, transparent: true, opacity: 0.9, depthTest: false }));
+                new THREE.TubeGeometry(curve, Math.min(512, Math.max(12, points.length * 2)), closeRoute ? 0.018 : .075, 8, false),
+                new THREE.MeshPhongMaterial({ color: color, emissive: emissive, shininess: 80, transparent: true, opacity: closeRoute ? 0.55 : 0.9, depthTest: closeRoute }));
             tube.renderOrder = 19;
             routeTubeGroup.add(tube);
         }
@@ -275,40 +445,38 @@ html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;backgr
         routeGroup.add(routeTubeGroup);
     }
     function setRouteWgs84(points) {
-        if (routeGroup) { scene.remove(routeGroup); routeGroup = null; }
-        routeMarkers = []; groundMarkers = []; routeLinePoints = []; routePointSeqs = []; routeTubeGroup = null; routePositions = []; routeProgressIndex = -1;
+        routeInput=points||[];
+        lastRouteVisibility=null;
+        if (routeGroup) { releaseGroup(routeGroup); routeGroup = null; }
+        routeMarkers = []; groundMarkers = []; routeLinePoints = []; routeTubeGroup = null; routeProgressIndex = -1;
         points = points || [];
-        if (!points.length) { renderer.render(scene, camera); return; }
+        if (!points.length) {
+            if (viewMode === 'overview') fitOverview();
+            return;
+        }
         routeGroup = new THREE.Group();
         for (var i = 0; i < points.length; i++) {
             var p = points[i];
+            if(![p.lon,p.lat].every(Number.isFinite))continue;
             var alt = resolveRouteAltitude(p);
             if (!isFinite(alt)) alt = 0;
             var pos = localPoint(p.lon, p.lat, alt);
             routeLinePoints.push(pos);
-            routePointSeqs.push(Number(p.seq));
             var marker = makeWaypointMarker(pos);
             marker.position.copy(pos);
             marker.renderOrder = 20;
             marker.userData.waypointSeq = Number(p.seq);
             marker.userData.routeIndex = i;
-            routePositions.push(new THREE.Vector3(pos.x, pos.y, pos.z));
             routeMarkers.push(marker);
             routeGroup.add(marker);
-            var ground = terrainElevationAt(p.lon, p.lat) * heightScale;
+            var ground = 0;
             var top = pos.z;
-            if (Math.abs(top - ground) > 1) {
-                var material = new THREE.MeshPhongMaterial({ color: 0x9ee7ff, emissive: 0x0b3a4a, transparent: true, opacity: 0.65, depthTest: false });
-                var length = top - ground, dash = 7, gap = 5, cursor = 0;
-                while (cursor < length) {
-                    var h = Math.min(dash, length - cursor);
-                    var seg = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, h, 6), material);
-                    seg.rotation.x = Math.PI / 2;
-                    seg.position.set(pos.x, pos.y, top - cursor - h / 2);
-                    seg.renderOrder = 18;
-                    routeGroup.add(seg);
-                    cursor += dash + gap;
-                }
+            if (top - ground > 1) {
+                const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos,new THREE.Vector3(pos.x,pos.y,ground)]),
+                    new THREE.LineDashedMaterial({color:0x9ee7ff,dashSize:7,gapSize:5,transparent:true,opacity:.65,depthTest:false}));
+                line.computeLineDistances();
+                line.renderOrder=18;
+                routeGroup.add(line);
             }
             var groundMarker = new THREE.Mesh(
                 new THREE.SphereGeometry(9, 16, 12),
@@ -319,19 +487,20 @@ html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;backgr
             groundMarkers.push(groundMarker);
             routeGroup.add(groundMarker);
         }
-        scene.add(routeGroup);
+        world.add(routeGroup);
         updateWaypointStates();
-        renderer.render(scene, camera);
+        rebuildRouteTubes();
+        if (viewMode === 'overview') fitOverview();
     }
-        function updateRouteProgress(x, y) {
-        if (!routePositions.length) return;
+    function updateRouteProgress(x, y) {
+        if (!routeLinePoints.length) return;
         // Start at route index 0 (home). Only advance to the next waypoint
         // when the vehicle is physically close to it. This prevents a dense
         // survey route from turning the whole path green at mission start.
         if (routeProgressIndex < 0) routeProgressIndex = 0;
-        if (routeProgressIndex >= routePositions.length - 1) return;
+        if (routeProgressIndex >= routeLinePoints.length - 1) return;
         var next = routeProgressIndex + 1;
-        var p = routePositions[next];
+        var p = routeLinePoints[next];
         var dx = p.x - x, dy = p.y - y;
         if (dx * dx + dy * dy < 30 * 30) {
             routeProgressIndex = next;
@@ -339,171 +508,541 @@ html,body,#view{width:100%;height:100%;margin:0;padding:0;overflow:hidden;backgr
     }
 
     function updateWaypointStates() {
+        var scale = closeRoute ? 0.009 : Math.min(1,cameraDistance*.00085);
         for (var i = 0; i < routeMarkers.length; i++) {
             var marker = routeMarkers[i], routeIndex = marker.userData.routeIndex;
             var passed = routeProgressIndex >= 0 && routeIndex < routeProgressIndex;
-            var current = routeProgressIndex >= 0 && routeIndex === routeProgressIndex;
+            var current = currentWaypoint >= 0 ? marker.userData.waypointSeq === currentWaypoint : routeIndex === routeProgressIndex;
             marker.material.color.setHex(passed ? 0x43a047 : (current ? 0xffb300 : 0x29b6f6));
             marker.material.emissive.setHex(passed ? 0x0b2a12 : (current ? 0x3a2600 : 0x06263a));
-            marker.scale.setScalar(current ? 1.35 : 1.0);
+            marker.scale.setScalar(scale * (current ? 1.35 : 1.0));
         }
         for (var g = 0; g < groundMarkers.length; g++) {
             var gm = groundMarkers[g], gIndex = gm.userData.routeIndex;
             var gPassed = routeProgressIndex >= 0 && gIndex < routeProgressIndex;
-            var gCurrent = routeProgressIndex >= 0 && gIndex === routeProgressIndex;
+            var gCurrent = currentWaypoint >= 0 ? gm.userData.waypointSeq === currentWaypoint : gIndex === routeProgressIndex;
             var gColor = gPassed ? 0x43a047 : (gCurrent ? 0xffb300 : 0xff9f43);
             gm.material.color.setHex(gColor);
+            gm.scale.setScalar(scale);
         }
     }
     function setCurrentWaypoint(index) {
+        if (currentWaypoint === Number(index)) return;
         currentWaypoint = Number(index);
         updateWaypointStates();
-        rebuildRouteTubes();
-        renderer.render(scene, camera);
     }
     function makeFovMaterial() {
-        var material = new THREE.MeshPhongMaterial({
-            color: 0xb34cff, emissive: 0x3a0060, shininess: 40,
-            transparent: true, opacity: fovOpacity, side: THREE.DoubleSide,
-            depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending
+        // Local Z is normalized before the vehicle transform. Leave the centre
+        // of the footprint clear so heat colours and survey lines stay readable.
+        return new THREE.ShaderMaterial({
+            uniforms:{alpha:{value:THREE.MathUtils.clamp(fovOpacity,0,1)}},
+            vertexShader:`
+                attribute vec3 corner;
+                varying vec3 local;
+                void main(){
+                    local=corner;
+                    gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);
+                }`,
+            fragmentShader:`
+                varying vec3 local;
+                uniform float alpha;
+                void main(){
+                    float t=clamp(-local.z,0.,1.);
+                    float rim=smoothstep(.975,1.,t);
+                    float edge=smoothstep(.96,1.,min(abs(local.x),abs(local.y))/max(t,.001));
+                    float strength=(.08+.21*t+edge*.55+rim*.68)*smoothstep(.015,.22,t);
+                    gl_FragColor=vec4(mix(vec3(.19,.69,.88),vec3(.36,.98,.89),t),alpha*strength);
+                }`,
+            transparent:true, side:THREE.DoubleSide, depthTest:true, depthWrite:false
         });
-        material.userData.fovDepth = { value: 1.0 };
-        material.onBeforeCompile = function (shader) {
-            shader.uniforms.uFovDepth = material.userData.fovDepth;
-            shader.vertexShader = 'varying float vFovFade;\nuniform float uFovDepth;\n' + shader.vertexShader;
-            shader.vertexShader = shader.vertexShader.replace(
-                '#include <begin_vertex>',
-                '#include <begin_vertex>\n' +
-                'vFovFade = clamp(-position.z / max(1.0, uFovDepth), 0.0, 1.0);');
-            shader.fragmentShader = 'varying float vFovFade;\n' + shader.fragmentShader;
-            shader.fragmentShader = shader.fragmentShader.replace(
-                '#include <dithering_fragment>',
-                'vec3 fovTop = vec3(0.40, 0.12, 0.95);\n' +
-                'vec3 fovBottom = vec3(1.00, 0.18, 0.72);\n' +
-                'gl_FragColor.rgb = mix(fovTop, fovBottom, smoothstep(0.0, 1.0, vFovFade));\n' +
-                'gl_FragColor.a *= mix(0.10, 1.0, vFovFade);\n#include <dithering_fragment>');
-        };
-        return material;
     }
-    function updateFov(vehicle) {
-        if (!fovVisible || !vehicle) {
-            if (fovGroup) { scene.remove(fovGroup); fovGroup = null; fovMesh = null; }
-            return;
-        }
-        var ground = terrainElevationAt(vehicle.lon, vehicle.lat);
-        var agl = Math.max(1, vehicle.alt - ground);
-        var down = agl * heightScale;
-        var halfW = agl * Math.tan(fovHorizontal * Math.PI / 360);
-        var halfD = agl * Math.tan(fovVertical * Math.PI / 360);
-        var positions = [0,0,0, -halfW,-halfD,-down, halfW,-halfD,-down, halfW,halfD,-down, -halfW,halfD,-down];
-        var indices = [0,1,2, 0,2,3, 0,3,4, 0,4,1, 1,4,3, 1,3,2];
-        var geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        geometry.setIndex(indices);
-        geometry.computeVertexNormals();
-        if (!fovGroup) {
-            fovGroup = new THREE.Group();
-            fovMesh = new THREE.Mesh(geometry, makeFovMaterial());
-            fovMesh.renderOrder = 18;
-            fovGroup.add(fovMesh);
-            scene.add(fovGroup);
-        } else {
-            fovMesh.geometry.dispose();
-            fovMesh.geometry = geometry;
-        }
-        if (fovMesh.material.userData.fovDepth) {
-            fovMesh.material.userData.fovDepth.value = Math.max(1.0, down);
-        }
-        fovGroup.position.set(vehicle.x, vehicle.y, vehicle.z);
-        fovGroup.rotation.order = 'ZYX';
-        fovGroup.rotation.set(vehicle.pitch * Math.PI / 180, vehicle.roll * Math.PI / 180, -vehicle.heading * Math.PI / 180);
-    }
-    function setVehicleWgs84(lon, lat, alt, heading, pitch, roll) {
-        if (!isFinite(lon) || !isFinite(lat)) {
-            if (vehicleGroup) scene.remove(vehicleGroup);
-            vehicleGroup = null;
-            lastVehicle = null;
-            if (fovGroup) scene.remove(fovGroup);
-            fovGroup = null;
-            return;
-        }
-        var p = lngLatToLocal(lon, lat);
-        var vehicle = {
-            lon: lon, lat: lat, x: p.x, y: p.y, z: alt * heightScale,
-            alt: alt, heading: isFinite(heading) ? heading : 0,
-            pitch: isFinite(pitch) ? pitch : 0, roll: isFinite(roll) ? roll : 0
-        };
-        lastVehicle = vehicle;
-        updateRouteProgress(vehicle.x, vehicle.y);
-        updateWaypointStates();
-        rebuildRouteTubes();
-        if (!vehicleGroup) {
-            vehicleGroup = new THREE.Mesh(new THREE.SphereGeometry(9, 24, 18),
-                new THREE.MeshPhongMaterial({ color: 0x9c4dff, emissive: 0x2a0a4a, shininess: 120, transparent: true, opacity: 0.65, depthTest: false }));
-            var halo = new THREE.Mesh(new THREE.SphereGeometry(13, 20, 14),
-                new THREE.MeshBasicMaterial({ color: 0xb46cff, wireframe: true, transparent: true, opacity: 0.22, depthTest: false }));
-            halo.renderOrder = 21;
-            vehicleGroup.add(halo);
-            scene.add(vehicleGroup);
-        }
-        vehicleGroup.position.set(vehicle.x, vehicle.y, vehicle.z);
-        vehicleGroup.rotation.order = 'ZYX';
-        vehicleGroup.rotation.set(vehicle.pitch * Math.PI / 180, vehicle.roll * Math.PI / 180, -vehicle.heading * Math.PI / 180);
-        updateFov(vehicle);
-        if (followVehicle) {
-            target.set(vehicle.x, vehicle.y, vehicle.z);
-            cameraYaw = -vehicle.heading * Math.PI / 180;
-            cameraUpdate();
-        }
-        console.log('MAGLAB_AGL:' + (alt - terrainElevationAt(lon, lat)).toFixed(2));
-        renderer.render(scene, camera);
-    }
-    function setMagneticPointsWgs84(points) {
-        // Keep the interface complete; magnetic points are optional in offline mode.
-        if (!points || !points.length) return;
-        var group = new THREE.Group();
-        for (var i = 0; i < points.length; i++) {
-            var p = points[i];
-            var local = lngLatToLocal(p.lon, p.lat);
-            var mesh = new THREE.Mesh(new THREE.SphereGeometry(16, 10, 8),
-                new THREE.MeshBasicMaterial({ color: 0x5ee7ff, transparent: true, opacity: 0.8, depthTest: false }));
-            mesh.position.set(local.x, local.y, (Number(p.alt) || 0) * heightScale);
-            group.add(mesh);
-        }
-        scene.add(group);
-    }
-    function setDroneModel(url) { /* reserved for a local glTF model */ }
-    window.maglabAmap = window.maglabOffline = {
-        setRouteWgs84: setRouteWgs84,
-        setCurrentWaypoint: setCurrentWaypoint,
-        setMagneticPointsWgs84: setMagneticPointsWgs84,
-        setVehicleWgs84: setVehicleWgs84,
-        setDroneModel: setDroneModel,
-        centerVehicle: centerVehicle,
-        setFollowVehicle: setFollowVehicle
-    };
+    function createFov() {
+        const corners = new THREE.Float32BufferAttribute([
+            0,0,0, -1,-1,-1, 1,-1,-1, 1,1,-1, -1,1,-1
+        ], 3);
+        const positions = corners.clone().setUsage(THREE.DynamicDrawUsage);
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', positions);
+        geometry.setAttribute('corner', corners);
+        geometry.setIndex([0,1,2, 0,2,3, 0,3,4, 0,4,1]);
+        const cone = new THREE.Mesh(geometry, makeFovMaterial());
+        cone.frustumCulled = false;
+        cone.renderOrder = 18;
 
-    function resize() {
-        camera.aspect = window.innerWidth / window.innerHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
+        // Share the four contact points. Screen derivatives keep the border
+        // legible at different zoom levels without WebGL wide-line support.
+        const base = new THREE.BufferGeometry();
+        base.setAttribute('position', positions);
+        base.setAttribute('corner', corners);
+        base.setIndex([1,2,3, 1,3,4]);
+        const outline = new THREE.Mesh(base, new THREE.ShaderMaterial({
+            vertexShader:`
+                attribute vec3 corner;
+                varying vec2 coord;
+                void main(){
+                    coord=corner.xy;
+                    gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+                }`,
+            fragmentShader:`
+                varying vec2 coord;
+                void main(){
+                    vec2 edge=(1.-abs(coord))/max(fwidth(coord),vec2(1.e-6));
+                    float alpha=1.-smoothstep(1.45,2.45,min(edge.x,edge.y));
+                    if(alpha<=0.)discard;
+                    gl_FragColor=vec4(1.,.105,.145,alpha);
+                }`,
+            transparent:true, depthWrite:false, side:THREE.DoubleSide
+        }));
+        outline.name = 'PhotoFootprint';
+        outline.frustumCulled = false;
+        outline.renderOrder = 18.5;
+        cone.add(outline);
+        return cone;
     }
-    window.addEventListener('resize', resize);
-    var lastScaleReport = 0;
-    (function animate() {
-        requestAnimationFrame(animate);
-        renderer.render(scene, camera);
-        var now = Date.now();
-        if (now - lastScaleReport > 400) {
-            lastScaleReport = now;
-            var metersPerPixel = 2 * cameraDistance * Math.tan(camera.fov * Math.PI / 360) / window.innerHeight;
-            if (isFinite(metersPerPixel) && metersPerPixel > 0) {
-                console.log('MAGLAB_SCALE:' + metersPerPixel.toFixed(4));
+
+    function updateFov(plane) {
+        if (!fovVisible || fovOpacity <= 0) return;
+        if (fovMesh) fovMesh.visible = false;
+        if (!plane || !ui.o.projection || !ui.o.aircraft || !(plane.position.z > 0)) return;
+        if (!fovMesh) fovMesh = createFov();
+        const parent = plane === vehicleGroup ? vehicleGroup : previewCamera;
+        if (parent === previewCamera) {
+            parent.position.copy(plane.position);
+            parent.quaternion.copy(plane.quaternion);
+        }
+        if (fovMesh.parent !== parent) parent.add(fovMesh);
+        const agl = plane.position.z;
+        fovMesh.scale.set(agl * halfWidth, agl * halfHeight, agl);
+        const {position,corner} = fovMesh.geometry.attributes;
+        // Camera points down in the body frame. Intersect each ray with the
+        // mean sea plane (ENU z = 0), independent of decorative surface waves.
+        for (let i=1; i<=4; ++i) {
+            const x = corner.getX(i), y = corner.getY(i);
+            cornerRay.set(x*halfWidth,y*halfHeight,-1).applyQuaternion(plane.quaternion);
+            if (!(cornerRay.z < -.001)) {
+                fovMesh.visible = false;
+                return;
+            }
+            const k = -1/cornerRay.z;
+            position.setXYZ(i,x*k,y*k,-k);
+        }
+        position.needsUpdate = true;
+        fovMesh.visible = true;
+    }
+
+    let selectedAirframe = 'UAV_Upright';
+    function setDroneModel(name) {
+        if (name !== 'UAV_Upright' && name !== 'Q3000') return false;
+        if (aircraft && name === selectedAirframe) {
+            failedAirframe = null;
+            return true;
+        }
+        if (failedAirframe === name) return false;
+        let next;
+        try {
+            const factory = name === 'Q3000' ? window.QuadPlane3000 : window.MagTwinModels;
+            next = factory.createVehicle(THREE);
+            vehicleGroup.add(next.root);
+        } catch (error) {
+            if (next) next.dispose();
+            failedAirframe = name;
+            if (aircraft) aircraft.root.visible = false;
+            console.warn('Offline aircraft unavailable', name, error);
+            return false;
+        }
+        if (aircraft) aircraft.dispose();
+        aircraft = next;
+        selectedAirframe = name;
+        vehicleGroup.userData.airframe = name;
+        if (lastVehicle) live.reproject();
+        failedAirframe = null;
+        if (viewMode === 'follow') cameraDistance = followDistance();
+        return true;
+    }
+    function setQuadPlaneDisplay(values) {
+        if (selectedAirframe !== 'Q3000' || !aircraft) return false;
+        aircraft.setActuators(values);
+        return true;
+    }
+    function clearVehicle(reason) {
+        if (lastVehicle) console.log('MAGLAB_AGL:NaN');
+        timeline.clear();
+        lastVehicle = null;
+        vehicleGroup.visible = false;
+        if (status.textContent !== reason) status.textContent = reason;
+    }
+    function setTelemetry(sample) {
+        const nextSource=sample.source || (sample.id!=null?'LIVE':'OFFLINE');
+        hasVehicle=sample.id!=null;
+        if(!hasVehicle&&(marine||player))return;
+        if(hasVehicle&&(marine||player))switchTo('marine');
+        if(hasVehicle)++request;
+        source=nextSource;
+        latestVehicle=sample;
+        var key = sample.session + '/' + sample.id;
+        if (key !== session) {
+            session = key;
+            localPoint=projection();
+            reference=probeStart=home=null;
+            ui.map.clearChart();
+            failedAirframe=null;
+            resetSurvey(generation);
+            clearVehicle('');
+            if (aircraft) aircraft.dispose();
+            aircraft = null;
+            currentWaypoint = -1;
+            if (routeProgressIndex >= 0) {
+                routeProgressIndex = -1;
+                updateWaypointStates();
+                rebuildRouteTubes();
             }
         }
-    }());
-    status.textContent = 'MagLab offline Three.js terrain';
+        if (sample.id == null) return clearVehicle('等待连接无人机');
+        if (!sample.connected) return clearVehicle('通信中断');
+        if (![sample.lon, sample.lat, sample.relative, sample.heading, sample.pitch, sample.roll].every(Number.isFinite)
+                || Math.abs(sample.lon) > 180 || Math.abs(sample.lat) > 90) {
+            return clearVehicle('等待有效定位和姿态');
+        }
+
+        const airframe = sample.airframe === 'Q3000' ? 'Q3000' : 'UAV_Upright';
+        if (setDroneModel(airframe) && airframe === 'Q3000') {
+            aircraft.setFlightState(sample.vtolState);
+        }
+        var first = !lastVehicle;
+        const p=localPoint(sample.lon,sample.lat);
+        home=sample.home?.slice(0,2).every(Number.isFinite)?localPoint(sample.home[0],sample.home[1]):null;
+        const homeAltitude=sample.home?.[2];
+        const datum=Number.isFinite(homeAltitude) ? homeAltitude :
+            Number.isFinite(sample.alt) ? sample.alt-sample.relative : null;
+        if(first || (reference===null && datum!==null) ||
+           (Number.isFinite(homeAltitude) && Math.abs(reference-datum)>.5)) {
+            if(datum!==null)reference=datum;
+            if(routeInput.length)setRouteWgs84(routeInput);
+            if(magneticInput.length)setMagneticPointsWgs84(magneticInput);
+            live.reproject();
+        }
+        var moved = first || p.x !== lastVehicle.x || p.y !== lastVehicle.y;
+        lastVehicle = { x: p.x, y: p.y, z: sample.relative, armed: sample.armed, flying: sample.flying };
+        lastUpdate = performance.now();
+        // FRD in NED -> right/forward/up in ENU. Apply yaw, then body pitch,
+        // then body roll exactly once, including the downward camera frustum.
+        goalRotation.setFromEuler(goalEuler.set(sample.pitch * radians, sample.roll * radians, -sample.heading * radians, 'ZXY'));
+        timeline.add({ms:sample.ms??Date.now(),session,position:new THREE.Vector3().copy(lastVehicle),
+            rotation:goalRotation.clone(),relative:sample.relative});
+        if (first) {
+            vehicleGroup.position.copy(lastVehicle);
+            vehicleGroup.quaternion.copy(goalRotation);
+            if (viewMode === 'overview') fitOverview();
+        }
+        vehicleGroup.visible = true;
+        var progress = routeProgressIndex;
+        if (moved || progress < 0) updateRouteProgress(p.x, p.y);
+        if (progress !== routeProgressIndex) {
+            updateWaypointStates();
+            if (routeProgressIndex > 0) rebuildRouteTubes();
+        }
+        // AGL is only ever reported from telemetry. The simulated sea is no height sensor.
+        const agl=Number.isFinite(sample.agl)?sample.agl:NaN;
+        updateFov(vehicleGroup);
+        var report = agl.toFixed(2);
+        if (first || report !== lastAgl) console.log('MAGLAB_AGL:' + report);
+        lastAgl = report;
+        var message = failedAirframe ? '机型加载失败，请检查本地资源' : '';
+        if (status.textContent !== message) status.textContent = message;
+    }
+    function setVehicleWgs84(lon, lat, alt, heading, pitch, roll) {
+        setTelemetry({ session: 'legacy', id: 0, connected: true, lon, lat, alt, relative:alt, heading, pitch, roll });
+    }
+
+    function updateVehicle(now, dt) {
+        if (!lastVehicle) return;
+        if (now - lastUpdate > 1500) return clearVehicle('遥测更新中断');
+        var alpha = 1 - Math.exp(-dt / 0.085);
+        const pose=timeline.at(Date.now()-75);
+        vehicleGroup.position.lerp(pose?.position??lastVehicle,alpha);
+        vehicleGroup.quaternion.slerp(pose?.rotation??goalRotation,alpha);
+        if (aircraft && !failedAirframe) {
+            // The model origin is above the skids. Give only the mesh clearance
+            // at the synthetic waterline. Keep telemetry, survey and FOV in ENU.
+            const o = ui.o, z = vehicleGroup.position.z;
+            const gear = selectedAirframe === 'Q3000' ? .410 : .440;
+            const wave = o.style === 'analysis' ? 0 : o.wave;
+            const fade = THREE.MathUtils.smoothstep(z,-2,-1) * (1-THREE.MathUtils.smoothstep(z,0,2));
+            aircraft.root.position.z = o.water ? (gear + wave + Math.max(0,-z)) * fade : 0;
+            aircraft.root.visible=ui.o.aircraft;
+            aircraft.tick(dt,lastVehicle.armed,lastVehicle.flying);
+        }
+        if (followVehicle) centerVehicle();
+    }
+    let magneticInput=[];
+    function setMagneticPointsWgs84(points) {
+        magneticInput=points||[];
+        if (magneticGroup) releaseGroup(magneticGroup);
+        magneticGroup = null;
+        if (!points || !points.length) return;
+        const coords=[];
+        for (var i = 0; i < points.length; i++) {
+            var p = points[i];
+            if(![p.lon,p.lat].every(Number.isFinite))continue;
+            var local = localPoint(p.lon, p.lat);
+            if(Number.isFinite(local.x)&&Number.isFinite(local.y))
+                coords.push(local.x,local.y,Number.isFinite(p.alt)&&reference!==null?p.alt-reference:0);
+        }
+        const geometry=new THREE.BufferGeometry();
+        geometry.setAttribute('position',new THREE.Float32BufferAttribute(coords,3));
+        magneticGroup=new THREE.Points(geometry,new THREE.PointsMaterial({
+            color:0x5ee7ff,size:4,sizeAttenuation:false,transparent:true,opacity:.8,depthWrite:false
+        }));
+        world.add(magneticGroup);
+    }
+    const ocean=window.OceanRenderer.create(THREE,scene);
+    const timeline=window.MagTwinCharts.timeline(THREE);
+    const live=window.MagTwinSurvey.create(THREE,world,surveyPoint,()=>ocean.floorZ,false,
+        ()=>latestVehicle?.airframe !== 'Q3000');
+    const currentSurvey=()=>marine?marine.survey:player?player.survey:live;
+    const ui=window.MagTwinScene.create(THREE,scene,renderer,{
+        inspect(p,ship=false){
+            setCameraMode('free');
+            target.copy(p);
+            cameraDistance=ship?Math.max(42,46/camera.aspect):1.65;
+            cameraPitch=ship ? .36 : .28;
+            cameraYaw=ship?-.85:-.26;
+            shift=desiredShift=.14;
+            frameSubject();
+            cameraUpdate();
+        },
+        recenter:()=>{
+            const p=subject()?.position || currentSurvey().latest;
+            if(!p || !Number.isFinite(p.x))return;
+            if(!followVehicle)setCameraMode('free');
+            target.set(p.x,p.y,p.z??0);
+            cameraUpdate();
+        },
+        showArea(center,radius) {
+            setCameraMode('free');
+            target.copy(center);
+            cameraPitch=Math.PI/2;
+            cameraYaw=shift=desiredShift=0;
+            cameraDistance=Math.max(35,1.25*radius/(Math.tan(camera.fov*radians/2)*Math.min(1,camera.aspect)));
+            cameraUpdate();
+        },
+        camera:setCameraMode,mode:()=>viewMode,focus:focusPoint,survey:currentSurvey,
+        switchTo,player:()=>player,project:(...args)=>localPoint(...args),replay:record=>switchTo('replay',record)
+    });
+    let generation=0, source='OFFLINE', hasVehicle=false, latestVehicle=null, request=0;
+    let pending=[], home=null, firstView=true;
+    const el=id=>document.getElementById(id);
+    function resetSurvey(next,vector){
+        if(next<generation)return;
+        generation=next;
+        probeStart=null;
+        live.reset(vector);
+        pending=[];
+        timeline.clear();
+        if(!marine&&!player)ui.map.reset();
+    }
+    function flush(now) {
+        let count=0;
+        for (const p of pending) {
+            const pose=timeline.at(p.ms);
+            if(!pose && now-p.ms<150 && hasVehicle)break;
+            p.alignment=pose?'主机接收时间插值':'仅探头同帧定位';
+            if(pose) {
+                p.vehiclePosition=pose.position;
+                p.relative=pose.relative;
+                p.vehicleQuaternion=pose.rotation;
+            }
+            ++count;
+        }
+        if(count) live.append(pending.splice(0,count));
+    }
+    function appendSamples(batchGeneration,samples) {
+        if(batchGeneration!==generation || !samples.length || source==='REPLAY')return;
+        lastReceiver=Date.now();
+        if(marine||player)switchTo('marine');
+        for (const sample of samples)pending.push({...sample,session:generation,source});
+        if(pending.length>1024)pending.splice(0,pending.length-1024);
+        flush(Date.now());
+    }
+    let recording=false, lastReceiver=-Infinity;
+    function receiving(){return recording||hasVehicle||pending.length>0||Date.now()-lastReceiver<2000;}
+    function switchTo(name,record) {
+        if(!['marine','demo','replay'].includes(name) || (name==='replay'&&!record))return;
+        const number=++request;
+        if((name==='demo'||name==='replay')&&receiving()){
+            el('sceneMode').value='marine';
+            status.textContent='接收数据期间不可切入演示或回放';
+            return;
+        }
+        if(name==='demo'&&!window.MagTwinSceneData){
+            const script=document.createElement('script');
+            script.src='MagTwinSceneData.js';
+            script.onload=()=>{if(number===request&&!receiving())switchTo('demo');};
+            script.onerror=()=>{if(number===request){switchTo('marine');status.textContent='海域模型不可用，重新选择演示以重试';}};
+            document.head.appendChild(script);
+            return;
+        }
+        if(marine)marine.dispose();
+        if(player)player.dispose();
+        marine=player=null;
+        status.textContent='';
+        try {
+            if(name==='demo') marine=window.MagTwinMarine.create(THREE,scene,releaseGroup,ocean);
+            if(name==='replay'){
+                const toLocal=projection();
+                const z0=record.frames.find(p=>p.fix>=3 && [p.lat,p.lon,p.alt].every(Number.isFinite) &&
+                    Math.abs(p.lat)<=90 && Math.abs(p.lon)<=180 && (p.lat||p.lon))?.alt;
+                player=window.MagTwinReplay.create(THREE,scene,(x,y,z)=>toLocal(x,y,z-z0),()=>ocean.floorZ,record,releaseGroup);
+                player.project=toLocal;
+            }
+        }catch(error){status.textContent='场景加载失败 · '+error.message;name='marine';}
+        world.visible=!marine&&!player;
+        ui.mode(name,!!receiving());
+        if(world.visible && routeInput.length)setRouteWgs84(routeInput);
+        if(marine||player||['ship','target'].includes(viewMode))setCameraMode('follow');
+        else if(viewMode==='overview')fitOverview();
+    }
+    window.maglabAmap=window.maglabOffline={
+        setSurveySettings(style,active,listening,error) {
+            recording=active;
+            if(active && (marine||player))switchTo('marine');
+            ui.setSurveySettings(style,active,listening);
+            if(error)status.textContent=error;
+        },
+        resetSurvey,appendSamples,setRouteWgs84,setCurrentWaypoint,setMagneticPointsWgs84,
+        setVehicleWgs84,setTelemetry,setCameraMode,setDroneModel,setQuadPlaneDisplay,centerVehicle,setFollowVehicle,
+        viewport:ui.viewport,
+        setEvidence(packet) {
+            alignViewport();
+            ui.setEvidence(packet);
+            if(marine && (packet.image || packet.detections?.length))switchTo('marine');
+        },
+        setActive(enabled) {
+            if(enabled)alignViewport();
+            if(enabled===running)return;
+            running=enabled;
+            if(!enabled)cancelAnimationFrame(frame);
+            else {
+                previousFrame=performance.now();
+                resize();
+                frame=requestAnimationFrame(animate);
+            }
+        }
+    };
+    // WebEngine on macOS may change only the visual viewport during a
+    // trackpad pinch. Keep scene, controls and Qt HUD in the same coordinates.
+    const stage=document.getElementById('stage');
+    function alignViewport(){
+        const v=window.visualViewport;
+        if(!v)return;
+        const transform=v.scale===1 && !v.offsetLeft && !v.offsetTop ? '' :
+            'translate('+v.offsetLeft+'px,'+v.offsetTop+'px) scale('+(1/v.scale)+')';
+        if(stage.style.transform!==transform)stage.style.transform=transform;
+    }
+    window.visualViewport?.addEventListener('resize',alignViewport);
+    window.visualViewport?.addEventListener('scroll',alignViewport);
+    document.addEventListener?.('wheel',e=>{if(e.ctrlKey || e.metaKey)e.preventDefault();},{passive:false});
+    document.addEventListener?.('keydown',e=>{
+        if((e.ctrlKey || e.metaKey) && ['+','=','-','0'].includes(e.key))e.preventDefault();
+    });
+    alignViewport();
+    function resize() {
+        alignViewport();
+        camera.aspect=Math.max(1,innerWidth)/Math.max(1,innerHeight);
+        frameSubject();
+        renderer.setSize(innerWidth,innerHeight);
+        if(viewMode==='overview')fitOverview();
+    }
+    window.addEventListener('resize',resize);
+    let running=true,lastScaleReport=0,previousFrame=performance.now(),frame;
+    const orientation=new THREE.Euler();
+    function animate(){
+        if(!running)return;
+        frame=requestAnimationFrame(animate);
+        const now=performance.now();
+        const dt=Math.max(0,Math.min(.1,(now-previousFrame)/1000));
+        previousFrame=now;
+        let ms=Date.now();
+        const o=ui.o;
+        if(marine){
+            Object.assign(marine.settings,{draft:o.draft,speed:o.shipSpeed,heading:o.shipHeading*radians,
+                shipLat:o.shipLat,shipLon:o.shipLon,targetLat:o.targetLat,targetLon:o.targetLon,targetYaw:o.targetYaw});
+            ms=marine.step(dt);
+            marine.ship.visible=marine.trail.visible=o.ship;
+            marine.aircraft.visible=o.aircraft;
+            if(viewMode==='ship') {
+                target.copy(marine.ship.position);target.z+=5;cameraUpdate();
+            }
+            if(viewMode==='target'){target.copy(marine.target.position);cameraUpdate();}
+        }else if(player) {
+            ms=player.step(dt);
+            for(const mesh of player.aircraft.children)mesh.visible=o.aircraft;
+        }else{
+            updateVehicle(now,dt);
+            flush(ms);
+        }
+        if((marine||player)&&followVehicle)centerVehicle();
+        if(routeGroup) {
+            if(routeTubeGroup)routeTubeGroup.visible=o.route;
+            if(lastRouteVisibility!==o.waypoints) {
+                for(const child of routeGroup.children)if(child!==routeTubeGroup)child.visible=o.waypoints;
+                lastRouteVisibility=o.waypoints;
+            }
+        }
+        blendCamera(now);
+        ocean.update(camera,dt,o);
+        const survey=currentSurvey();
+        survey.tick(ms);
+        survey.root.visible=o.style!=='natural';
+        survey.surface.visible=survey.options.surface;
+        if(magneticGroup)magneticGroup.visible=survey.root.visible;
+        ui.map.syncVisibility(o);
+        const plane=subject();
+        updateFov(plane);
+        renderer.render(scene,camera);
+        let fields={};
+        if(plane){
+            orientation.setFromQuaternion(plane.quaternion,'ZXY');
+            const demoPosition=marine?.coordinates(plane.position);
+            fields={heading:(360-orientation.z/radians)%360,pitch:orientation.x/radians,roll:orientation.y/radians,
+                speed:marine?3.4:player?null:latestVehicle?.speed,alt:marine?null:player?survey.latest?.alt:latestVehicle?.alt,
+                relative:plane.position.z,
+                lon:marine?demoPosition.lon:player?survey.latest?.lon:latestVehicle?.lon,
+                lat:marine?demoPosition.lat:player?survey.latest?.lat:latestVehicle?.lat};
+        }
+        const busy=!!receiving();
+        if(el('demo').disabled!==busy)el('demo').disabled=el('file').disabled=busy;
+        ui.draw({subject:plane,center:target,heading:fields.heading,frame:fields,camera,survey,ms,
+            demo:marine,file:player?.file,source:marine?'DEMO':player?'REPLAY':!hasVehicle&&busy?'PROBE':source,mode:viewMode,
+            distance:cameraDistance,route:world.visible?routeLinePoints:[],home:world.visible?home:null});
+        if(now-lastScaleReport>400){
+            lastScaleReport=now;
+            const metersPerPixel=2*cameraDistance*Math.tan(camera.fov*radians/2)/innerHeight;
+            if(Number.isFinite(metersPerPixel)&&metersPerPixel>0)console.log('MAGLAB_SCALE:'+metersPerPixel.toFixed(4));
+        }
+    }
+    window.addEventListener('pagehide',()=>{
+        ++request;
+        running=false;
+        cancelAnimationFrame(frame);
+        window.removeEventListener('resize',resize);
+        window.visualViewport?.removeEventListener('resize',alignViewport);
+        window.visualViewport?.removeEventListener('scroll',alignViewport);
+        if(aircraft)aircraft.dispose();
+        if(marine)marine.dispose();
+        if(player)player.dispose();
+        ui.map.setEvidence({});ui.map.reset();live.dispose();releaseGroup(scene);renderer.dispose();
+    },{once:true});
+    switchTo('marine');
+    setCameraMode('follow');
+    animate();
     console.log('MagLab offline Three.js viewer initialized');
+    // Wait for the QML bridge to identify any connected vehicle before loading demo assets.
+    window.maglabOffline.ready=()=>{
+        if(!firstView)return;
+        firstView=false;
+        if(!receiving()&&!ui.map.hasEvidence())switchTo('demo');
+    };
 }());
 </script>
 </body>

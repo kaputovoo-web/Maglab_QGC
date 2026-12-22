@@ -108,20 +108,29 @@ public:
     /// txtvis format remains readable; an optional third line stores altitude.
     Q_INVOKABLE QString writeSidecar(const QString& photoPath, double lon, double lat,
                                      double altitude, double roll, double pitch, double yaw);
+    Q_INVOKABLE QString writeCaptureSidecar(const QString& photoPath, double lon, double lat,
+                                            double altitude, double roll, double pitch, double yaw, double agl);
     Q_INVOKABLE QString sidecarPath(const QString& photoPath) const;
     Q_INVOKABLE bool importPoseSidecar(const QString& photoPath, const QString& sidecarPath);
     Q_INVOKABLE bool hasPhotoSidecar(const QString& photoPath) const;
+    Q_INVOKABLE bool captureReady(const QString& photoPath) const;
     Q_INVOKABLE bool photoFileExists(const QString& photoPath) const;
     Q_INVOKABLE bool hasMagSidecar(const QString& magImagePath) const;
     Q_INVOKABLE QVariantMap loadBundle(const QString& manifestPath);
     Q_INVOKABLE QString findAssociatedMap(const QString& photoPath) const;
     Q_INVOKABLE QVariantMap pixelToGeo(const QString& photoPath, double x, double y) const;
+    /// Convert a pixel in the original (uncropped) photo to ground coordinates.
+    /// Unlike pixelToGeo(), this never interprets x/y against the generated
+    /// north-up preview canvas.
+    Q_INVOKABLE QVariantMap rawPixelToGeo(const QString& photoPath, double x, double y) const;
     /// Project a ground coordinate back to the raw photo pixel used by the
     /// interactive overlay preview.
     Q_INVOKABLE QVariantMap geoToPixel(const QString& photoPath, double lon, double lat) const;
     Q_INVOKABLE QVariantMap mapPixelToGeo(const QString& magImagePath, double x, double y) const;
     Q_INVOKABLE QVariantMap mapGeoInfo(const QString& magImagePath) const;
     Q_INVOKABLE QString saveOutput();
+    // Only the unadorned north-up raster corresponds to the geographic bounds.
+    Q_INVOKABLE QString saveTwinOverlay() { return savePreviewImage(_previewImage); }
     /// Saves the rendered QML preview (including axes, legend and scale bar)
     /// exactly as displayed. 300 DPI is stored in the PNG metadata.
     Q_INVOKABLE QString savePreviewImage(const QImage& image);

@@ -23,6 +23,8 @@ Item {
     property var    totalToolInsets:        _totalToolInsets
     property var    mapControl
     property var    viewer3DCameraController
+    readonly property bool offlineTwin: QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D
+                                        && QGroundControl.settingsManager.viewer3DSettings.map3DMode.rawValue === 3
     property var    viewer3DView
 
     property var    _activeVehicle:         QGroundControl.multiVehicleManager.activeVehicle
@@ -66,12 +68,51 @@ Item {
         property real rightEdgeCenterInset: rightEdgeTopInset
     }
 
+    readonly property Item twinViewport: twinCamera.item?.viewport ?? null
+    Loader {
+        id: twinCamera
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Math.max(38, 48 - _toolsMargin)
+        anchors.right: parent.right
+        anchors.rightMargin: Math.max(0, 12 - _toolsMargin)
+        property real requestedWidth: 0
+        readonly property real minimumWidth: Math.min(208, _root.width * 0.41)
+        readonly property real maximumWidth: Math.max(minimumWidth, Math.min(_root.width * 0.34, (_root.height - 320) * 16 / 9))
+        readonly property real defaultWidth: Math.min(320, _root.width * 0.205, _root.height * 0.34)
+        width: Math.max(minimumWidth, Math.min(maximumWidth, requestedWidth || defaultWidth))
+        active: _root.offlineTwin && QGroundControl.corePlugin.maglabModulesEnabled
+        visible: active && !topRightPanel.visible && !_root.viewer3DView?._terrainMapView?.displayFrame?.panelOpen
+        source: active ? "qrc:/maglab/TwinCamera.qml" : ""
+        onLoaded: {
+            item.resizeRequested.connect(function(value) {
+                twinCamera.requestedWidth = value === 0 ? 0 :
+                    Math.min(twinCamera.maximumWidth, Math.max(twinCamera.minimumWidth, value))
+            })
+            item.detached = Qt.binding(function() { return _root.videoDetached })
+            item.openModule.connect(function(tab, photo, data) {
+                maglabPanelLoader.active = true
+                if (maglabPanelLoader.item) {
+                    maglabPanelLoader.item.openFromTwin(tab, photo, data)
+                }
+            })
+        }
+    }
+    Binding {
+        target: _root.offlineTwin ? _root.viewer3DView?._terrainMapView ?? null : null
+        property: "cameraDockSize"
+        when: !!target
+        value: twinCamera.visible ? Qt.size(twinCamera.width + 14, twinCamera.height + 48) : Qt.size(0, 0)
+    }
+    property bool videoDetached: false
+
     FlyViewTopRightColumnLayout {
         id:                 topRightColumnLayout
         anchors.top:        parent.top
         anchors.right:      parent.right
         spacing:            _layoutSpacing
-        visible:           !topRightPanel.visible
+        visible:           !topRightPanel.visible && (!twinCamera.active ||
+                            (twinCamera.visible && twinCamera.item?.cameraSettings === true))
+        anchors.topMargin: twinCamera.active ? 116 : 0
 
         property real topEdgeRightInset:    childrenRect.height + _layoutMargin
         property real rightEdgeTopInset:    width + _layoutMargin
@@ -80,6 +121,7 @@ Item {
 
     FlyViewBottomRightRowLayout {
         id:                 bottomRightRowLayout
+        visible: !_root.offlineTwin
         anchors.bottom:     parent.bottom
         anchors.right:      parent.right
         spacing:            _layoutSpacing
@@ -188,6 +230,7 @@ Item {
     // map instance; it does not create a second map or persist a setting.
     Column {
         id:                     rightMapControls
+        visible:                !_root.offlineTwin
         anchors.right:          parent.right
         anchors.rightMargin:    _toolsMargin
         anchors.verticalCenter: parent.verticalCenter
@@ -319,6 +362,7 @@ Item {
         active: false
         source: "qrc:/maglab/MagLabPanel.qml"
         onLoaded: {
+            item.twinMode = _root.offlineTwin
             item.closed.connect(function() { maglabPanelLoader.active = false })
             item.magneticCurveVisibilityRequested.connect(function(isVisible) {
                 magneticCurveLoader.active = true
@@ -333,6 +377,7 @@ Item {
 
     Loader {
         id: magneticCurveLoader
+        visible: !_root.offlineTwin
         // Size to the small overlay itself. Anchoring the Loader to the whole
         // Fly View made the loaded Canvas expand to almost the full screen.
         anchors.top: parent.top
@@ -372,7 +417,7 @@ Item {
         controller:         _root.viewer3DCameraController
         metersPerPixel:     _root.viewer3DView ? _root.viewer3DView.metersPerPixel : NaN
         autoHide:           true
-        visible:            !ScreenTools.isTinyScreen && QGroundControl.corePlugin.options.flyView.showMapScale && QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D && !!_root.viewer3DCameraController
+        visible:            !_root.offlineTwin && !ScreenTools.isTinyScreen && QGroundControl.corePlugin.options.flyView.showMapScale && QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D && !!_root.viewer3DCameraController
     }
 
     Loader {

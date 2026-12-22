@@ -4,6 +4,7 @@ import QtMultimedia
 import QGroundControl
 
 VideoOutput {
+    id: output
     objectName: "videoContent"
 
     // Do NOT set `orientation` here — VideoOutput composes orientation on top of the
@@ -19,6 +20,9 @@ VideoOutput {
     Connections {
         target: QGroundControl.videoManager
         function onImageFileChanged(filename) {
+            // Stream receivers save the decoded frame. A second write here
+            // can replace it with a scaled (or hidden) preview.
+            if (QGroundControl.videoManager.isStreamSource || output.objectName === "thermalVideo") return
             grabToImage(function(result) {
                 if (!result.saveToFile(filename)) {
                     console.error('Error capturing video frame');

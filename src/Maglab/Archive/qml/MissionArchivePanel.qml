@@ -26,17 +26,15 @@ Item {
     property int selectedIndex: -1
     signal archiveLoaded()
 
-    readonly property color deepBlue: "#123f78"
-    readonly property color accentBlue: "#2f78c4"
     readonly property real margin: ScreenTools.defaultFontPixelWidth * 0.75
 
     function statusText(status) {
-        if (status === "waiting")     return qsTr("Awaiting first waypoint")
-        if (status === "running")     return qsTr("In progress")
-        if (status === "completed")   return qsTr("Completed")
-        if (status === "ended")       return qsTr("Ended")
-        if (status === "interrupted") return qsTr("Interrupted")
-        return qsTr("Saved")
+        if (status === "waiting")     return qsTr("待执行")
+        if (status === "running")     return qsTr("执行中")
+        if (status === "completed")   return qsTr("已完成")
+        if (status === "ended")       return qsTr("已结束")
+        if (status === "interrupted") return qsTr("已中断")
+        return qsTr("已保存")
     }
 
     function iconForChoice(choice, currentIcon) {
@@ -48,11 +46,6 @@ Item {
         case 5: return "/qmlimages/MapDrawShape.svg"
         default: return currentIcon
         }
-    }
-
-    QGCPalette {
-        id: qgcPal
-        colorGroupEnabled: true
     }
 
     function archiveIndexForId(archiveId) {
@@ -91,381 +84,157 @@ Item {
                     Dialog.Yes | Dialog.Cancel,
                     function() {
                         var currentIndex = root.archiveIndexForId(archiveId)
-                        if (currentIndex >= 0) {
+                        if (currentIndex >= 0 && MissionArchiveManager.entries[currentIndex].status !== "running") {
                             MissionArchiveManager.removeEntry(currentIndex)
                             root.selectedIndex = -1
                         }
                     })
     }
 
-    Rectangle {
-        anchors.fill: parent
-        radius: ScreenTools.defaultFontPixelWidth
-        color: Qt.rgba(0.97, 0.98, 1.0, 0.90)
-        border.width: 1
-        border.color: Qt.rgba(0.18, 0.47, 0.77, 0.32)
-    }
+    Rectangle { anchors.fill: parent; color: "#F6F9FB"; radius: 10 }
 
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: root.margin
-        spacing: root.margin
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: root.margin * 0.65
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 0
-
-                QGCLabel {
-                    text: qsTr("Mission Records & Archive")
-                    color: root.deepBlue
-                    font.bold: true
-                    font.pointSize: ScreenTools.largeFontPointSize
-                }
-
-                QGCLabel {
-                    Layout.fillWidth: true
-                    text: qsTr("Execution routes are recorded by year-month-day-start-end; archived plans can be loaded and deleted.")
-                    color: Qt.rgba(0.07, 0.25, 0.47, 0.70)
-                    font.pointSize: ScreenTools.smallFontPointSize
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            QGCButton {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: qsTr("Save now")
-                enabled: !!root.planMasterController
-                pointSize: ScreenTools.smallFontPointSize
+        spacing: 10
+        RowLayout {
+            MagUi.Heading { text: qsTr("任务归档") + "  ·  " + archiveList.count }
+            MagUi.Action {
+                text: qsTr("保存任务")
+                visible: !!root.planMasterController
+                primary: true
                 onClicked: MissionArchiveManager.saveNow()
             }
         }
-
-        Rectangle {
+        MagUi.Caption {
             Layout.fillWidth: true
-            height: 1
-            color: Qt.rgba(0.18, 0.47, 0.77, 0.22)
-        }
-
-        QGCLabel {
-            Layout.fillWidth: true
-            visible: root.errorText !== ""
-            wrapMode: Text.WordWrap
-            color: "#D64545"
+            visible: !!text
             text: root.errorText
-            font.pointSize: ScreenTools.smallFontPointSize
+            wrapMode: Text.Wrap
+            color: "#BD3648"
         }
-
         QGCListView {
             id: archiveList
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: root.margin
+            spacing: 10
             model: MissionArchiveManager.entries
-            property var panelRoot: root
-
+            MagUi.Caption {
+                anchors.centerIn: parent
+                visible: archiveList.count === 0
+                text: qsTr("暂无任务记录")
+            }
             delegate: Rectangle {
                 id: archiveCard
-                width: archiveList.width
-                height: cardColumn.implicitHeight + root.margin * 2
-                radius: ScreenTools.defaultFontPixelWidth * 0.8
-                color: root.selectedIndex === index
-                       ? Qt.rgba(0.88, 0.94, 1.0, 0.96)
-                       : Qt.rgba(1.0, 1.0, 1.0, 0.78)
-                border.width: root.selectedIndex === index ? 2 : 1
-                border.color: root.selectedIndex === index
-                              ? root.accentBlue
-                              : Qt.rgba(0.12, 0.28, 0.46, 0.18)
-
-                property var archiveEntry: modelData
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: root.selectedIndex = root.selectedIndex === index ? -1 : index
-                }
-
+                required property int index
+                required property var modelData
+                readonly property var entry: modelData
+                readonly property bool expanded: root.selectedIndex === index
+                width: archiveList.width - 8
+                height: details.implicitHeight + 24
+                radius: 10
+                border.color: expanded ? "#087B7B" : "#DCE6EE"
+                color: "#FFFFFF"
                 ColumnLayout {
-                    id: cardColumn
-                    z: 1
+                    id: details
+                    anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: root.margin
-                    spacing: root.margin * 0.55
-
-                    RowLayout {
+                    anchors.margins: 12
+                    spacing: 8
+                    Item {
                         Layout.fillWidth: true
-                        spacing: root.margin
-
-                        Rectangle {
-                            width: ScreenTools.defaultFontPixelHeight * 3.1
-                            height: width
-                            radius: width / 2
-                            color: Qt.rgba(0.18, 0.47, 0.77, 0.12)
-
-                            Image {
-                                anchors.centerIn: parent
-                                width: parent.width * 0.66
-                                height: width
-                                source: archiveCard.archiveEntry.icon
-                                fillMode: Image.PreserveAspectFit
-                                opacity: 0.74
-                            }
-                        }
-
+                        implicitHeight: summary.implicitHeight
                         ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-
-                            QGCLabel {
+                            id: summary
+                            width: parent.width
+                            spacing: 6
+                            RowLayout {
+                                Image {
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    source: archiveCard.entry.icon
+                                    fillMode: Image.PreserveAspectFit
+                                }
+                                MagUi.Heading { text: archiveCard.entry.executionName || archiveCard.entry.name; font.pixelSize: 15 }
+                                MagUi.Caption {
+                                    text: root.statusText(archiveCard.entry.status)
+                                    color: archiveCard.entry.status === "running" ? "#087B7B" : "#50697D"
+                                }
+                                MagUi.Caption { text: archiveCard.expanded ? "▴" : "▾" }
+                            }
+                            MagUi.Caption {
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: archiveCard.archiveEntry.executionName
-                                      ? archiveCard.archiveEntry.executionName
-                                      : archiveCard.archiveEntry.name
-                                wrapMode: Text.WrapAnywhere
-                                maximumLineCount: 2
-                                font.bold: true
-                                color: Qt.rgba(0.05, 0.16, 0.28, 0.82)
-                                opacity: 0.84
+                                elide: Text.ElideRight
+                                text: archiveCard.entry.savedDate + "  " + archiveCard.entry.savedTime + "   ·   " + archiveCard.entry.type
                             }
-
-                            QGCLabel {
+                            MagUi.Caption {
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: archiveCard.archiveEntry.type
-                                color: Qt.rgba(0.07, 0.25, 0.47, 0.66)
-                                font.pointSize: ScreenTools.smallFontPointSize
-                                wrapMode: Text.WordWrap
+                                visible: archiveCard.entry.hasExecution || archiveCard.entry.isWaiting
+                                wrapMode: Text.Wrap
+                                text: archiveCard.entry.flightDate + "  " + (archiveCard.entry.isWaiting ? qsTr("待执行") :
+                                      archiveCard.entry.startTime + " – " + (archiveCard.entry.isRunning ? qsTr("现在") : archiveCard.entry.endTime))
                             }
                         }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        Rectangle {
-                            Layout.minimumWidth: 0
-                            radius: height / 2
-                            height: statusLabel.implicitHeight + root.margin * 0.55
-                            Layout.preferredWidth: Math.min(statusLabel.implicitWidth + root.margin * 1.2,
-                                                            archiveCard.width - root.margin * 2)
-                            color: archiveCard.archiveEntry.status === "running"
-                                   ? Qt.rgba(0.12, 0.62, 0.42, 0.16)
-                                   : Qt.rgba(0.18, 0.47, 0.77, 0.12)
-
-                            QGCLabel {
-                                id: statusLabel
-                                anchors.centerIn: parent
-                                text: root.statusText(archiveCard.archiveEntry.status)
-                                color: archiveCard.archiveEntry.status === "running" ? "#14764f" : root.deepBlue
-                                font.bold: true
-                                font.pointSize: ScreenTools.smallFontPointSize
-                            }
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
-                        }
-
-                        QGCButton {
-                            Layout.minimumWidth: 0
-                            Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 7.5
-                            text: archiveCard.archiveEntry.status === "running"
-                                  ? qsTr("Running")
-                                  : qsTr("Delete")
-                            pointSize: ScreenTools.smallFontPointSize
-                            enabled: archiveCard.archiveEntry.status !== "running"
-                            onClicked: root.confirmDelete(archiveCard.archiveEntry.id,
-                                                          archiveCard.archiveEntry.name)
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.selectedIndex = archiveCard.expanded ? -1 : archiveCard.index
                         }
                     }
-
-                    ColumnLayout {
+                    Loader {
                         Layout.fillWidth: true
-                        spacing: 0
-
-                        QGCLabel {
-                            Layout.fillWidth: true
-                            text: qsTr("Saved")
-                            color: Qt.rgba(0.12, 0.25, 0.38, 0.62)
-                            font.pointSize: ScreenTools.smallFontPointSize
-                        }
-
-                        QGCLabel {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: archiveCard.archiveEntry.savedDate + "  " + archiveCard.archiveEntry.savedTime
-                            horizontalAlignment: Text.AlignLeft
-                            color: root.deepBlue
-                            font.bold: true
-                            font.pointSize: ScreenTools.smallFontPointSize
-                            wrapMode: Text.WrapAnywhere
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: archiveCard.archiveEntry.hasExecution || archiveCard.archiveEntry.isWaiting
-                        spacing: 0
-
-                        QGCLabel {
-                            Layout.fillWidth: true
-                            text: archiveCard.archiveEntry.flightDate
-                            color: Qt.rgba(0.12, 0.25, 0.38, 0.62)
-                            font.pointSize: ScreenTools.smallFontPointSize
-                        }
-
-                        QGCLabel {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: archiveCard.archiveEntry.isWaiting
-                                  ? qsTr("Waiting for first waypoint")
-                                  : archiveCard.archiveEntry.startTime + "  →  " +
-                                    (archiveCard.archiveEntry.isRunning ? qsTr("Running") : archiveCard.archiveEntry.endTime)
-                            horizontalAlignment: Text.AlignLeft
-                            color: root.deepBlue
-                            font.bold: true
-                            font.pointSize: ScreenTools.smallFontPointSize
-                            wrapMode: Text.WrapAnywhere
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: root.selectedIndex === index
-                        spacing: root.margin * 0.55
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: Qt.rgba(0.18, 0.47, 0.77, 0.18)
-                        }
-
-                        QGCTextField {
-                            id: nameEditor
-                            Layout.fillWidth: true
-                            // 不能直接绑定 archiveEntry.name：用户一输入绑定就被破坏，
-                            // 而 delegate 会被复用，这里之后可能显示另一条任务的旧名字，
-                            // Apply 就会把名字写到错的任务上。改成本地草稿 + index 变化时重新同步。
-                            property string draft: archiveCard.archiveEntry.name
-
-                            text: draft
-                            placeholderText: qsTr("Mission name")
-
-                            // 行被复用（滚动/模型变化）时把草稿恢复成该条任务的真实名字；
-                            // 正在输入时不干预。不用 Connections + onIndexChanged：
-                            // delegate 上没有那个信号，QML 会报 "no signal matches"。
-                            //
-                            // 也不要加 restoreMode —— 本文件 import 的是 QtQuick 2.12，
-                            // 而 Binding.restoreMode 是 2.14 才有的，加了会导致整个
-                            // 组件加载失败，进而 PlanView / 主窗口起不来。
-                            // 这里也不需要它：值表达式不引用 nameEditor.draft，
-                            // 写入目标不会让绑定失效，它会自己保留。
-                            Binding {
-                                target:   nameEditor
-                                property: "draft"
-                                value:    archiveCard.archiveEntry.name
-                                when:     !nameEditor.activeFocus
-                            }
-                        }
-
-                        QGCComboBox {
-                            id: iconSelector
-                            Layout.fillWidth: true
-                            model: [
-                                qsTr("Keep current icon"),
-                                qsTr("LLM / Spiral"),
-                                qsTr("Sketch"),
-                                qsTr("Survey"),
-                                qsTr("Waypoints"),
-                                qsTr("Shape")
-                            ]
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-
-                            QGCButton {
+                        active: archiveCard.expanded
+                        visible: active
+                        sourceComponent: GridLayout {
+                            columns: root.width > 720 ? 3 : 1
+                            columnSpacing: 8
+                            rowSpacing: 8
+                            MagUi.Field {
+                                id: nameEditor
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: qsTr("Open")
-                                enabled: !!(root.effectivePlanController || archiveCard.archiveEntry.hasPlan)
-                                ToolTip.visible: hovered && !archiveCard.archiveEntry.hasPlan
-                                ToolTip.text: qsTr("No plan file found in archive")
-                                pointSize: ScreenTools.smallFontPointSize
-                                onClicked: {
-                                    if (!archiveCard.archiveEntry.hasPlan) {
-                                        root.errorText = qsTr("No plan file found in archive")
-                                        return
-                                    }
-                                    if (!root.effectivePlanController) {
-                                        root.errorText = qsTr("No plan file found in archive")
-                                        return
-                                    }
-                                    if (MissionArchiveManager.loadEntry(index, root.effectivePlanController)) {
-                                        archiveList.panelRoot.archiveLoaded()
+                                text: archiveCard.entry.name
+                                placeholderText: qsTr("任务名称")
+                            }
+                            MagUi.Choice {
+                                id: iconSelector
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 155
+                                model: [qsTr("保留图标"), qsTr("AI / 螺旋"), qsTr("手绘"), qsTr("测绘"), qsTr("航点"), qsTr("区域")]
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: root.width > 720 ? 260 : Infinity
+                                MagUi.Action {
+                                    Layout.fillWidth: true
+                                    text: qsTr("打开")
+                                    primary: true
+                                    enabled: !!root.effectivePlanController && archiveCard.entry.hasPlan
+                                    onClicked: {
+                                        if (MissionArchiveManager.loadEntry(archiveCard.index, root.effectivePlanController))
+                                            root.archiveLoaded()
                                     }
                                 }
-                            }
-
-                            QGCButton {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: qsTr("Apply")
-                                pointSize: ScreenTools.smallFontPointSize
-                                onClicked: {
-                                    MissionArchiveManager.updateEntry(
-                                                index,
-                                                nameEditor.draft,
-                                                iconSelector.currentIndex > 0
-                                                    ? archiveList.panelRoot.iconForChoice(iconSelector.currentIndex,
-                                                                         archiveCard.archiveEntry.icon)
-                                                    : "")
-                                    archiveList.panelRoot.selectedIndex = -1
+                                MagUi.Action {
+                                    Layout.fillWidth: true
+                                    text: qsTr("应用")
+                                    enabled: !!nameEditor.text.trim()
+                                    onClicked: MissionArchiveManager.updateEntry(archiveCard.index, nameEditor.text,
+                                                  root.iconForChoice(iconSelector.currentIndex, ""))
+                                }
+                                MagUi.Action {
+                                    Layout.fillWidth: true
+                                    text: qsTr("删除")
+                                    danger: true
+                                    enabled: archiveCard.entry.status !== "running"
+                                    onClicked: root.confirmDelete(archiveCard.entry.id, archiveCard.entry.name)
                                 }
                             }
-                        }
-
-                        QGCLabel {
-                            Layout.fillWidth: true
-                            visible: !archiveCard.archiveEntry.hasPlan
-                            wrapMode: Text.WordWrap
-                            color: Qt.rgba(0.12, 0.25, 0.38, 0.62)
-                            font.pointSize: ScreenTools.smallFontPointSize
-                            text: qsTr("No plan file found in archive")
-                        }
-
-                        QGCButton {
-                            Layout.fillWidth: true
-                            text: archiveCard.archiveEntry.status === "running"
-                                  ? qsTr("Cannot delete a running mission")
-                                  : qsTr("Delete this mission")
-                            pointSize: ScreenTools.smallFontPointSize
-                            enabled: archiveCard.archiveEntry.status !== "running"
-                            onClicked: root.confirmDelete(archiveCard.archiveEntry.id,
-                                                          archiveCard.archiveEntry.name)
                         }
                     }
                 }
             }
-
-            visible: archiveList.count > 0
-        }
-
-        QGCLabel {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: archiveList.count === 0
-            text: qsTr("No archived mission yet\nCreate or edit a plan to start automatic caching")
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            color: Qt.rgba(0.07, 0.25, 0.47, 0.65)
         }
     }
 }

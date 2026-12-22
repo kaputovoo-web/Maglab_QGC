@@ -343,8 +343,12 @@ void GstVideoReceiver::stop()
             gboolean recordingValveClosed = TRUE;
             g_object_get(_recorderValve, "drop", &recordingValveClosed, nullptr);
 
-            if (!recordingValveClosed) {
-                (void) gst_element_send_event(_pipeline, gst_event_new_eos());
+            if (!recordingValveClosed || _recordingStopRequested) {
+                // A user stop already sent EOS to the detached file branch.
+                // Keep waiting for that branch if the stream is closed immediately afterwards.
+                if (!recordingValveClosed) {
+                    (void) gst_element_send_event(_pipeline, gst_event_new_eos());
+                }
 
                 // Wait for splitmuxsink to actually finalize its current fragment. async-finalize
                 // pushes muxer teardown off the streaming thread; the splitmuxsink-fragment-closed
@@ -389,8 +393,7 @@ void GstVideoReceiver::stop()
                 if (!finalized) {
                     qCWarning(GstVideoReceiverLog) << "splitmuxsink finalize signal not received within"
                                                    << (kEosTimeoutNs / GST_MSECOND)
-                                                   << "ms — forcing pipeline NULL (recording may be truncated; "
-                                                   << "faststart + reserved-moov-update-period keep the file playable)";
+                                                   << "ms — forcing pipeline NULL (recording may be truncated)";
                 }
             }
 
@@ -639,6 +642,7 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
     // Install a probe on the recording branch to drop buffers until we hit our first keyframe
     // When we hit our first keyframe, we can offset the timestamps appropriately according to the first keyframe time
     // This will ensure the first frame is a keyframe at t=0, and decoding can begin immediately on playback
+    gst_pad_set_offset(probepad, 0);
     _keyframeWatchId = gst_pad_add_probe(probepad, GST_PAD_PROBE_TYPE_BUFFER, _keyframeWatch, this, nullptr);
     if (_keyframeWatchId == 0) {
         qCCritical(GstVideoReceiverLog) << "gst_pad_add_probe(_keyframeWatch) failed" << _uri;
@@ -647,11 +651,8 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
     }
     gst_clear_object(&probepad);
 
-    g_object_set(_recorderValve,
-                 "drop", FALSE,
-                 nullptr);
-
     _recordingOutput = videoFile;
+    g_object_set(_recorderValve, "drop", FALSE, nullptr);
     _recording = true;
     qCDebug(GstVideoReceiverLog) << "Recording started" << _uri;
     emit onStartRecordingComplete(STATUS_OK);
@@ -667,7 +668,7 @@ void GstVideoReceiver::stopRecording()
 
     qCDebug(GstVideoReceiverLog) << "Stopping recording" << _uri;
 
-    if (!_pipeline || !_recording) {
+    if (!_pipeline || !_recording || _removingRecorder) {
         qCDebug(GstVideoReceiverLog) << "Not recording!" << _uri;
         emit onStopRecordingComplete(STATUS_INVALID_STATE);
         return;
@@ -680,7 +681,9 @@ void GstVideoReceiver::stopRecording()
     _removingRecorder = true;
 
     if (!_unlinkBranch(_recorderValve)) {
-        _removingRecorder = false;
+        // The sink may already be detached when EOS delivery fails. Never
+        // leave a closed valve marked as an active recorder.
+        _shutdownRecordingBranch();
         emit onStopRecordingComplete(STATUS_FAIL);
         return;
     }
@@ -909,14 +912,13 @@ GstElement* GstVideoReceiver::_makeFileSink(const QString& videoFile, FILE_FORMA
                      "message-forward", TRUE,
                      nullptr);
 
-        // Crash-safe MP4/MOV: faststart writes moov up-front; reserved-moov-update-period
-        // refreshes the moov on a 1 s cadence so an abrupt kill still leaves a playable file.
-        // matroskamux is naturally streamable; skip the GstStructure dance.
+        // faststart holds the entire payload in a temporary file until EOS.
+        // Write fragmented MP4 directly so completed GOPs survive a lost stream.
         if (format == FILE_FORMAT_MP4 || format == FILE_FORMAT_MOV) {
-            GstStructure *muxerProps = gst_structure_new("properties",
-                "faststart", G_TYPE_BOOLEAN, TRUE,
-                "reserved-moov-update-period", G_TYPE_UINT64, G_GUINT64_CONSTANT(1000000000),
-                nullptr);
+            GstStructure *muxerProps = format == FILE_FORMAT_MP4
+                ? gst_structure_new("properties", "fragment-duration", G_TYPE_UINT, 1000u, nullptr)
+                : gst_structure_new("properties", "faststart", G_TYPE_BOOLEAN, TRUE,
+                                    "reserved-moov-update-period", G_TYPE_UINT64, GST_SECOND, nullptr);
             g_object_set(splitmux, "muxer-properties", muxerProps, nullptr);
             gst_structure_free(muxerProps);
         }
@@ -1383,13 +1385,13 @@ void GstVideoReceiver::_shutdownDecodingBranch()
 
 void GstVideoReceiver::_shutdownRecordingBranch()
 {
-    if (_keyframeWatchId != 0 && _recorderValve) {
+    const auto watchId = _keyframeWatchId.exchange(0);
+    if (watchId != 0 && _recorderValve) {
         GstPad *probepad = gst_element_get_static_pad(_recorderValve, "src");
         if (probepad) {
-            gst_pad_remove_probe(probepad, _keyframeWatchId);
+            gst_pad_remove_probe(probepad, watchId);
             gst_clear_object(&probepad);
         }
-        _keyframeWatchId = 0;
     }
 
     gst_bin_remove(GST_BIN(_pipeline), _fileSink);
@@ -1713,6 +1715,13 @@ GstPadProbeReturn GstVideoReceiver::_videoSinkProbe(GstPad *pad, GstPadProbeInfo
             QImage image;
             if (buffer && caps && gst_video_info_from_caps(&inInfo, caps) &&
                 gst_video_info_set_format(&outInfo, GST_VIDEO_FORMAT_RGB, inInfo.width, inInfo.height)) {
+                // This conversion only changes pixel format. The RGB defaults
+                // (0/1 fps, progressive) do not match many RTSP streams.
+                outInfo.fps_n = inInfo.fps_n;
+                outInfo.fps_d = inInfo.fps_d;
+                outInfo.interlace_mode = inInfo.interlace_mode;
+                outInfo.par_n = inInfo.par_n;
+                outInfo.par_d = inInfo.par_d;
                 GstBuffer *outBuffer = gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&outInfo), nullptr);
                 GstVideoFrame inFrame;
                 GstVideoFrame outFrame;
@@ -1789,8 +1798,8 @@ GstPadProbeReturn GstVideoReceiver::_keyframeWatch(GstPad *pad, GstPadProbeInfo 
     }
 
     GstBuffer *buf = gst_pad_probe_info_get_buffer(info);
-    if (GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT)) {
-        // wait for a keyframe
+    if (!buf || !GST_BUFFER_PTS_IS_VALID(buf) || GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT)) {
+        // Header-only buffers without timestamps cannot set the recording clock.
         return GST_PAD_PROBE_DROP;
     }
 
@@ -1800,6 +1809,7 @@ GstPadProbeReturn GstVideoReceiver::_keyframeWatch(GstPad *pad, GstPadProbeInfo 
     qCDebug(GstVideoReceiverLog) << "Got keyframe, stop dropping buffers";
 
     GstVideoReceiver *pThis = static_cast<GstVideoReceiver*>(user_data);
+    pThis->_keyframeWatchId.store(0);  // GST_PAD_PROBE_REMOVE unregisters this probe.
     emit pThis->recordingStarted(pThis->recordingOutput());
 
     return GST_PAD_PROBE_REMOVE;

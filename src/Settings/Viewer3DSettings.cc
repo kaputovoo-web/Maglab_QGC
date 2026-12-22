@@ -9,7 +9,9 @@ DECLARE_SETTINGGROUP(Viewer3D, "Viewer3D")
 #endif
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     // The Cesium backend is desktop-only.
-    cesiumEnabled()->setUserVisible(false);
+    if (auto* fact = qobject_cast<SettingsFact*>(cesiumEnabled())) {
+        fact->setUserVisible(false);
+    }
 #endif
 }
 

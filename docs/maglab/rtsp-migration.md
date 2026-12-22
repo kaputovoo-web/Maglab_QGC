@@ -1,6 +1,21 @@
 # RTSP 安全迁移审查
 
-## 当前阻塞与实现边界
+## 当前地面站视频流
+
+3D View 的相机面板、照片与磁图叠加页、Camera Snapshot and Record 共用 QGC 当前的视频流。在应用设置的 Video 页面选择来源。若 MAVLink 相机已自动配置视频流，QGC 会隐藏手动地址。
+
+- RTSP 选择 `RTSP Video Stream`，在 RTSP URL 填写相机提供的完整地址，例如 `rtsp://192.168.42.1:554/live`。示例路径仅供参考。
+- RTP/UDP H.264 选择 `UDP h.264 Video Stream`，在 UDP URL 填写本地监听地址，例如 `0.0.0.0:5600`。发送端需将 RTP 数据送至地面站 IP 和相同端口。
+- 等待解码后再拍照或录像。3D 面板的快捷键保存地面站收到的画面。机载相机控制仍从“相机控制”进入。录像写入 QGC 的 Video 保存目录，照片写入 MagLab 的 photos 目录。
+- 点击“录像”后，收到首个带时间戳的关键帧才会开始计时。点击“停止录像”后等待面板显示保存的文件名。若提示未收到关键帧，请延长录制时间并检查相机的关键帧间隔。
+- GStreamer 的 MP4 录像采用分片封装。首段写入可能受关键帧间隔影响。停止后程序检查 MP4 是否包含媒体数据，完整回放仍需通过播放器或解码测试确认。
+- 在 3D 面板或照片叠加页拍照，程序会在请求截图时读取载具位姿，待 JPEG 写入完成再保存位姿文件。位姿不可用时保留照片，可导入位姿。视频传输和解码有延时，需单独校核相机外参、航高和时间偏差。
+
+### 回归检查
+
+用动态测试图分别输入 RTSP/TCP 和 RTP/UDP，拍照时保持录像。用 `ffprobe -count_frames -show_streams` 核对 JPG 与视频源分辨率一致，并确认录制文件有视频帧。用 `ffmpeg -v error -xerror -i recording.mp4 -f null -` 检查完整解码。切回二维地图后，确认仍在解码，3D 相机面板隐藏。
+
+## 旧独立 RTSP 接收器的实现边界
 
 旧 RtspCapture.cpp 尚未参与主构建，不应恢复启用：
 
@@ -10,9 +25,9 @@
 - 截图同步阻塞 UI，以不存在的 extern g_simpleTest 读取数据，飞控/采集 QObject 在线程间访问不安全。
 - 已带的 Android FFmpeg 静态库来源、许可证/构建配置、ABI 和 native 页对齐尚未核清；macOS 不可直接使用这些 Android 库。
 
-不能直接以 VideoManager::grabImage 替代：当前 GstVideoReceiver::takeScreenshot 仅返回 STATUS_NOT_IMPLEMENTED。VideoManager::imageFileChanged 是请求通知，不是写盘成功。旧功能包含任意 RTSP URL 的独立截图、录像，以及截图对应的经纬度/姿态侧车，普通显示流录像不等价。
+当前 GStreamer 后端已支持从主视频流解码帧生成 JPEG。`VideoManager::imageFileChanged` 通知截图请求，`screenshotComplete` 通知接收器写盘结果。流媒体不再用 QML 窗口截图覆盖原始帧。独立于当前飞行画面的第二路任意 RTSP 地址仍未开放。
 
-## 迁移路线
+## 未来独立接收器迁移路线
 
 优先复用保留的 GStreamer，不链接未知旧库；需要独立接收实例，避免变更飞行界面流设置。
 

@@ -27,10 +27,12 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import binascii
 import math
 import random
 import signal
 import socket
+import struct
 import sys
 import time
 
@@ -184,7 +186,7 @@ def scalar_values(
         f"{lon:.7f}",
         f"{lat:.7f}",
         f"{altitude_m:.3f}",
-        "0.500",
+        "3",
         "2.000",
         f"{s1:.3f}",
         f"{s2:.3f}",
@@ -277,12 +279,40 @@ def _crc16_ccitt(data: bytes) -> int:
     return crc
 
 
+def fusion_frame(values: list[str]) -> bytes:
+    """Fusion board v1.0. Inputs follow scalar_values, with UTC HHMMSS.ss and integer fix."""
+    def scaled(index: int, scale: int) -> int:
+        return round(float(values[index]) * scale)
+
+    packet = bytearray.fromhex("AA 55 6D")
+    packet += struct.pack("<BBIiiiB", 1, 5, scaled(2, 100), scaled(4, 10**7), scaled(3, 10**7),
+                          scaled(5, 100), scaled(6, 1))
+    packet += struct.pack("<BBH", 2, 1, scaled(7, 100))
+    packet += struct.pack("<BB5i", 3, 5, *(scaled(i, 10000) for i in range(8, 13)))
+    packet += struct.pack("<BBhhH", 4, 3, scaled(13, 100), scaled(14, 100), scaled(15, 100) % 36000)
+    packet += struct.pack("<BBB", 5, 1, int(values[16]))
+    packet += struct.pack("<BBi", 6, 1, scaled(17, 100))
+    # No projected coordinates are provided by the simulator. Zone 0 denotes unavailable.
+    packet += struct.pack("<BBiiB", 7, 3, 0, 0, 0)
+    packet += struct.pack("<BB3i", 8, 3, *(scaled(i, 1000) for i in range(18, 21)))
+    packet += struct.pack("<BB3iH", 9, 3, *(scaled(i, 1000) for i in range(21, 24)), int(values[1]) & 0xFFFF)
+    packet += struct.pack(">HB", binascii.crc_hqx(packet, 0), 0xFF)
+    return bytes(packet)
+
+
+def utc_sample_time() -> str:
+    now = time.time_ns() // 10_000_000
+    return time.strftime("%H%M%S", time.gmtime(now // 100)) + f".{now % 100:02d}"
+
+
 def make_frame(values: list[str], protocol: str = "scalar") -> bytes:
-    expected = 24 if protocol == "scalar" else 25
+    expected = 25 if protocol == "vector" else 24
     if len(values) != expected:
         raise ValueError(f"a {protocol} frame must contain {expected} fields")
     if not values or values[0] != "UU":
         raise ValueError("frame must start with UU")
+    if protocol == "scalar-hex":
+        return fusion_frame(values)
     return ("+".join(values) + "\n").encode("ascii")
 
 
@@ -292,7 +322,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--protocol",
-        choices=("scalar", "vector"),
+        choices=("scalar", "scalar-hex", "vector"),
         default="scalar",
         help="survey protocol to simulate (default: scalar)",
     )
@@ -324,7 +354,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.port is None:
-        args.port = SCALAR_DEFAULT_PORT if args.protocol == "scalar" else VECTOR_DEFAULT_PORT
+        args.port = SCALAR_DEFAULT_PORT if args.protocol != "vector" else VECTOR_DEFAULT_PORT
     if not 0.1 <= args.rate <= 200.0:
         parser.error("--rate must be between 0.1 and 200")
     if not 1 <= args.port <= 65535:
@@ -355,7 +385,7 @@ def main() -> int:
 
     if not args.quiet:
         print(
-            f"sending UU {args.protocol} frames to {destination[0]}:{destination[1]} "
+            f"sending {args.protocol} frames to {destination[0]}:{destination[1]} "
             f"at {args.rate:g} Hz; Ctrl+C to stop"
         )
 
@@ -375,7 +405,7 @@ def main() -> int:
                 if telemetry.received and telemetry.valid:
                     base_lat = telemetry.lat
                     base_lon = telemetry.lon
-            values_fn = scalar_values if args.protocol == "scalar" else vector_values
+            values_fn = scalar_values if args.protocol != "vector" else vector_values
             values = values_fn(
                 sample_id=sample_id,
                 elapsed=elapsed,
@@ -387,6 +417,9 @@ def main() -> int:
                 rng=rng,
                 telemetry=telemetry,
             )
+            if args.protocol == "scalar-hex":
+                values[2] = utc_sample_time()
+                values[6] = "3"
             try:
                 sock.sendto(make_frame(values, args.protocol), destination)
             except OSError as exc:

@@ -31,7 +31,10 @@ Item {
     property real   minZoom:     0.1
     property real   maxZoom:     5.0
     property real   maxZoomFactor: 5.0
-    property size   originalSize: Qt.size(0, 0)
+    property size   sourceDimensions: Qt.size(0, 0)
+    property size decodedSize: Qt.size(0, 0)
+    readonly property size originalSize: sourceDimensions.width > 1 && sourceDimensions.height > 1
+                                          ? sourceDimensions : decodedSize
     property string coordinateText: ""
     property real   markerX:    -1
     property real   markerY:    -1
@@ -56,6 +59,10 @@ Item {
     /// Survey transect lines already projected into raw-image pixels.
     property var    surveyImageRouteLines: []
     property var    trajectoryPoints: []
+    /// YOLO detections as polygons in original preview-image coordinates.
+    property var    detectionBoxes: []
+    /// Toggle the YOLO box layer independently from the photo/map layers.
+    property bool   showDetectionBoxes: true
     /// While true, dragging on the image selects a survey rectangle.
     property bool   regionSelectionActive: false
     property string coordinateActionText: ""
@@ -213,9 +220,9 @@ Item {
         _selectionCY = _pressCenterY + centerLocalX * Math.sin(_pressAngle) + centerLocalY * Math.cos(_pressAngle)
     }
 
-    onOriginalSizeChanged: if (autoFit) resetView()
-    onWidthChanged: if (autoFit) resetView()
-    onHeightChanged: if (autoFit) resetView()
+    onOriginalSizeChanged: if (autoFit) Qt.callLater(root.resetView)
+    onWidthChanged: if (autoFit) Qt.callLater(root.resetView)
+    onHeightChanged: if (autoFit) Qt.callLater(root.resetView)
 
     Rectangle {
         anchors.fill: parent
@@ -275,7 +282,8 @@ Item {
                 rotation: 0
                 onSourceChanged: {
                     if (root.source.toString() !== "") {
-                        root.originalSize = Qt.size(0, 0)
+                        root._selectionVisible = false
+                        root.regionSelectionActive = root.rangeSelectionEnabled
                         root.zoom = 1.0
                         root.markerX = -1
                         root.markerY = -1
@@ -289,9 +297,7 @@ Item {
                 fillMode: Image.PreserveAspectFit
                 onStatusChanged: {
                     if (status === Image.Ready) {
-                        if (root.originalSize.width <= 1 || root.originalSize.height <= 1) {
-                            root.originalSize = Qt.size(sourceSize.width, sourceSize.height)
-                        }
+                        root.decodedSize = sourceSize
                         // A regenerated overlay may keep the same output size
                         // while replacing the source image. Reset explicitly so
                         // parameter changes never leave the old 249% zoom.
@@ -493,6 +499,66 @@ Item {
             // Persistent survey selection. After the first drag the rectangle
             // remains editable: drag the interior to move, drag handles to
             // resize, and use the circular handle to rotate it.
+            // YOLO detections. Coordinates are in the uncropped preview
+            // image, so the boxes pan and zoom with the photo/map exactly.
+            Canvas {
+                id: detectionCanvas
+                x: previewImage.x
+                y: previewImage.y
+                width: previewImage.width
+                height: previewImage.height
+                visible: root.showDetectionBoxes && root.detectionBoxes.length > 0
+                z: 6
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    const boxes = root.detectionBoxes || []
+                    if (boxes.length === 0) return
+                    const sx = width / Math.max(1, root.originalSize.width)
+                    const sy = height / Math.max(1, root.originalSize.height)
+                    ctx.strokeStyle = "#FF3B30"
+                    ctx.fillStyle = "rgba(255, 59, 48, 0.10)"
+                    ctx.lineWidth = 1.6
+                    ctx.setLineDash([])
+                    ctx.font = "bold 11px 'Times New Roman'"
+                    for (let i = 0; i < boxes.length; ++i) {
+                        const box = boxes[i]
+                        const points = box.points || []
+                        if (points.length < 3) continue
+                        ctx.beginPath()
+                        for (let j = 0; j < points.length; ++j) {
+                            const x = points[j].x * sx
+                            const y = points[j].y * sy
+                            if (j === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                        }
+                        ctx.closePath()
+                        ctx.fill()
+                        ctx.stroke()
+                        const label = box.label || ""
+                        if (label.length > 0) {
+                            const x = points[0].x * sx
+                            const y = points[0].y * sy
+                            const textWidth = ctx.measureText(label).width
+                            ctx.fillStyle = "#FF3B30"
+                            ctx.fillRect(x, Math.max(0, y - 16), textWidth + 8, 16)
+                            ctx.fillStyle = "#FFFFFF"
+                            ctx.fillText(label, x + 4, Math.max(11, y - 4))
+                            ctx.fillStyle = "rgba(255, 59, 48, 0.10)"
+                        }
+                    }
+                }
+                Connections {
+                    target: root
+                    function onDetectionBoxesChanged() { detectionCanvas.requestPaint() }
+                    function onShowDetectionBoxesChanged() { detectionCanvas.requestPaint() }
+                }
+                Connections {
+                    target: previewImage
+                    function onWidthChanged() { detectionCanvas.requestPaint() }
+                    function onHeightChanged() { detectionCanvas.requestPaint() }
+                }
+            }
+
             Canvas {
                 id: selectionCanvas
                 x: previewImage.x
@@ -715,14 +781,14 @@ Item {
             anchors.top: parent.top
             anchors.margins: 8
             visible: !root.captureFrame
-            width: zoomLabel.implicitWidth + 14
+            width: 64
             height: 24
             radius: 5
             color: Qt.rgba(0.06, 0.12, 0.17, 0.78)
             border.width: 0
             z: 12
 
-            QGCLabel {
+            Text {
                 id: zoomLabel
                 anchors.centerIn: parent
                 text: Math.round(root.zoom / Math.max(0.0001, root.fitZoom) * 100) + "%"
@@ -886,7 +952,8 @@ Item {
                 Rectangle {
                     width: 20
                     height: parent.height / root.colorBands
-                    color: root.magColor(index, root.colorBands)
+                    // Vertical bar: high values are at the top.
+                    color: root.magColor(root.colorBands - 1 - index, root.colorBands)
                 }
             }
         }

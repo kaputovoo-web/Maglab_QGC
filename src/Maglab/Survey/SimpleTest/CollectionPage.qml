@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -32,18 +34,18 @@ Rectangle {
     readonly property color _ok: "#1E9E6A"
     readonly property color _warn: "#D97706"
     readonly property color _error: "#D64545"
-    readonly property color _surface: "#FBFDFF"
-    readonly property color _hairline: "#E7EFF6"
+    readonly property color _surface: "#FFFFFF"
+    readonly property color _hairline: "#DDE7EF"
     readonly property color _chartGrid: "#D8DDE3"
 
-    readonly property real _margin: ScreenTools.defaultFontPixelWidth * 0.6
-    readonly property real _cardPad: ScreenTools.defaultFontPixelWidth * 0.9
-    readonly property real _radius: ScreenTools.defaultFontPixelWidth * 0.7
+    readonly property real _margin: 12
+    readonly property real _cardPad: 14
+    readonly property real _radius: 11
     readonly property bool _narrow: width < 520
     readonly property var sensor: SimpleTest
 
     property int module: 0              // 0 realtime, 1 magnetic map, 2 data storage
-    property int displayMode: 0         // display-only; never changes survey/transport mode
+    readonly property int displayMode: sensor.surveyMode
     property bool showVectorTotal: true
     property bool showVectorDiff: true
     property real scrollOffset: 0
@@ -59,6 +61,13 @@ Rectangle {
     property var _frozenSeries: null
     property var _liveSeries: null
     property var savedFiles: []
+    property var assets: []
+    property int category: 0
+    property var previewAsset: null
+    function refreshAssets() {
+        if (!category) refreshSavedFiles()
+        else assets = MagLabPaths.imageFiles(["", "photos", "magmap", "photo-overlays"][category])
+    }
     property string importError: ""
     property string historyPath: ""
     property var historyData: ({})
@@ -75,20 +84,18 @@ Rectangle {
     Handle { id: generator }
 
     Component.onCompleted: {
-        root.displayMode = root.sensor.surveyMode === 1 ? 1 : 0
         root.refreshSavedFiles()
     }
     onModuleChanged: {
+        scroller.contentY = 0
         if (root.module === 2) {
             root.refreshSavedFiles()
-            if (root.historyPath !== "") root.loadHistory()
+            if (root.category) root.refreshAssets()
         }
     }
     Connections {
         target: root.sensor
-        function onSurveyModeChanged() {
-            root.displayMode = root.sensor.surveyMode === 1 ? 1 : 0
-        }
+        function onSurveyModeChanged() { root.refreshSavedFiles() }
         function onSaveFlagChanged() {
             if (!root.sensor.saveFlag) root.refreshSavedFiles()
         }
@@ -111,9 +118,7 @@ Rectangle {
 
     function refreshSavedFiles() {
         root.savedFiles = MagLabPaths.surveyFiles()
-        if (root.historyPath === "" && root.savedFiles.length > 0) {
-            root.historyPath = root.savedFiles[0].path
-        }
+        if (!root.savedFiles.some(f => f.path === root.historyPath)) root.historyPath = ""
     }
 
     Timer {
@@ -232,24 +237,19 @@ Rectangle {
     }
 
     component SectionTitle: RowLayout {
+        id: section
         property string title
         property string hint: ""
         Layout.fillWidth: true
         spacing: root._margin
-        QGCLabel {
-            text: title
-            color: root._navy
-            font.bold: true
-            font.pointSize: ScreenTools.mediumFontPointSize
-            font.letterSpacing: 0.3
+        MagUi.SectionLabel {
+            text: section.title
             elide: Text.ElideRight
         }
         Item { Layout.fillWidth: true }
-        QGCLabel {
-            visible: hint !== ""
-            text: hint
-            color: root._muted
-            font.pointSize: ScreenTools.smallFontPointSize
+        MagUi.FieldLabel {
+            visible: section.hint !== ""
+            text: section.hint
             elide: Text.ElideRight
         }
     }
@@ -281,17 +281,15 @@ Rectangle {
                     radius: 3.5
                     color: tile.accent
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     text: tile.label
                     color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize
                     elide: Text.ElideRight
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     text: tile.channel
                     color: tile.accent
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
                     font.bold: true
                 }
             }
@@ -303,16 +301,14 @@ Rectangle {
                     font.bold: true
                     font.pointSize: ScreenTools.largeFontPointSize * 1.45
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     text: "nT"
                     color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize
                 }
                 Item { Layout.fillWidth: true }
-                QGCLabel {
+                MagUi.FieldLabel {
                     text: qsTr("更新 %1").arg(root.lastUpdateText)
                     color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.8
                 }
             }
         }
@@ -335,17 +331,15 @@ Rectangle {
             spacing: root._margin * 0.2
             RowLayout {
                 Layout.fillWidth: true
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     text: qsTr("三轴磁通门")
                     color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     text: "XYZ"
                     color: root._cyan
                     font.bold: true
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
                 }
             }
             Repeater {
@@ -355,20 +349,20 @@ Rectangle {
                     { label: "Z", value: root.sensor.axisZ }
                 ]
                 RowLayout {
+                    id: axisRow
+                    required property var modelData
                     Layout.fillWidth: true
                     spacing: root._margin * 0.3
-                    QGCLabel {
-                        text: modelData.label
+                    MagUi.FieldLabel {
+                        text: axisRow.modelData.label
                         color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize
                     }
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignRight
-                        text: root.valueText(modelData.value) + " nT"
+                        text: root.valueText(axisRow.modelData.value) + " nT"
                         color: root._navy
                         font.bold: true
-                        font.pointSize: ScreenTools.smallFontPointSize
                     }
                 }
             }
@@ -394,10 +388,9 @@ Rectangle {
                 color: chip.swatch
                 opacity: chip.active ? 1 : 0.25
             }
-            QGCLabel {
+            MagUi.FieldLabel {
                 text: chip.label
                 color: chip.active ? root._text : root._muted
-                font.pointSize: ScreenTools.smallFontPointSize
                 opacity: chip.active ? 1 : 0.5
             }
         }
@@ -409,6 +402,8 @@ Rectangle {
     }
 
     Flickable {
+        id: scroller
+        ScrollBar.vertical: ScrollBar {}
         anchors.fill: parent
         contentHeight: mainColumn.implicitHeight
         onContentYChanged: root.scrollOffset = contentY
@@ -426,8 +421,8 @@ Rectangle {
                 spacing: root._margin * 0.8
 
                 Item {
-                    width: ScreenTools.defaultFontPixelWidth * 0.75
-                    height: width
+                    implicitWidth: ScreenTools.defaultFontPixelWidth * 0.75
+                    implicitHeight: implicitWidth
                     Rectangle {
                         anchors.centerIn: parent
                         width: ScreenTools.defaultFontPixelHeight * 0.62
@@ -445,36 +440,22 @@ Rectangle {
 
                 ColumnLayout {
                     spacing: 1
-                    QGCLabel {
+                    MagUi.SectionLabel {
                         text: qsTr("实时磁测")
                         color: root._navy
                         font.bold: true
-                        font.pointSize: ScreenTools.largeFontPointSize
+                        font.pixelSize: 18
                     }
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         text: root.sensorOnline
                               ? qsTr("LIVE · 最近更新 %1").arg(root.lastUpdateText)
                               : qsTr("PAUSED · 等待传感器数据")
                         color: root.sensorOnline ? root._ok : root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.9
                     }
                 }
 
                 Item { Layout.fillWidth: true }
 
-                RowLayout {
-                    spacing: 2
-                    QGCButton {
-                        text: qsTr("标量")
-                        primary: root.displayMode === 0
-                        onClicked: root.displayMode = 0
-                    }
-                    QGCButton {
-                        text: qsTr("矢量")
-                        primary: root.displayMode === 1
-                        onClicked: root.displayMode = 1
-                    }
-                }
             }
 
             GridLayout {
@@ -532,13 +513,6 @@ Rectangle {
                     QGCLabel { text: qsTr("FG2 Z"); color: root._muted }
                     QGCLabel { text: root.valueText(root.sensor.fg2z) + " nT"; font.bold: true }
                 }
-                QGCLabel {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
-                    text: qsTr("矢量布局显示双磁通门 XYZ；S1/S2 为两路总场模长，差分用于磁图。切换布局不会改变底层采集协议。")
-                }
             }
 
             Card {
@@ -552,12 +526,12 @@ Rectangle {
                     spacing: root._margin * 0.7
                     RowLayout {
                         spacing: root._margin * 0.35
-                        QGCLabel { text: qsTr("显示总场"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                        MagUi.FieldLabel { text: qsTr("显示总场"); color: root._muted }
                         Switch { checked: root.showVectorTotal; onToggled: root.showVectorTotal = checked }
                     }
                     RowLayout {
                         spacing: root._margin * 0.35
-                        QGCLabel { text: qsTr("显示差分"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
+                        MagUi.FieldLabel { text: qsTr("显示差分"); color: root._muted }
                         Switch { checked: root.showVectorDiff; onToggled: root.showVectorDiff = checked }
                     }
                     Item { Layout.fillWidth: true }
@@ -602,14 +576,14 @@ Rectangle {
 
                     RowLayout {
                         spacing: root._margin * 0.35
-                        QGCLabel {
+                        MagUi.FieldLabel {
                             text: qsTr("时间窗")
                             color: root._muted
-                            font.pointSize: ScreenTools.smallFontPointSize
                         }
                         Repeater {
                             model: [5, 20, 100]
                             QGCButton {
+                                required property int modelData
                                 text: modelData + "s"
                                 primary: root.windowSeconds === modelData
                                 onClicked: root.setWindow(modelData)
@@ -619,10 +593,9 @@ Rectangle {
 
                     RowLayout {
                         spacing: root._margin * 0.5
-                        QGCLabel {
+                        MagUi.FieldLabel {
                             text: qsTr("去均值")
                             color: root._muted
-                            font.pointSize: ScreenTools.smallFontPointSize
                         }
                         Switch {
                             checked: root.removeMean
@@ -632,10 +605,9 @@ Rectangle {
 
                     RowLayout {
                         spacing: root._margin * 0.5
-                        QGCLabel {
+                        MagUi.FieldLabel {
                             text: qsTr("自动缩放")
                             color: root._muted
-                            font.pointSize: ScreenTools.smallFontPointSize
                         }
                         Switch {
                             checked: root.autoScale
@@ -682,10 +654,9 @@ Rectangle {
                         onToggled: { root.showDiff = !root.showDiff; chart.requestPaint() }
                     }
                     Item { Layout.fillWidth: true }
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         text: root.removeMean ? qsTr("窗口均值已移除") : qsTr("原始读数")
                         color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.85
                     }
                 }
 
@@ -899,22 +870,17 @@ Rectangle {
                     }
                 }
 
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     text: root.liveFollow ? qsTr("拖动查看各时刻读数 · 数据更新时自动跟随最新采样")
                                          : qsTr("已暂停：当前显示暂停时的窗口数据")
                     color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
                     elide: Text.ElideRight
                 }
             }
 
             Card {
                 visible: root.module === 2
-                SectionTitle {
-                    title: qsTr("数据存储与录制")
-                    hint: root.sensor.saveFlag ? qsTr("正在写入 CSV") : qsTr("待机")
-                }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: root._margin * 1.2
@@ -940,27 +906,28 @@ Rectangle {
                         text: root.clock(root.sensor.recordingElapsedSeconds)
                         color: root._navy
                         font.bold: true
-                        font.pointSize: ScreenTools.mediumFontPointSize
+                        font.pixelSize: 23
                     }
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: root._margin * 1.2
+                    spacing: root._margin
                     QGCLabel {
                         text: qsTr("采样 %1").arg(root.sensor.sampleCount)
                         color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize
+                        font.pixelSize: 13
                     }
                     QGCLabel {
                         Layout.fillWidth: true
                         text: root.sensor.recordingDirectory || qsTr("存储不可用")
                         color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize
+                        font.pixelSize: 13
                         elide: Text.ElideMiddle
                     }
-                    QGCButton {
+                    MagUi.Action {
                         text: root.sensor.saveFlag ? qsTr("停止录制") : qsTr("开始录制")
                         primary: !root.sensor.saveFlag
+                        danger: root.sensor.saveFlag
                         onClicked: {
                             if (root.sensor.saveFlag) {
                                 stopRecordingDialog.open()
@@ -976,137 +943,174 @@ Rectangle {
                     text: root.sensor.errorString
                     color: root._error
                     wrapMode: Text.WordWrap
-                    font.pointSize: ScreenTools.smallFontPointSize
+                    font.pixelSize: 13
                 }
             }
 
             Card {
                 visible: root.module === 2
-                SectionTitle {
-                    title: qsTr("已保存数据文件")
-                    hint: qsTr("%1 个文件").arg(root.savedFiles.length)
-                }
                 RowLayout {
                     Layout.fillWidth: true
-                    QGCLabel {
-                        Layout.fillWidth: true
-                        text: qsTr("量测 TXT / CSV 文档")
-                        color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize
-                    }
-                    QGCButton {
-                        text: qsTr("刷新")
-                        onClicked: root.refreshSavedFiles()
-                    }
-                }
-                QGCListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.savedFiles.length > 0
-                                             ? Math.min(ScreenTools.defaultFontPixelHeight * 15,
-                                                        root.savedFiles.length * ScreenTools.defaultFontPixelHeight * 2.4)
-                                             : 0
-                    visible: root.savedFiles.length > 0
-                    model: root.savedFiles
-                    clip: true
-                    spacing: root._margin * 0.35
-                    delegate: Rectangle {
-                        width: ListView.view.width
-                        height: fileColumn.implicitHeight + root._margin * 1.2
-                        radius: root._radius * 0.6
-                        color: "#F7F9FB"
-                        border.width: 1
-                        border.color: root._border
-                        ColumnLayout {
-                            id: fileColumn
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: root._margin * 0.7
-                            spacing: root._margin * 0.15
-                            QGCLabel {
-                                Layout.fillWidth: true
-                                text: modelData.name
-                                color: root._navy
-                                font.bold: true
-                                elide: Text.ElideMiddle
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: root._margin * 0.5
-                                QGCLabel {
-                                    text: modelData.modified
-                                    color: root._muted
-                                    font.pointSize: ScreenTools.smallFontPointSize * 0.82
-                                }
-                                QGCLabel {
-                                    Layout.fillWidth: true
-                                    text: modelData.size
-                                    color: root._muted
-                                    horizontalAlignment: Text.AlignRight
-                                    font.pointSize: ScreenTools.smallFontPointSize * 0.82
-                                }
-                            }
-                            QGCLabel {
-                                Layout.fillWidth: true
-                                text: modelData.directory
-                                color: root._muted
-                                elide: Text.ElideMiddle
-                                font.pointSize: ScreenTools.smallFontPointSize * 0.78
+                    spacing: 5
+                    Repeater {
+                        model: [qsTr("数据"), qsTr("照片"), qsTr("磁图"), qsTr("叠加")]
+                        MagUi.Action {
+                            required property int index
+                            required property string modelData
+                            primary: root.category === index
+                            horizontalPadding: root.width < 520 ? 7 : 13
+                            text: modelData
+                            onClicked: {
+                                root.category = index
+                                root.refreshAssets()
+                                storage.reset(MagSurveySettings.mode)
                             }
                         }
                     }
+                    Item { Layout.fillWidth: true }
+                    MagUi.Action { text: qsTr("刷新"); horizontalPadding: 8; onClicked: root.refreshAssets() }
                 }
-                QGCLabel {
+                MagFileBrowser {
+                    id: storage
                     Layout.fillWidth: true
-                    visible: root.savedFiles.length === 0
-                    text: qsTr("暂无已保存的量测文档")
-                    color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize
+                    Layout.preferredHeight: Math.max(310, root.height - 216)
+                    files: root.category ? root.assets : root.savedFiles
+                    images: root.category !== 0
+                    selectedPath: images ? root.previewAsset?.path || "" : root.historyPath
+                    onPicked: file => {
+                        if (!images) root.openHistory(file.path)
+                        else { root.previewAsset = file; imageViewer.open() }
+                    }
+                }
+                MagUi.Caption {
+                    Layout.fillWidth: true
+                    elide: Text.ElideMiddle
+                    text: storage.selectedPath || (root.category === 0 ? root.sensor.recordingDirectory : "")
+                }
+                Popup {
+                    id: imageViewer
+                    parent: Overlay.overlay
+                    anchors.centerIn: parent
+                    modal: true
+                    width: (parent?.width || 800) * 0.9
+                    height: (parent?.height || 600) * 0.88
+                    background: Rectangle { color: "white"; radius: 12 }
+                    contentItem: ColumnLayout {
+                        RowLayout {
+                            MagUi.Heading { text: root.previewAsset?.name || "" }
+                            MagUi.Action { text: qsTr("关闭"); onClicked: imageViewer.close() }
+                        }
+                        Image {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectFit
+                            sourceSize.width: 1920
+                            source: imageViewer.visible ? root.previewAsset?.url || "" : ""
+                        }
+                        MagUi.Caption { Layout.fillWidth: true; text: root.previewAsset?.path || ""; wrapMode: Text.WrapAnywhere }
+                    }
                 }
             }
 
             Card {
                 id: importCard
                 visible: root.module === 1
-                SectionTitle {
-                    title: qsTr("磁图数据导入与生成")
-                    hint: generator.busy ? qsTr("处理中") : (generator.magmapFilePath !== "" ? qsTr("已生成") : qsTr("待导入"))
-                }
-
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: root._margin
-                    QGCLabel {
+                    columns: root.width < 890 ? 1 : 3
+                    rowSpacing: 10
+                    columnSpacing: 16
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: generator.sourceInfo && generator.sourceInfo.name
-                              ? generator.sourceInfo.name
-                              : qsTr("将 CSV 拖到这里，或选择文件")
-                        color: generator.sourceInfo && generator.sourceInfo.name ? root._text : root._muted
-                        font.bold: !!(generator.sourceInfo && generator.sourceInfo.name)
-                        elide: Text.ElideMiddle
+                        MagFilePicker {
+                            text: qsTr("选择数据")
+                            enabled: !generator.busy
+                            implicitWidth: 100
+                            model: root.savedFiles
+                            currentIndex: root.savedFiles.findIndex(f => f.path === generator.magmapPath)
+                            allowImport: true
+                            onRefreshRequested: root.refreshSavedFiles()
+                            onImportRequested: csvDialog.openForLoad()
+                            onActivated: index => { root.importError = ""; generator.selectSource(root.savedFiles[index].path) }
+                        }
+                        QGCLabel {
+                            Layout.fillWidth: true
+                            text: generator.sourceInfo.name || qsTr("或拖入 TXT / CSV")
+                            elide: Text.ElideMiddle
+                            color: root._text
+                            font.pixelSize: 14
+                        }
+                        MagUi.Check {
+                            id: showRows
+                            visible: !!generator.sourceInfo.lines?.length
+                            text: qsTr("预览数据")
+                        }
                     }
-                    QGCButton {
-                        text: qsTr("选择 CSV")
-                        enabled: !generator.busy
-                        onClicked: csvDialog.openForLoad()
+                    RowLayout {
+                        Layout.fillWidth: root.width < 890
+                        spacing: root._margin
+                        QGCLabel { text: qsTr("数据类型"); color: root._muted }
+                        MagUi.Choice {
+                            Layout.preferredWidth: root.width < 490 ? 128 : 180
+                            model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC"), qsTr("ITL-ACNN")]
+                            currentIndex: generator.dataMode === "pump1" ? 0 :
+                                          generator.dataMode === "pump2" ? 1 :
+                                          generator.dataMode === "compensated" || generator.dataMode === "amc" ? 3 :
+                                          generator.dataMode === "itlacnn" ? 4 : 2
+                            onActivated: (index) => {
+                                generator.dataMode = index === 0 ? "pump1" :
+                                                     index === 1 ? "pump2" :
+                                                     index === 3 ? "amc" :
+                                                     index === 4 ? "itlacnn" : "difference"
+                                if (generator.magmapPath !== "" && !generator.busy)
+                                    generator.generate()
+                            }
+                        }
+                        Item { Layout.fillWidth: root.width < 890 }
+                        MagUi.Check {
+                            text: qsTr("去均值")
+                            checked: generator.removeMean
+                            onClicked: {
+                                generator.removeMean = checked
+                                if (generator.magmapPath !== "" && !generator.busy)
+                                    generator.generate()
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: root.width < 890
+                        spacing: root._margin
+                        MagUi.Action {
+                            Layout.fillWidth: root.width < 890
+                            text: generator.busy ? qsTr("正在生成磁图…") : qsTr("生成磁图")
+                            primary: true
+                            enabled: generator.magmapPath !== "" && !generator.busy
+                            onClicked: generator.generate()
+                        }
+                        MagUi.Action {
+                            text: qsTr("取消")
+                            visible: generator.busy
+                            onClicked: generator.cancelGeneration()
+                        }
                     }
                 }
-
                 QGCLabel {
                     Layout.fillWidth: true
-                    visible: !!(generator.sourceInfo && generator.sourceInfo.name)
+                    visible: showRows.checked && !!(generator.sourceInfo && generator.sourceInfo.name)
                     text: qsTr("%1 · %2 · 修改于 %3")
                         .arg(generator.sourceInfo.size || "—")
                         .arg(generator.sourceInfo.path || "")
                         .arg(generator.sourceInfo.modified || "—")
                     color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
+                    font.pixelSize: 13
                     elide: Text.ElideMiddle
                 }
 
                 Rectangle {
                     Layout.fillWidth: true
-                    visible: !!(generator.sourceInfo && generator.sourceInfo.lines && generator.sourceInfo.lines.length > 0)
+                    visible: showRows.checked && !!(generator.sourceInfo && generator.sourceInfo.lines && generator.sourceInfo.lines.length > 0)
                     implicitHeight: previewColumn.implicitHeight + root._margin * 2
                     radius: 6
                     color: "#F7F9FB"
@@ -1122,68 +1126,23 @@ Rectangle {
                         QGCLabel {
                             text: qsTr("数据预览")
                             color: root._muted
-                            font.pointSize: ScreenTools.smallFontPointSize * 0.85
+                            font.pixelSize: 13
                         }
                         Repeater {
                             model: generator.sourceInfo && generator.sourceInfo.lines ? generator.sourceInfo.lines : []
                             QGCLabel {
+                                required property string modelData
                                 Layout.fillWidth: true
                                 text: modelData
                                 color: root._text
-                                font.family: "Times New Roman"
-                                font.pointSize: ScreenTools.smallFontPointSize * 0.85
+                                font.family: ScreenTools.normalFontFamily
+                                font.pixelSize: 13
                                 elide: Text.ElideRight
                             }
                         }
                     }
                 }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: root._margin
-                    QGCLabel { text: qsTr("数据类型"); color: root._muted }
-                    QGCComboBox {
-                        Layout.preferredWidth: 180
-                        model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC")]
-                        currentIndex: generator.dataMode === "pump1" ? 0 :
-                                      generator.dataMode === "pump2" ? 1 :
-                                      generator.dataMode === "compensated" || generator.dataMode === "amc" ? 3 : 2
-                        onActivated: (index) => {
-                            generator.dataMode = index === 0 ? "pump1" :
-                                                 index === 1 ? "pump2" :
-                                                 index === 3 ? "amc" : "difference"
-                            if (generator.magmapPath !== "" && !generator.busy)
-                                generator.generate()
-                        }
-                    }
-                    Item { Layout.fillWidth: true }
-                    QGCCheckBox {
-                        text: qsTr("去均值")
-                        checked: generator.removeMean
-                        onClicked: {
-                            generator.removeMean = checked
-                            if (generator.magmapPath !== "" && !generator.busy)
-                                generator.generate()
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: root._margin
-                    QGCButton {
-                        Layout.fillWidth: true
-                        text: generator.busy ? qsTr("正在生成磁图…") : qsTr("生成磁图")
-                        primary: true
-                        enabled: generator.magmapPath !== "" && !generator.busy
-                        onClicked: generator.generate()
-                    }
-                    QGCButton {
-                        text: qsTr("取消")
-                        visible: generator.busy
-                        onClicked: generator.cancelGeneration()
-                    }
-                }
                 BusyIndicator {
                     Layout.alignment: Qt.AlignHCenter
                     running: generator.busy
@@ -1195,36 +1154,79 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     text: generator.errorString || generator.progressText
                     color: generator.errorString !== "" ? root._error : root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize
+                    font.pixelSize: 13
                 }
                 QGCLabel {
                     Layout.fillWidth: true
                     visible: root.importError !== ""
                     text: root.importError
                     color: root._error
-                    font.pointSize: ScreenTools.smallFontPointSize
+                    font.pixelSize: 13
+                }
+            }
+
+            Card {
+                visible: root.module === 1
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(280, root.height - (root.width < 890 ? 225 : 152))
+                    color: "#F7FAFC"
+                    radius: 8
+                    visible: generator.magmapFilePath === ""
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: 12
+                        Canvas {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 78
+                            height: 58
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.strokeStyle = "#64A3A5"
+                                ctx.lineWidth = 1.6
+                                for (let i=0; i<4; ++i) {
+                                    ctx.beginPath()
+                                    for (let k=0; k<=80; ++k) {
+                                        const t = k*Math.PI/40
+                                        const r = 6 + i*6 + (1+i*0.85)*Math.sin(3*t+0.6)
+                                        const x = width/2 + 1.28*r*Math.cos(t)
+                                        const y = height/2 + 0.9*r*Math.sin(t)
+                                        if (!k) ctx.moveTo(x,y)
+                                        else ctx.lineTo(x,y)
+                                    }
+                                    ctx.closePath()
+                                    ctx.stroke()
+                                }
+                            }
+                        }
+                        QGCLabel {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: generator.busy ? qsTr("生成中…") : qsTr("磁图预览")
+                            font.pixelSize: 15
+                            color: root._muted
+                        }
+                    }
                 }
                 Item {
                     id: mapPreview
                     Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? Math.min(width * 0.82, ScreenTools.defaultFontPixelHeight * 24) : 0
+                    Layout.preferredHeight: Math.max(310, root.height - (root.width < 890 ? 225 : 152))
                     visible: generator.magmapFilePath !== ""
                     clip: true
                     property var clickInfo: ({})
-                    readonly property real leftAxis: ScreenTools.defaultFontPixelWidth * 6.0
-                    readonly property real bottomAxis: ScreenTools.defaultFontPixelHeight * 2.8
-                    readonly property real rightBar: ScreenTools.defaultFontPixelWidth * 7.0
-
+                    readonly property real bottomAxis: 68
+                    readonly property real sideMargin: width < 500 ? 72 : 98
+                    // The axes and hit area must follow the painted image, excluding letterboxing.
                     Image {
                         id: mapImage
-                        anchors.left: parent.left
-                        anchors.leftMargin: mapPreview.leftAxis
-                        anchors.top: parent.top
-                        anchors.right: parent.right
-                        anchors.rightMargin: mapPreview.rightBar
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: mapPreview.bottomAxis
+                        readonly property real scaleToFit: Math.min((mapPreview.width - 2 * mapPreview.sideMargin) / Math.max(1, implicitWidth),
+                                                                  (mapPreview.height - mapPreview.bottomAxis - 32) / Math.max(1, implicitHeight))
+                        width: Math.max(1, implicitWidth * scaleToFit)
+                        height: Math.max(1, implicitHeight * scaleToFit)
+                        x: (mapPreview.width - width) / 2
+                        y: 32 + (mapPreview.height - mapPreview.bottomAxis - 32 - height) / 2
                         fillMode: Image.PreserveAspectFit
+                        onSourceChanged: mapPreview.clickInfo = ({})
                         asynchronous: true
                         cache: false
                         sourceSize.width: 1024
@@ -1250,6 +1252,7 @@ Rectangle {
                     Repeater {
                         model: 5
                         Rectangle {
+                            required property int index
                             x: mapImage.x + mapImage.width * index / 4
                             y: mapImage.y + mapImage.height
                             width: 1
@@ -1260,6 +1263,7 @@ Rectangle {
                     Repeater {
                         model: 5
                         Rectangle {
+                            required property int index
                             x: mapImage.x + mapImage.width
                             y: mapImage.y + mapImage.height * index / 4
                             width: 5
@@ -1268,111 +1272,121 @@ Rectangle {
                         }
                     }
                     Repeater {
-                        model: [0, 0.33, 0.66, 1]
+                        model: [0, 0.25, 0.5, 0.75, 1]
                         Text {
-                            x: mapPreview.leftAxis + mapImage.width * modelData - width / 2
+                            required property int index
+                            required property real modelData
+                            x: mapImage.x + mapImage.width * modelData - width / 2
                             y: mapImage.y + mapImage.height + 3
                             text: {
                                 var v = generator.mapMinLon + (generator.mapMaxLon - generator.mapMinLon) * modelData
                                 return isFinite(v) ? v.toFixed(4) : "—"
                             }
                             color: root._navy
-                            font.family: "Times New Roman"
+                            font.family: ScreenTools.normalFontFamily
                             font.pixelSize: 14
-                            rotation: -45
+                            visible: index === 0 || index === 4 || mapImage.width > 340
                         }
                     }
                     Repeater {
-                        model: [0, 0.33, 0.66, 1]
+                        model: [0, 0.25, 0.5, 0.75, 1]
                         Text {
-                            x: 2
+                            required property int index
+                            required property real modelData
+                            x: mapImage.x - width - 9
                             y: mapImage.y + mapImage.height * modelData - height / 2
                             text: {
                                 var v = generator.mapMaxLat - (generator.mapMaxLat - generator.mapMinLat) * modelData
                                 return isFinite(v) ? v.toFixed(4) : "—"
                             }
                             color: root._navy
-                            font.family: "Times New Roman"
+                            font.family: ScreenTools.normalFontFamily
                             font.pixelSize: 14
-                            rotation: -45
+                            visible: index === 0 || index === 4 || mapImage.height > 150
                         }
                     }
 
                     Column {
-                        anchors.right: parent.right
+                        anchors.left: mapImage.right
+                        anchors.leftMargin: 12
                         anchors.top: mapImage.top
                         width: 14
                         height: mapImage.height
                         Repeater {
                             model: MagSurveySettings.magMapLevels
                             Rectangle {
+                                required property int index
                                 width: 14
                                 height: mapImage.height / MagSurveySettings.magMapLevels
-                                color: root.magColor(index, MagSurveySettings.magMapLevels)
+                                // Vertical bar: high values are at the top.
+                                color: root.magColor(MagSurveySettings.magMapLevels - 1 - index,
+                                                     MagSurveySettings.magMapLevels)
                             }
                         }
                     }
                     Text {
-                        anchors.right: parent.right
-                        y: mapImage.top - 18
+                        x: mapImage.x + mapImage.width + 12
+                        y: mapImage.y - 23
                         text: "B (nT)"
                         color: root._navy
-                        font.family: "Times New Roman"
+                        font.family: ScreenTools.normalFontFamily
                         font.bold: true
                         font.pixelSize: 14
                     }
                     Repeater {
                         model: 5
                         Text {
-                            anchors.right: parent.right
-                            y: mapImage.top + mapImage.height * index / 4 - height / 2
+                            required property int index
+                            x: mapImage.x + mapImage.width + 30
+                            y: mapImage.y + mapImage.height * index / 4 - height / 2
                             text: {
                                 if (!isFinite(generator.mapMinValue) || !isFinite(generator.mapMaxValue)) return "—"
-                                return String(Math.round((generator.mapMaxValue -
-                                        (generator.mapMaxValue - generator.mapMinValue) * index / 4) / 10) * 10)
+                                const range = generator.mapMaxValue - generator.mapMinValue
+                                return (generator.mapMaxValue - range * index / 4).toFixed(range < 10 ? 2 : 1)
                             }
                             color: root._navy
-                            font.family: "Times New Roman"
+                            font.family: ScreenTools.normalFontFamily
                             font.pixelSize: 13
                         }
                     }
 
                     Text {
                         anchors.horizontalCenter: mapImage.horizontalCenter
-                        y: mapImage.y + mapImage.height + mapPreview.bottomAxis - 22
-                        text: "Longitude"
+                        y: mapImage.y + mapImage.height + mapPreview.bottomAxis - 43
+                        text: qsTr("经度 (°)")
                         color: root._navy
-                        font.family: "Times New Roman"
+                        font.family: ScreenTools.normalFontFamily
                         font.bold: true
                         font.pixelSize: 16
                     }
                     Text {
-                        x: 4
+                        visible: mapPreview.width >= 500
+                        x: mapImage.x - 80 - width/2
                         anchors.verticalCenter: mapImage.verticalCenter
                         rotation: -90
-                        text: "Latitude"
+                        text: qsTr("纬度 (°)")
                         color: root._navy
-                        font.family: "Times New Roman"
+                        font.family: ScreenTools.normalFontFamily
                         font.bold: true
                         font.pixelSize: 16
                     }
                     Text {
                         anchors.left: mapImage.left
                         anchors.top: mapImage.bottom
-                        anchors.topMargin: mapPreview.bottomAxis - 12
+                        anchors.topMargin: mapPreview.bottomAxis - 16
                         text: {
                             if (!isFinite(generator.mapMinLon) || !isFinite(generator.mapMaxLon)) return qsTr("比例尺：—")
                             var dx = (generator.mapMaxLon - generator.mapMinLon) * 111.0 *
-                                     Math.cos(mapPreview.clickInfo.lat ? mapPreview.clickInfo.lat * Math.PI / 180 : 0)
+                                     Math.cos((generator.mapMinLat + generator.mapMaxLat) * Math.PI / 360)
                             var dy = (generator.mapMaxLat - generator.mapMinLat) * 111.0
                             return qsTr("跨度 %1 km × %2 km").arg(Math.abs(dx).toFixed(2)).arg(Math.abs(dy).toFixed(2))
                         }
                         color: root._muted
-                        font.family: "Times New Roman"
+                        font.family: ScreenTools.normalFontFamily
                         font.pixelSize: 12
                     }
                     Text {
-                        anchors.right: parent.right
+                        anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: parent.top
                         visible: mapPreview.clickInfo.lon !== undefined
                         text: mapPreview.clickInfo.lon !== undefined
@@ -1382,7 +1396,7 @@ Rectangle {
                                 .arg(Number(mapPreview.clickInfo.value).toFixed(2))
                               : ""
                         color: root._text
-                        font.family: "Times New Roman"
+                        font.family: ScreenTools.normalFontFamily
                         font.pixelSize: 11
                     }
                 }
@@ -1392,7 +1406,8 @@ Rectangle {
     }
 
     DropArea {
-        parent: importCard
+        parent: root
+        visible: root.module === 1
         anchors.fill: parent
         onEntered: (drag) => {
             if (drag.hasUrls) importCard.border.color = root._cyan
@@ -1409,12 +1424,14 @@ Rectangle {
     Dialog {
         id: stopRecordingDialog
         parent: Overlay.overlay
+        implicitWidth: 360
+        width: Math.min(implicitWidth, root.width - 16)
+        anchors.centerIn: parent
         title: qsTr("停止录制")
         modal: true
         standardButtons: Dialog.Yes | Dialog.Cancel
         onAccepted: root.sensor.saveStop()
         contentItem: QGCLabel {
-            width: ScreenTools.defaultFontPixelWidth * 24
             wrapMode: Text.WordWrap
             text: qsTr("停止后当前 CSV 将完成写入并关闭。确认停止录制？")
         }
@@ -1465,7 +1482,7 @@ Rectangle {
                     var pw = Math.max(1, w - left - right)
                     var ph = Math.max(1, h - top - bottom)
                     if (values.length < 2) {
-                        ctx.fillStyle = "#627D98"
+                        ctx.fillStyle = "#536D82"
                         ctx.font = "bold 13px 'Times New Roman'"
                         ctx.textAlign = "center"
                         ctx.fillText(root.historyData.error || qsTr("无有效数据"), w / 2, h / 2)
@@ -1484,7 +1501,7 @@ Rectangle {
                         var gy = top + ph * g / 4
                         ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(left + pw, gy); ctx.stroke()
                     }
-                    ctx.strokeStyle = "#008C9E"; ctx.lineWidth = 2
+                    ctx.strokeStyle = "#087B7B"; ctx.lineWidth = 2
                     ctx.lineJoin = "round"
                     ctx.beginPath()
                     for (var p = 0; p < values.length; ++p) {
@@ -1506,11 +1523,10 @@ Rectangle {
                     ctx.fillText(qsTr("时间"), left + pw / 2, h - 8)
                 }
             }
-            QGCLabel {
+            MagUi.FieldLabel {
                 Layout.fillWidth: true
                 text: qsTr("点数：%1    均值：%2").arg(root.historyData.count || 0).arg(root.historyData.mean || 0)
                 color: root._muted
-                font.pointSize: ScreenTools.smallFontPointSize
             }
         }
         onOpened: historyChart.requestPaint()

@@ -40,6 +40,9 @@ public:
     Q_INVOKABLE QString scalarSurveyDir();
     Q_INVOKABLE QString vectorSurveyDir();
     Q_INVOKABLE QString surveyDirForMode(int mode);
+    QString compensationFile(const QString& source, int mode);
+    Q_INVOKABLE QString sessionDir(const QString& category, const QString& source, int mode, bool recordingParent = false);
+    Q_INVOKABLE QVariantList imageFiles(const QString& category);
     Q_INVOKABLE QString magMapDir();
     Q_INVOKABLE QString photoDir();
     Q_INVOKABLE QString photoMetaDir();
@@ -53,6 +56,8 @@ public:
     /// Newest-first list of generated magnetic map images in the private map directory.
     Q_INVOKABLE QStringList magMapFiles();
     Q_INVOKABLE QVariantList surveyFiles();
+    /// Newest-first survey files restricted to scalar (0) or vector (1) data.
+    Q_INVOKABLE QVariantList surveyFilesForMode(int mode);
 
     bool storageReady() const { return _storageReady; }
 

@@ -13,6 +13,7 @@
 #include <QImage>
 #include <QObject>
 #include <QUrl>
+#include <QTemporaryFile>
 #include <QFutureWatcher>
 
 #include <atomic>
@@ -104,7 +105,9 @@ private:
     int _sampleCount = 0;
     double _minimumValue = 0.0;
     double _maximumValue = 0.0;
-    quint64 _revision = 0;
+    std::unique_ptr<QTemporaryFile> _raster;
+    QString _renderedMode;
+    bool _renderedRemoveMean = false;
     quint64 _generationId = 0;
     std::shared_ptr<std::atomic_bool> _cancel;
     QFutureWatcher<MagneticMapResult>* _watcher = nullptr;

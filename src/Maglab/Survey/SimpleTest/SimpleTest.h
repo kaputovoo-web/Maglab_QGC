@@ -35,6 +35,7 @@
 
 // Fordward decls
 class Vehicle;
+namespace ScalarFrameParser { struct Frame; }
 
 class SimpleTest : public QObject
 {
@@ -53,14 +54,22 @@ public:
     Q_PROPERTY(bool saveFlag READ saveFlag WRITE setSaveFlag NOTIFY saveFlagChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
     Q_PROPERTY(bool udpListening READ udpListening NOTIFY udpStatusChanged)
+    Q_PROPERTY(bool collectionActive READ collectionActive NOTIFY udpStatusChanged)
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY udpStatusChanged)
+    // Per-frame receiver fields. fixType remains the vector channel for older consumers.
+    Q_PROPERTY(int sampleFix READ sampleFix NOTIFY dataUpdated)
+    Q_PROPERTY(double sensorTime READ sensorTime NOTIFY dataUpdated)
     Q_PROPERTY(qint64 lastSampleMs READ lastSampleMs NOTIFY dataUpdated)
     Q_PROPERTY(qint64 sampleCount READ sampleCount NOTIFY statisticsChanged)
     Q_PROPERTY(qint64 packetCount READ packetCount NOTIFY statisticsChanged)
+    Q_PROPERTY(int binarySequence READ binarySequence NOTIFY statisticsChanged)
+    Q_PROPERTY(qint64 binaryCrcErrors READ binaryCrcErrors NOTIFY statisticsChanged)
+    Q_PROPERTY(qint64 binaryFormatErrors READ binaryFormatErrors NOTIFY statisticsChanged)
     Q_PROPERTY(double sampleRateHz READ sampleRateHz NOTIFY statisticsChanged)
     Q_PROPERTY(int heartbeatCount READ heartbeatCount NOTIFY heartbeatChanged)
     Q_PROPERTY(qint64 lastHeartbeatMs READ lastHeartbeatMs NOTIFY heartbeatChanged)
     Q_PROPERTY(int recordingElapsedSeconds READ recordingElapsedSeconds NOTIFY recordingElapsedChanged)
+    Q_PROPERTY(QString recordingFile READ recordingFile NOTIFY saveFlagChanged)
     Q_PROPERTY(QString recordingDirectory READ recordingDirectory NOTIFY saveFlagChanged)
     Q_PROPERTY(int surveyMode READ surveyMode NOTIFY surveyModeChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory NOTIFY surveyModeChanged)
@@ -93,13 +102,19 @@ public:
 
     double scalar1 (){return _scalar1;}
     double scalar2 (){return _scalar2;}
+    QString recordingFile() const { return _recordingFile; }
     bool saveFlag (){return _saveFlag;}
     QString errorString() const { return _errorString; }
     bool udpListening() const { return _listening; }
     QString connectionState() const;
+    bool collectionActive() const { return _active; }
+    Q_INVOKABLE QString validateEndpoint(int transport, const QString& local, const QString& remote, bool heartbeat) const;
     qint64 lastSampleMs() const { return _lastSampleMs; }
     qint64 sampleCount() const { return _sampleCount; }
-    qint64 packetCount() const { return _sampleCount; }
+    qint64 packetCount() const { return _frameCount; }
+    int binarySequence() const { return _binarySequence; }
+    qint64 binaryCrcErrors() const { return _binaryCrcErrors; }
+    qint64 binaryFormatErrors() const { return _binaryFormatErrors; }
     double sampleRateHz() const { return _sampleRateHz; }
     int heartbeatCount() const { return _heartbeatCount; }
     qint64 lastHeartbeatMs() const { return _lastHeartbeatMs; }
@@ -120,6 +135,8 @@ public:
     double accY() const { return _accY; }
     double accZ() const { return _accZ; }
     double lidar() const { return _lidar; }
+    int sampleFix() const { return _mode == MagSurveySettings::Vector ? _fixType : static_cast<int>(posAccuracy); }
+    double sensorTime() const { return time; }
     int fixType() const { return _fixType; }
     double axisX() const { return fluxgateX; }
     double axisY() const { return fluxgateY; }
@@ -140,8 +157,8 @@ public:
     void save_data(QString data);
     Q_INVOKABLE     void saveStop();
     Q_INVOKABLE     void saveStart();
-    Q_INVOKABLE QVariantMap magSeries(int windowSeconds, bool removeMean);
-    Q_INVOKABLE QVariantMap magVectorSeries(int windowSeconds, bool removeMean);
+    Q_INVOKABLE QVariantMap magSeries(int windowSeconds, bool removeMean, qint64 afterSample = 0);
+    Q_INVOKABLE QVariantMap magVectorSeries(int windowSeconds, bool removeMean, qint64 afterSample = 0);
     /// Load a saved scalar/vector CSV for the history plot.
     /// columnIndex is the Y column; the first column is used as the X label
     /// (time). Returns headers/time/values and optional mean removal.
@@ -180,8 +197,10 @@ private:
         double s2x = qQNaN(), s2y = qQNaN(), s2z = qQNaN();
     };
 
+    void _closeTransport();
+    void _openTransport(bool start);
     void _processBuffer();
-    void _handleFrame(const QByteArray& frame);
+    void _appendScalarSample(const ScalarFrameParser::Frame& frame);
     void _appendVectorSample(const VectorFrameParser::Frame& frame);
     void _updateStatistics();
     void _maybeAutoSave();
@@ -194,7 +213,7 @@ private:
     QTimer _requestTimer;
     QTimer _statsTimer;
     QTimer _tcpReconnectTimer;
-    bool _manualCollection = false;
+    bool _active = false;
     bool _autoSaveTriggered = false;
     int _heartbeatCount = 0;
     qint64 _lastHeartbeatMs = 0;
@@ -202,6 +221,12 @@ private:
     qint64 _lastStatsCount = 0;
     qint64 _lastStatsMs = 0;
     int _mode = 0;
+    bool _binaryScalar = false;
+    QHostAddress _bufferSender;
+    quint16 _bufferSenderPort = 0;
+    int _binarySequence = -1;
+    qint64 _binaryCrcErrors = 0;
+    qint64 _binaryFormatErrors = 0;
     int _transport = 0;
     bool _listening = false;
     VectorFrameParser::Frame _lastVector;
@@ -215,33 +240,34 @@ private:
     std::deque<VectorSample> _vectorSamples;
     quint64 _sampleRevision = 0;
     quint64 _vectorRevision = 0;
+    qint64 _seriesCacheAfter = 0;
     mutable QVariantMap _seriesCache;
     mutable quint64 _seriesCacheRevision = 0;
     mutable int _seriesCacheWindow = -1;
     mutable bool _seriesCacheRemoveMean = false;
+    qint64 _vectorSeriesCacheAfter = 0;
     mutable QVariantMap _vectorSeriesCache;
     mutable quint64 _vectorSeriesCacheRevision = 0;
     mutable int _vectorSeriesCacheWindow = -1;
     mutable bool _vectorSeriesCacheRemoveMean = false;
     qint64 _lastSampleMs = 0;
+    qint64 _frameCount = 0; // Frame candidates before protocol validation.
     qint64 _sampleCount = 0;
     qint64 _recordingStartMs = 0;
     QTimer _recordingTimer;
     double _scalar1 = qQNaN();    // 光泵1（标量磁场读数）
     double _scalar2 = qQNaN();    // 光泵2（标量磁场读数）
     QStringList paths;
+    QString _recordingFile;
     bool _saveFlag = false;
 
     const int DECIMAL_PLACES = 7;
-    double time;
+    double time = qQNaN();
     double lon = qQNaN();
     double lat = qQNaN();
     double altitude = qQNaN();
-    double posAccuracy;
-    double grdClearance;
-    double fluxgateX;
-    double fluxgateY;
-    double fluxgateZ;
+    double posAccuracy = 0;
+    double fluxgateX = qQNaN(), fluxgateY = qQNaN(), fluxgateZ = qQNaN();
     double yawAngle = qQNaN();
     double pitchAngle = qQNaN();
     double rollAngle = qQNaN();
@@ -250,10 +276,4 @@ private:
     double Column1 = qQNaN();
     double Column2 = qQNaN();
     double Column3 = qQNaN();
-    double AngularX;
-    double AngularY;
-    double AngularZ;
-    double AccX;
-    double AccY;
-    double AccZ;
 };

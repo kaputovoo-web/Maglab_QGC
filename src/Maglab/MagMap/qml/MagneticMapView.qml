@@ -41,111 +41,67 @@ Item {
     property real bottomOffset: 0
     property real bottomCenterInset: 0
     property bool pipMode: false
-    property bool overlayEnabled: false
-    property real overlayOpacity: 1.0
     property bool panelOpen: false
-    property bool dragEnabled: false
-    property var dragCoordinate: QtPositioning.coordinate()
     property bool showTrajectory: true
-    property var _regionItems: []
-    property bool _regionBuilt: false
-    property var mapLayers: []
-    property var currentLayer: null
     property var layerList: []
-    property int activeLayerIndex: 0
-    readonly property var activeLayerData: activeLayerIndex >= 0 && activeLayerIndex < layerList.length
-                                             ? layerList[activeLayerIndex] : null
-    property string currentMapName: "Mag#01"
+    property int activeLayerIndex: -1
+    property int nextNumber: 1
+    readonly property var activeLayerData: layerList[activeLayerIndex] || null
+    readonly property var magneticMapController: activeLayerData ? activeLayerData.controller : defaults
+    readonly property bool overlayEnabled: !!activeLayerData && activeLayerData.shown
     readonly property real edgeMargin: ScreenTools.defaultFontPixelHeight * 0.75
     readonly property bool compactLayout: root.width < ScreenTools.defaultFontPixelWidth * 58
     readonly property real panelMaximumWidth: ScreenTools.defaultFontPixelWidth * 44
 
-    function _refreshLayerList() {
-        var list = []
-        if (currentLayer) list.push(currentLayer)
-        for (var i = 0; i < mapLayers.length; ++i) list.push(mapLayers[i])
-        layerList = list
-        if (activeLayerIndex >= layerList.length) activeLayerIndex = Math.max(0, layerList.length - 1)
-    }
+    MagneticMapController { id: defaults }
+    QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
-    function _ensureCurrentLayer() {
-        if (!magneticMapController.hasMap) return
-        if (!currentLayer) {
-            currentLayer = { name: currentMapName, isCurrent: true, regionItems: [] }
-        }
-        currentLayer.north = magneticMapController.northWest.latitude
-        currentLayer.south = magneticMapController.southEast.latitude
-        currentLayer.west = magneticMapController.northWest.longitude
-        currentLayer.east = magneticMapController.southEast.longitude
-        currentLayer.minimumValue = magneticMapController.minimumValue
-        currentLayer.maximumValue = magneticMapController.maximumValue
-        currentLayer.sampleCount = magneticMapController.sampleCount
-        currentLayer.imageUrl = magneticMapController.imageUrl
-        _refreshLayerList()
+    function loadLayer(file) {
+        const layer = layerComponent.createObject(root, {name: "Mag#" + _padLayerNumber(nextNumber++)})
+        if (!layer) return
+        layer.controller.dataMode = magneticMapController.dataMode
+        layer.controller.removeMean = magneticMapController.removeMean
+        layerList = layerList.concat([layer])
+        activeLayerIndex = layerList.length - 1
+        if (_attachedMap) _attachedMap.addMapItem(layer)
+        layer.controller.loadFile(file, 256)
     }
 
     function _removeLayer(index) {
-        if (index < 0 || index >= layerList.length) return
-        const isCurrent = layerList[index].isCurrent === true
-        if (isCurrent) {
-            _clearMapRegion()
-            if (_attachedMap) _attachedMap.removeMapItem(magneticRaster)
-            currentLayer = null
-            magneticMapController.clear()
-        } else {
-            const snapshotIndex = index - (currentLayer ? 1 : 0)
-            const layer = mapLayers[snapshotIndex]
-            if (!layer) return
-            if (_attachedMap && layer.raster) _attachedMap.removeMapItem(layer.raster)
-            if (layer.raster) layer.raster.destroy()
-            for (var j = 0; j < layer.regionItems.length; ++j) {
-                if (_attachedMap) _attachedMap.removeMapItem(layer.regionItems[j])
-                layer.regionItems[j].destroy()
-            }
-            mapLayers.splice(snapshotIndex, 1)
-        }
-        _refreshLayerList()
-        activeLayerIndex = Math.max(0, Math.min(activeLayerIndex, layerList.length - 1))
-        _buildMapRegion()
+        const layer = layerList[index]
+        if (!layer) return
+        const selected = activeLayerData
+        layer.detach(_attachedMap)
+        layerList = layerList.filter(item => item !== layer)
+        activeLayerIndex = selected === layer ? Math.min(index, layerList.length - 1) : layerList.indexOf(selected)
+        layer.controller.clear()
+        layer.destroy()
     }
 
-    function locateOverlay() {
-        if (!mapControl || !magneticMapController.hasMap) {
-            return
-        }
-        mapControl.center = QtPositioning.coordinate(
-                    (magneticMapController.northWest.latitude + magneticMapController.southEast.latitude) / 2,
-                    (magneticMapController.northWest.longitude + magneticMapController.southEast.longitude) / 2)
-        dragCoordinate = QtPositioning.coordinate()
-        mapControl.zoomLevel = 18
+    function locateOverlay(zoom = true) {
+        if (!mapControl || !magneticMapController.hasMap) return
+        const nw = magneticMapController.northWest
+        const se = magneticMapController.southEast
+        mapControl.center = QtPositioning.coordinate((nw.latitude + se.latitude) / 2, (nw.longitude + se.longitude) / 2)
+        if (zoom) mapControl.zoomLevel = 18
     }
-
 
     onMapControlChanged: {
-        if (_attachedMap) _attachedMap.removeMapItem(magneticRaster)
+        for (const layer of layerList) layer.detach(_attachedMap)
         _attachedMap = mapControl
-        if (_attachedMap) {
-            _attachedMap.addMapItem(magneticRaster)
-            for (var i = 0; i < mapLayers.length; ++i) {
-                if (mapLayers[i].raster) _attachedMap.addMapItem(mapLayers[i].raster)
-                for (var j = 0; j < mapLayers[i].regionItems.length; ++j)
-                    _attachedMap.addMapItem(mapLayers[i].regionItems[j])
-            }
-            _buildMapRegion()
+        if (!_attachedMap) return
+        for (const layer of layerList) {
+            _attachedMap.addMapItem(layer)
+            layer.updateBounds()
         }
     }
     Component.onDestruction: {
-        _clearMapRegion()
-        for (var i = 0; i < mapLayers.length; ++i) {
-            if (_attachedMap && mapLayers[i].raster) _attachedMap.removeMapItem(mapLayers[i].raster)
-            for (var j = 0; j < mapLayers[i].regionItems.length; ++j) {
-                if (_attachedMap) _attachedMap.removeMapItem(mapLayers[i].regionItems[j])
-                mapLayers[i].regionItems[j].destroy()
-            }
-            if (mapLayers[i].raster) mapLayers[i].raster.destroy()
+        for (const layer of layerList) {
+            layer.detach(_attachedMap)
+            layer.destroy()
         }
-        if (_attachedMap) _attachedMap.removeMapItem(magneticRaster)
     }
+
     Component {
         id: mapDashComponent
         MapPolyline {
@@ -159,7 +115,7 @@ Item {
     Component {
         id: mapRegionLabelComponent
         MapQuickItem {
-            property string layerName: root.currentMapName
+            property string layerName: ""
             anchorPoint.x: 0
             anchorPoint.y: sourceItem.height + 5
             zoomLevel: root.mapControl ? root.mapControl.zoomLevel : 16
@@ -178,79 +134,9 @@ Item {
         }
     }
 
-    function _clearMapRegion() {
-        for (var i = 0; i < _regionItems.length; ++i) {
-            if (_attachedMap && _regionItems[i]) _attachedMap.removeMapItem(_regionItems[i])
-            if (_regionItems[i]) _regionItems[i].destroy()
-        }
-        _regionItems = []
-        _regionBuilt = false
-    }
-
     function _interpolateCoordinate(a, b, t) {
         return QtPositioning.coordinate(a.latitude + (b.latitude - a.latitude) * t,
                                         a.longitude + (b.longitude - a.longitude) * t)
-    }
-
-    function _buildMapRegion() {
-        _clearMapRegion()
-        if (!_attachedMap || !magneticMapController.hasMap) return
-        const nw = magneticMapController.northWest
-        const se = magneticMapController.southEast
-        const ne = QtPositioning.coordinate(nw.latitude, se.longitude)
-        const sw = QtPositioning.coordinate(se.latitude, nw.longitude)
-        const corners = [nw, ne, se, sw, nw]
-        const dashes = 14
-        for (var edge = 0; edge < 4; ++edge) {
-            for (var dash = 0; dash < dashes; dash += 2) {
-                const t0 = dash / dashes
-                const t1 = Math.min(1, (dash + 1) / dashes)
-                const line = mapDashComponent.createObject(root)
-                if (!line) continue
-                line.path = [_interpolateCoordinate(corners[edge], corners[edge + 1], t0),
-                             _interpolateCoordinate(corners[edge], corners[edge + 1], t1)]
-                _attachedMap.addMapItem(line)
-                _regionItems.push(line)
-            }
-        }
-        const label = mapRegionLabelComponent.createObject(root)
-        if (label) {
-            label.layerName = currentMapName
-            label.coordinate = nw
-            _attachedMap.addMapItem(label)
-            _regionItems.push(label)
-        }
-        _regionBuilt = true
-    }
-
-    Component {
-        id: snapshotRasterComponent
-        MapQuickItem {
-            property url layerImageUrl
-            property real northLat
-            property real southLat
-            property real westLon
-            property real eastLon
-            coordinate: QtPositioning.coordinate(northLat, westLon)
-            anchorPoint.x: 0
-            anchorPoint.y: 0
-            zoomLevel: 16
-            z: Math.min(QGroundControl.zOrderWaypointLines, QGroundControl.zOrderTrajectoryLines) - 1
-            sourceItem: Item {
-                width: 256 * Math.pow(2, 16) * (eastLon - westLon) / 360
-                height: 256 * Math.pow(2, 16) *
-                        (root.mercatorY(southLat) - root.mercatorY(northLat))
-                Image {
-                    anchors.fill: parent
-                    source: layerImageUrl
-                    fillMode: Image.Stretch
-                    smooth: true
-                    mipmap: true
-                    asynchronous: true
-                    cache: false
-                }
-            }
-        }
     }
 
     function _padLayerNumber(value) {
@@ -283,108 +169,63 @@ Item {
         }
     }
 
-    function _snapshotCurrentMap() {
-        if (!magneticMapController.hasMap || !_attachedMap) return
-        _ensureCurrentLayer()
-        if (!currentLayer) return
-        const layer = {
-            name: currentLayer.name,
-            north: currentLayer.north,
-            south: currentLayer.south,
-            west: currentLayer.west,
-            east: currentLayer.east,
-            minimumValue: currentLayer.minimumValue,
-            maximumValue: currentLayer.maximumValue,
-            sampleCount: currentLayer.sampleCount,
-            regionItems: []
-        }
-        const raster = snapshotRasterComponent.createObject(root)
-        if (!raster) return
-        raster.layerImageUrl = currentLayer.imageUrl
-        raster.northLat = layer.north
-        raster.southLat = layer.south
-        raster.westLon = layer.west
-        raster.eastLon = layer.east
-        raster.visible = root.overlayEnabled
-        _attachedMap.addMapItem(raster)
-        layer.raster = raster
-        _buildRegionForBounds(QtPositioning.coordinate(layer.north, layer.west),
-                              QtPositioning.coordinate(layer.south, layer.east),
-                              layer.name, layer.regionItems)
-        mapLayers.push(layer)
-        currentLayer = null
-        currentMapName = "Mag#" + _padLayerNumber(mapLayers.length + 2)
-        _refreshLayerList()
-        activeLayerIndex = mapLayers.length // current will be the next layer after load
-    }
-
-    MagneticMapController {
-        id: magneticMapController
-        onMapChanged: {
-            root._ensureCurrentLayer()
-            root._buildMapRegion()
-            if (root.overlayEnabled) root.locateOverlay()
-        }
-    }
-    QGCPalette { id: qgcPal; colorGroupEnabled: true }
-
     function mercatorY(latitude) {
         return (1 - Math.log(Math.tan(Math.PI / 4 + latitude * Math.PI / 360)) / Math.PI) / 2
     }
 
-    MapQuickItem {
-        id: magneticRaster
-        coordinate: root.dragCoordinate.isValid ? root.dragCoordinate : magneticMapController.northWest
-        anchorPoint.x: 0
-        anchorPoint.y: 0
-        zoomLevel: 16
-        visible: root.overlayEnabled && magneticMapController.hasMap && !root.pipMode
-        opacity: root.dragEnabled ? 1.0 : root.overlayOpacity
-        // Keep the raster below mission and flown routes using the host version's layer constants.
-        z: Math.min(QGroundControl.zOrderWaypointLines, QGroundControl.zOrderTrajectoryLines) - 1
+    Component {
+        id: layerComponent
+        MapQuickItem {
+            id: rasterLayer
+            required property string name
+            property bool shown: true
+            property var borders: []
+            property MagneticMapController controller: MagneticMapController {
+                onMapChanged: {
+                    rasterLayer.updateBounds()
+                    if (rasterLayer === root.activeLayerData && rasterLayer.shown) root.locateOverlay()
+                }
+            }
 
-        sourceItem: Item {
-            width: magneticMapController.hasMap ? 256 * Math.pow(2, 16)
-                   * (magneticMapController.southEast.longitude - magneticMapController.northWest.longitude) / 360 : 0
-            height: magneticMapController.hasMap ? 256 * Math.pow(2, 16)
-                    * (root.mercatorY(magneticMapController.southEast.latitude)
-                       - root.mercatorY(magneticMapController.northWest.latitude)) : 0
-
-            Image {
-                anchors.fill: parent
-                source: magneticMapController.imageUrl
+            function clearBounds(map) {
+                for (const item of borders) {
+                    if (map) map.removeMapItem(item)
+                    item.destroy()
+                }
+                borders = []
+            }
+            function detach(map) {
+                clearBounds(map)
+                if (map) map.removeMapItem(rasterLayer)
+            }
+            function updateBounds() {
+                clearBounds(root._attachedMap)
+                if (!root._attachedMap || !controller.hasMap || !shown || root.pipMode) return
+                root._buildRegionForBounds(controller.northWest, controller.southEast, name, borders)
+            }
+            onShownChanged: updateBounds()
+            coordinate: controller.northWest
+            zoomLevel: 16
+            visible: shown && controller.hasMap && !root.pipMode
+            opacity: 0.85
+            z: Math.min(QGroundControl.zOrderWaypointLines, QGroundControl.zOrderTrajectoryLines)
+               - (root.activeLayerData === rasterLayer ? 1 : 2)
+            sourceItem: Image {
+                width: rasterLayer.controller.hasMap ? 256 * Math.pow(2, 16) *
+                      (rasterLayer.controller.southEast.longitude - rasterLayer.controller.northWest.longitude) / 360 : 0
+                height: rasterLayer.controller.hasMap ? 256 * Math.pow(2, 16) *
+                      (root.mercatorY(rasterLayer.controller.southEast.latitude) - root.mercatorY(rasterLayer.controller.northWest.latitude)) : 0
+                source: rasterLayer.controller.imageUrl
                 fillMode: Image.Stretch
                 smooth: true
                 mipmap: true
                 asynchronous: true
                 cache: false
             }
-
-            MouseArea {
-                id: dragArea
-                anchors.fill: parent
-                enabled: root.dragEnabled && root.overlayEnabled
-                cursorShape: Qt.ArrowCursor
-                property var startCoord
-                property var startMapPoint
-                onPressed: {
-                    if (!root.mapControl) return
-                    startMapPoint = root.mapControl.toCoordinate(
-                                root.mapControl.mapFromItem(parent, mouse.x, mouse.y), false)
-                    startCoord = root.dragCoordinate.isValid
-                               ? root.dragCoordinate : magneticMapController.northWest
-                }
-                onPositionChanged: {
-                    if (!pressed || !root.mapControl || !startCoord || !startCoord.isValid) return
-                    var current = root.mapControl.toCoordinate(
-                                root.mapControl.mapFromItem(parent, mouse.x, mouse.y), false)
-                    if (!current || !current.isValid) return
-                    root.dragCoordinate = QtPositioning.coordinate(
-                                startCoord.latitude + current.latitude - startMapPoint.latitude,
-                                startCoord.longitude + current.longitude - startMapPoint.longitude)
-                }
-            }
         }
+    }
+    onPipModeChanged: {
+        for (const layer of layerList) layer.updateBounds()
     }
 
     Rectangle {
@@ -514,17 +355,14 @@ Item {
                     model: root.layerList
                     textRole: "name"
                     currentIndex: root.activeLayerIndex
+                    displayText: root.activeLayerData ? root.activeLayerData.name : "—"
                     onActivated: (index) => {
                         root.activeLayerIndex = index
-                        if (root.activeLayerData) {
-                            root.mapControl.center = QtPositioning.coordinate(
-                                        (root.activeLayerData.north + root.activeLayerData.south) / 2,
-                                        (root.activeLayerData.west + root.activeLayerData.east) / 2)
-                        }
+                        root.locateOverlay(false)
                     }
                 }
                 QGCButton {
-                    text: qsTr("删除")
+                    text: qsTr("删除图层")
                     enabled: root.layerList.length > 0
                     onClicked: root._removeLayer(root.activeLayerIndex)
                 }
@@ -536,15 +374,18 @@ Item {
                 QGCLabel { text: qsTr("数据类型"); font.pointSize: ScreenTools.smallFontPointSize }
                 QGCComboBox {
                     Layout.fillWidth: true
-                    model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC")]
+                    model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC"), qsTr("ITL-ACNN")]
+                    enabled: !magneticMapController.busy
                     currentIndex: magneticMapController.dataMode === "pump1" ? 0 :
                                   magneticMapController.dataMode === "pump2" ? 1 :
                                   magneticMapController.dataMode === "amc" ||
-                                  magneticMapController.dataMode === "compensated" ? 3 : 2
+                                  magneticMapController.dataMode === "compensated" ? 3 :
+                                  magneticMapController.dataMode === "itlacnn" ? 4 : 2
                     onActivated: (index) => {
                         magneticMapController.dataMode = index === 0 ? "pump1" :
                                                          index === 1 ? "pump2" :
-                                                         index === 3 ? "amc" : "difference"
+                                                         index === 3 ? "amc" :
+                                                        index === 4 ? "itlacnn" : "difference"
                     }
                 }
             }
@@ -552,41 +393,39 @@ Item {
             QGCCheckBox {
                 Layout.fillWidth: true
                 text: qsTr("去均值")
+                enabled: !magneticMapController.busy
                 checked: magneticMapController.removeMean
                 onClicked: magneticMapController.removeMean = checked
             }
 
             GridLayout {
                 Layout.fillWidth: true
-                columns: root.compactLayout ? 2 : 4
+                columns: root.compactLayout ? 2 : 3
                 columnSpacing: ScreenTools.defaultFontPixelWidth * 0.6
                 rowSpacing: ScreenTools.defaultFontPixelHeight * 0.35
-                QGCButton {
+                MagFilePicker {
                     Layout.fillWidth: true
                     text: qsTr("加载数据")
+                    title: qsTr("MagMap · 选择测量数据")
                     enabled: !magneticMapController.busy
-                    onClicked: sourceDialog.openForLoad()
+                    allowImport: true
+                    onRefreshRequested: model = MagLabPaths.surveyFiles()
+                    onImportRequested: sourceDialog.openForLoad()
+                    onActivated: index => root.loadLayer(model[index].path)
                 }
                 QGCButton {
                     Layout.fillWidth: true
                     text: root.overlayEnabled ? qsTr("Hide") : qsTr("Show")
                     enabled: root.activeLayerData !== null
-                    onClicked: root.overlayEnabled = !root.overlayEnabled
+                    onClicked: root.activeLayerData.shown = !root.overlayEnabled
                 }
                 QGCButton {
                     Layout.fillWidth: true
                     text: qsTr("定位")
                     enabled: magneticMapController.hasMap
                     onClicked: {
-                        root.dragCoordinate = QtPositioning.coordinate()
                         root.locateOverlay()
                     }
-                }
-                QGCButton {
-                    Layout.fillWidth: true
-                    text: qsTr("清除")
-                    enabled: root.layerList.length > 0
-                    onClicked: root._removeLayer(root.activeLayerIndex)
                 }
             }
 
@@ -599,10 +438,11 @@ Item {
                     from: 0.15
                     to: 0.85
                     stepSize: 0.05
-                    value: root.overlayOpacity
-                    onValueChanged: root.overlayOpacity = value
+                    enabled: !!root.activeLayerData
+                    value: root.activeLayerData ? root.activeLayerData.opacity : 0.85
+                    onMoved: if (root.activeLayerData) root.activeLayerData.opacity = value
                 }
-                QGCLabel { text: Math.round(root.overlayOpacity * 100) + "%" }
+                QGCLabel { text: Math.round((root.activeLayerData ? root.activeLayerData.opacity : 0.85) * 100) + "%" }
             }
 
             QGCCheckBox {
@@ -616,9 +456,9 @@ Item {
                 Layout.fillWidth: true
                 visible: root.activeLayerData !== null
                 text: qsTr("%1 samples  |  value %2 to %3")
-                      .arg(root.activeLayerData ? root.activeLayerData.sampleCount : 0)
-                      .arg(root.activeLayerData ? root.activeLayerData.minimumValue.toFixed(2) : "—")
-                      .arg(root.activeLayerData ? root.activeLayerData.maximumValue.toFixed(2) : "—")
+                      .arg(root.activeLayerData ? root.magneticMapController.sampleCount : 0)
+                      .arg(root.activeLayerData ? root.magneticMapController.minimumValue.toFixed(2) : "—")
+                      .arg(root.activeLayerData ? root.magneticMapController.maximumValue.toFixed(2) : "—")
                 font.pointSize: ScreenTools.smallFontPointSize
             }
 
@@ -649,7 +489,7 @@ Item {
                                        - ScreenTools.defaultFontPixelHeight * 3.8)
         width: Math.min(root.width - 24, 270)
         spacing: 2
-        visible: root.activeLayerData !== null && root.overlayEnabled
+        visible: root.magneticMapController.hasMap && root.overlayEnabled && !root.pipMode
         z: QGroundControl.zOrderTopMost
         QGCLabel {
             width: parent.width
@@ -683,8 +523,8 @@ Item {
                     horizontalAlignment: index === 0 ? Text.AlignLeft :
                                          index === 4 ? Text.AlignRight : Text.AlignHCenter
                     text: root.activeLayerData
-                          ? String(Math.round((root.activeLayerData.minimumValue +
-                             (root.activeLayerData.maximumValue - root.activeLayerData.minimumValue) * index / 4) / 10) * 10)
+                          ? (root.magneticMapController.minimumValue +
+                             (root.magneticMapController.maximumValue - root.magneticMapController.minimumValue) * index / 4).toFixed(2)
                           : "—"
                     color: "#FFFFFF"
                     style: Text.Outline
@@ -698,13 +538,8 @@ Item {
     MouseArea {
         anchors.fill: magneticLegend
         cursorShape: Qt.ArrowCursor
-        onClicked: {
-            if (!root.mapControl || !root.activeLayerData) return
-            root.dragCoordinate = QtPositioning.coordinate()
-            root.mapControl.center = QtPositioning.coordinate(
-                        (root.activeLayerData.north + root.activeLayerData.south) / 2,
-                        (root.activeLayerData.west + root.activeLayerData.east) / 2)
-        }
+        enabled: magneticLegend.visible
+        onClicked: root.locateOverlay(false)
     }
 
     QGCFileDialog {
@@ -713,12 +548,7 @@ Item {
         folder: MagLabPaths.surveyDirForMode(MagSurveySettings.mode) || MagLabPaths.rootDir()
         nameFilters: [ qsTr("磁测数据 (*.csv *.txt)"), qsTr("所有文件 (*)") ]
         onAcceptedForLoad: (file) => {
-            root._snapshotCurrentMap()
-            if (magneticMapController.loadFile(file, 256)) {
-                root.dragCoordinate = QtPositioning.coordinate()
-                root.overlayEnabled = true
-                root.locateOverlay()
-            }
+            root.loadLayer(file)
             close()
         }
     }

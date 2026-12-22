@@ -81,6 +81,8 @@ public:
         }
 
         QString baseName = fileStem.trimmed();
+        baseName.replace('/', '_').replace('\\', '_');
+        if (baseName == "." || baseName == "..") baseName.clear();
         if (baseName.isEmpty()) {
             const QString timeTag = QDateTime::currentDateTimeUtc().toString("yyyyMMdd_hhmmss_zzz");
             baseName = QString("data_log_%1_%2")
@@ -156,6 +158,11 @@ public:
         m_wait.wakeAll();
     }
 
+    QString filePath() const {
+        QMutexLocker locker(&m_mutex);
+        return m_file ? m_file->fileName() : QString();
+    }
+
     bool recording() const {
         QMutexLocker locker(&m_mutex);
         return m_running;
@@ -209,6 +216,11 @@ void DataRecorder::stopRecord() {
 
 void DataRecorder::push(const QString &line) {
     if (m_worker) m_worker->enqueue(line);
+}
+
+QString DataRecorder::filePath() const
+{
+    return m_worker ? m_worker->filePath() : QString();
 }
 
 bool DataRecorder::isRecording() const {

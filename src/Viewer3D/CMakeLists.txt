@@ -37,13 +37,17 @@ qt_add_library(Viewer3DModule STATIC)
 set_source_files_properties(Viewer3DQml/Images/city_3d_map_icon.svg PROPERTIES QT_RESOURCE_ALIAS City3DMapIcon.svg)
 set_source_files_properties(Viewer3DQml/Models3D/Shaders/earthMaterial.frag PROPERTIES QT_RESOURCE_ALIAS ShaderFragment/earthMaterial.frag)
 set_source_files_properties(Viewer3DQml/Models3D/Shaders/earthMaterial.vert PROPERTIES QT_RESOURCE_ALIAS ShaderVertex/earthMaterial.vert)
+set_source_files_properties(Viewer3DQml/Models3D/NativeViewer3D.qml PROPERTIES QT_RESOURCE_ALIAS Models3D/NativeViewer3D.qml)
 set_source_files_properties(Viewer3DQml/Models3D/Viewer3DModel.qml PROPERTIES QT_RESOURCE_ALIAS Models3D/Viewer3DModel.qml)
 
 set(VIEWER3D_QML_FILES
     Viewer3DQml/Models3D/CameraLightModel.qml
     Viewer3DQml/Models3D/Viewer3DCameraControls.qml
     Viewer3DQml/Models3D/Viewer3DModel.qml
+    Viewer3DQml/Models3D/NativeViewer3D.qml
     Viewer3DQml/Models3D/Viewer3DHUD.qml
+    Viewer3DQml/Models3D/MagTwinTheme.qml
+    Viewer3DQml/Models3D/MagTwinHUD.qml
     Viewer3DQml/Models3D/Viewer3DScaleBar.qml
     Viewer3DQml/Drones/DronePart.qml
     Viewer3DQml/Drones/AnimatedPropeller.qml
@@ -58,6 +62,7 @@ set(VIEWER3D_QML_IMPORTS
     QtQuick3D.Helpers
 )
 if(QGC_ENABLE_CESIUM_3D)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE OfflineVehicleTelemetry.cc OfflineVehicleTelemetry.h)
     list(APPEND VIEWER3D_QML_FILES Viewer3DQml/Models3D/CesiumView.qml)
     list(APPEND VIEWER3D_QML_FILES Viewer3DQml/Models3D/AmapView.qml)
     list(APPEND VIEWER3D_QML_FILES Viewer3DQml/Models3D/OfflineView.qml)
@@ -68,10 +73,21 @@ if(QGC_ENABLE_CESIUM_3D)
     set_source_files_properties(Amap/sentinel.jpg PROPERTIES QT_RESOURCE_ALIAS "sentinel.jpg")
     set_source_files_properties(Offline/index.html PROPERTIES QT_RESOURCE_ALIAS "offline/index.html")
     set_source_files_properties(Offline/three.min.js PROPERTIES QT_RESOURCE_ALIAS "offline/three.min.js")
-    set_source_files_properties(Offline/terrain.js PROPERTIES QT_RESOURCE_ALIAS "offline/terrain.js")
-    set_source_files_properties(Offline/sentinel.jpg PROPERTIES QT_RESOURCE_ALIAS "offline/sentinel.jpg")
+    set_source_files_properties(Offline/MagTwinModels.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinModels.js")
+    set_source_files_properties(Offline/QuadPlane3000.js PROPERTIES QT_RESOURCE_ALIAS "offline/QuadPlane3000.js")
+    set_source_files_properties(Offline/MagTwinUAVData.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinUAVData.js")
+    set_source_files_properties(Offline/MagTwinSceneData.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinSceneData.js")
+    set_source_files_properties(Offline/MagTwinSurvey.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinSurvey.js")
+    set_source_files_properties(Offline/MagTwinMarine.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinMarine.js")
+    set_source_files_properties(Offline/MagTwin.css PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwin.css")
+    set_source_files_properties(Offline/SubmarineData.js PROPERTIES QT_RESOURCE_ALIAS "offline/SubmarineData.js")
+    set_source_files_properties(Offline/MagTwinReview.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinReview.js")
+    set_source_files_properties(Offline/MagTwinMap.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinMap.js")
+    set_source_files_properties(Offline/MagTwinCharts.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinCharts.js")
+    set_source_files_properties(Offline/MagTwinReplay.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinReplay.js")
+    set_source_files_properties(Offline/MagTwinScene.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinScene.js")
+    set_source_files_properties(Offline/OceanRenderer.js PROPERTIES QT_RESOURCE_ALIAS "offline/OceanRenderer.js")
     set_source_files_properties(Amap/qd01.jpg PROPERTIES QT_RESOURCE_ALIAS "qd01.jpg")
-    set_source_files_properties(Offline/qd01.jpg PROPERTIES QT_RESOURCE_ALIAS "offline/qd01.jpg")
 endif()
 
 qt_add_qml_module(Viewer3DModule
@@ -147,9 +163,20 @@ if(QGC_ENABLE_CESIUM_3D)
         "${CMAKE_CURRENT_SOURCE_DIR}/Amap/qd01.jpg"
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/index.html"
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/three.min.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/terrain.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/sentinel.jpg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/qd01.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinModels.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/QuadPlane3000.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinUAVData.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinSceneData.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinSurvey.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinMarine.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwin.css"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/SubmarineData.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinReview.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinMap.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinCharts.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinReplay.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinScene.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Offline/OceanRenderer.js"
     )
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE QGC_ENABLE_CESIUM_3D)
     target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::WebEngineQuick)

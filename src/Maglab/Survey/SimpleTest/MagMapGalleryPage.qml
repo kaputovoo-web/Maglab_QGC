@@ -18,28 +18,15 @@ Rectangle {
     readonly property real _margin: ScreenTools.defaultFontPixelWidth * 0.6
     readonly property real _cardPad: ScreenTools.defaultFontPixelWidth * 0.9
     readonly property real _radius: ScreenTools.defaultFontPixelWidth * 0.7
-    readonly property bool _wide: width >= 640
-    property int selectedIndex: fileModel.count > 0 ? 0 : -1
-    readonly property string selectedPath: selectedIndex >= 0 && selectedIndex < fileModel.count
-                                          ? fileModel.get(selectedIndex).path
-                                          : ""
-
-    QGCPalette { id: qgcPal; colorGroupEnabled: true }
-
+    property var files: []
+    property int selectedIndex: -1
+    readonly property string selectedPath: files[selectedIndex]?.path || ""
     function reload() {
-        fileModel.clear()
-        var files = MagLabPaths.magMapFiles()
-        for (var i = 0; i < files.length; ++i) {
-            var path = String(files[i])
-            var parts = path.split("/")
-            fileModel.append({ "name": parts[parts.length - 1], "path": path })
-        }
-        root.selectedIndex = fileModel.count > 0 ? 0 : -1
+        const previous = selectedPath
+        files = MagLabPaths.imageFiles("magmap")
+        selectedIndex = previous ? files.findIndex(f => f.path === previous) : (files.length ? 0 : -1)
     }
-
     Component.onCompleted: reload()
-
-    ListModel { id: fileModel }
 
     ColumnLayout {
         anchors.fill: parent
@@ -48,17 +35,16 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: root._margin
-            QGCLabel {
+            MagUi.SectionLabel {
                 Layout.fillWidth: true
                 text: qsTr("磁图库")
                 color: root._navy
                 font.bold: true
-                font.pointSize: ScreenTools.largeFontPointSize
+                font.pixelSize: 18
             }
-            QGCLabel {
-                text: qsTr("%1 个文件").arg(fileModel.count)
+            MagUi.FieldLabel {
+                text: qsTr("%1 个文件").arg(root.files.length)
                 color: root._muted
-                font.pointSize: ScreenTools.smallFontPointSize
             }
             QGCButton {
                 text: qsTr("刷新")
@@ -66,60 +52,19 @@ Rectangle {
             }
         }
 
-        QGCComboBox {
+        MagFilePicker {
             Layout.fillWidth: true
-            visible: !root._wide && fileModel.count > 0
-            model: fileModel
-            textRole: "name"
+            title: qsTr("选择磁图")
+            images: true
+            model: root.files
             currentIndex: root.selectedIndex
-            onActivated: (index) => root.selectedIndex = index
+            onRefreshRequested: root.reload()
+            onActivated: index => root.selectedIndex = index
         }
 
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: root._margin
-
-            Rectangle {
-                Layout.preferredWidth: root._wide ? Math.min(250, root.width * 0.3) : 0
-                Layout.fillHeight: true
-                visible: root._wide && fileModel.count > 0
-                radius: root._radius
-                color: "#FFFFFF"
-                border.width: 1
-                border.color: root._border
-
-                ListView {
-                    id: fileList
-                    anchors.fill: parent
-                    anchors.margins: root._margin
-                    clip: true
-                    spacing: 2
-                    model: fileModel
-                    delegate: Rectangle {
-                        width: fileList.width
-                        height: ScreenTools.defaultFontPixelHeight * 2.2
-                        radius: 6
-                        color: root.selectedIndex === index ? Qt.rgba(0.0, 0.65, 0.72, 0.12) : "transparent"
-                        QGCLabel {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: 8
-                            text: model.name
-                            color: root.selectedIndex === index ? root._navy : root._text
-                            font.bold: root.selectedIndex === index
-                            font.pointSize: ScreenTools.smallFontPointSize
-                            elide: Text.ElideMiddle
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.selectedIndex = index
-                        }
-                    }
-                }
-            }
 
             Rectangle {
                 Layout.fillWidth: true
@@ -136,13 +81,13 @@ Rectangle {
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     cache: false
-                    source: root.selectedPath !== "" ? Qt.resolvedUrl(root.selectedPath) : ""
+                    source: root.files[root.selectedIndex]?.url || ""
                 }
 
                 ColumnLayout {
                     anchors.centerIn: parent
                     width: parent.width * 0.78
-                    visible: fileModel.count === 0
+                    visible: root.files.length === 0
                     spacing: root._margin
                     Rectangle {
                         Layout.alignment: Qt.AlignHCenter
@@ -164,24 +109,22 @@ Rectangle {
                         color: root._navy
                         font.bold: true
                     }
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
                         text: qsTr("在“采集与磁图”中选择 CSV 并生成后，磁图会出现在这里。")
                         color: root._muted
-                        font.pointSize: ScreenTools.smallFontPointSize
                     }
                 }
             }
         }
 
-        QGCLabel {
+        MagUi.FieldLabel {
             Layout.fillWidth: true
             visible: root.selectedPath !== ""
             text: root.selectedPath
             color: root._muted
-            font.pointSize: ScreenTools.smallFontPointSize * 0.85
             elide: Text.ElideMiddle
         }
     }

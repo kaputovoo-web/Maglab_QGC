@@ -1,5 +1,9 @@
 #include "AMCCompensationController.h"
 
+#ifdef MAGLAB_MODULES_ENABLED
+#include "Common/MagLabPaths.h"
+#endif
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -382,6 +386,7 @@ void AMCCompensationController::run()
         return;
     }
     _metrics.clear();
+    _timeSeries.clear();
     _rawSeries.clear();
     _correctedSeries.clear();
     _sampleCount = 0;
@@ -503,24 +508,37 @@ void AMCCompensationController::run()
 
     const int stride = std::max(1, int(target.b.size() / 2048));
     for (size_t i = 0; i < target.b.size(); i += size_t(stride)) {
+        _timeSeries.append(target.rows[i].section(QLatin1Char(','), 0, 0).trimmed());
         appendSample(_rawSeries, target.b[i]);
         appendSample(_correctedSeries, corrected[i]);
     }
     _sampleCount = int(target.b.size());
     emit seriesChanged();
 
+#ifdef MAGLAB_MODULES_ENABLED
+    const QString output = MagLabPaths::instance()->compensationFile(targetPath, 0);
+#else
+    // The standalone compensation CLI keeps results next to its input.
     const QFileInfo info(targetPath);
     const QString output = info.dir().filePath(info.completeBaseName() + QStringLiteral("_AMC.csv"));
+#endif
     QSaveFile out(output);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (output.isEmpty() || !out.open(QIODevice::WriteOnly | QIODevice::Text)) {
         _setError(tr("无法创建 AMC 结果文件"));
         emit finished(false);
         return;
     }
     QTextStream writer(&out);
     writer << target.headerLine << QStringLiteral(",AMC(nT)\n");
+    const int headerColumns = target.headerLine.split(QLatin1Char(',')).size();
     for (size_t i = 0; i < target.rows.size(); ++i) {
-        writer << target.rows[i] << QLatin1Char(',') << QString::number(corrected[i], 'f', 6) << QLatin1Char('\n');
+        QStringList fields = target.rows[i].split(QLatin1Char(','));
+        // Keep the appended value aligned with the header even when the
+        // recorder omitted trailing CRC/empty columns.
+        while (fields.size() < headerColumns)
+            fields.append(QString());
+        writer << fields.join(QLatin1Char(',')) << QLatin1Char(',')
+               << QString::number(corrected[i], 'f', 6) << QLatin1Char('\n');
     }
     if (writer.status() != QTextStream::Ok || !out.commit()) {
         _setError(tr("AMC 结果写入失败"));

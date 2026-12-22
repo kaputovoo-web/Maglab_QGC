@@ -2,11 +2,23 @@
 
 脚本：`tools/maglab/magnetic_survey_simulator.py`
 
-它只通过 UDP 发送 MagLab 航磁协议，不导入 QGC、不连接飞控、不发送 MAVLink 控制命令，也不修改任务。支持标量和矢量两种协议。
+它只通过 UDP 发送 MagLab 航磁协议，不导入 QGC、不连接飞控、不发送 MAVLink 控制命令，也不修改任务。支持标量 ASCII、标量十六进制和矢量。
 
 ## 协议
 
-### 标量
+### 标量十六进制
+
+在「应用 → 航磁设置」选择标量、十六进制、UDP，本地端口 14551，关闭 F8 心跳并保存连接。以下命令在 QGC 根目录运行，任选一条。
+
+```bash
+python3 tools/maglab/magnetic_survey_simulator.py --protocol scalar-hex --lat 35.765556 --lon 119.951111 --rate 20
+../ardupilot/.venv/bin/python -uB tools/maglab/marine_sitl.py --airframe copter --protocol scalar-hex --rate 20
+../ardupilot/.venv/bin/python -uB tools/maglab/marine_sitl.py --airframe quadplane --protocol scalar-hex --rate 20
+```
+
+第一条独立模拟，坐标为圆心，追加 `--radius 0` 可保持位置不动。其余两条跟随 SITL。每帧 109 字节，时间使用 UTC 百分秒，CRC-16/XMODEM，序号按 16 位回绕。仿真没有投影坐标，Y、X 和带号置零。按 Ctrl+C 停止。
+
+### 标量 ASCII
 
 每帧 24 个 `+` 分隔字段，以换行结束：
 
@@ -90,7 +102,7 @@ pkill -f tools/maglab/magnetic_survey_simulator.py
 ## 常用参数
 
 ```text
---protocol scalar|vector  协议模式，默认 scalar
+--protocol scalar|scalar-hex|vector  协议模式，默认 scalar
 --host 127.0.0.1          QGC 所在机器
 --port                    目标端口；省略时标量 14551、矢量 13551
 --rate 5                  每秒帧数

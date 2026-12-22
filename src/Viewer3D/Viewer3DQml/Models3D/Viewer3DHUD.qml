@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import QtLocation
@@ -5,7 +7,6 @@ import QtPositioning
 
 import QGC
 import QGroundControl
-import QGroundControl.Controls
 import QGroundControl.FlightMap
 
 /// DJI-style flight HUD for the 3D View.
@@ -52,6 +53,12 @@ Item {
     readonly property string flightTimeText: _vehicle && _vehicle.hobbs ? _vehicle.hobbs.rawValue : "--:--:--"
     readonly property string magText: _sensor ? (_sensor.udpListening ? "MAG OK" : "MAG --") : "MAG --"
     readonly property string recText: _sensor ? (_sensor.saveFlag ? "REC" : "IDLE") : "REC --"
+    // The horizon stays at the viewport center. The two instrument rails
+    // share a symmetrical inset, leaving the FlyView tool strips accessible.
+    readonly property real hudScale: offlineMode ? Math.max(0.64, Math.min(1, height / 830, width / 1180)) : 1
+    readonly property real railOffset: Math.min(width * 0.27, 436)
+    readonly property color panelColor: offlineMode ? "#df081c2b" : "#050a0fe6"
+    readonly property color panelEdge: offlineMode ? "#465b9ab1" : "transparent"
     readonly property color okColor: "#62d6a5"
     readonly property color warnColor: "#f0bb57"
     readonly property color errorColor: "#ff7474"
@@ -75,9 +82,12 @@ Item {
     onPitchAngleChanged: pitchDisplay = Number.isFinite(pitchAngle) ? pitchAngle : pitchDisplay
     onRollAngleChanged: rollDisplay = Number.isFinite(rollAngle) ? rollAngle : rollDisplay
     onHeadingAngleChanged: {
-        if (!Number.isFinite(headingAngle))
+        if (!Number.isFinite(headingAngle)) {
+            headingTape.requestPaint()
+            compassCanvas.requestPaint()
             return
-        var delta = (headingAngle - headingContinuous + 540) % 360 - 180
+        }
+        var delta = ((headingAngle - headingContinuous) % 360 + 540) % 360 - 180
         headingContinuous += delta
     }
     onHeadingContinuousChanged: {
@@ -137,12 +147,12 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: 64
-        width: Math.min(parent.width * 0.52, 680)
-        height: 66
+        width: root.offlineMode ? Math.min(parent.width * 0.52, 498) : Math.min(parent.width * 0.52, 680)
+        height: root.offlineMode ? 52 : 66
         radius: 12
-        color: "#050a0fe6"
-        border.color: "transparent"
-        border.width: 0
+        color: root.panelColor
+        border.color: root.panelEdge
+        border.width: root.offlineMode ? 1 : 0
         opacity: 0.96
 
         Canvas {
@@ -164,6 +174,9 @@ Item {
                 ctx.rect(0, 0, w, h)
                 ctx.clip()
 
+                if (root.offlineMode) {
+                    ctx.translate(0, -12)
+                }
                 var first = Math.floor((heading - 55) / 5) * 5
                 var last = Math.ceil((heading + 55) / 5) * 5
                 for (var angle = first; angle <= last; angle += 5) {
@@ -202,9 +215,16 @@ Item {
                 var headingText = Math.round(((heading % 360) + 360) % 360) + "°"
                 ctx.lineWidth = 3
                 ctx.strokeStyle = "#02070b"
-                ctx.strokeText(headingText, cx, 68)
+                if (root.offlineMode) {
+                    ctx.fillStyle = "#0b2534"
+                    ctx.fillRect(cx - 25, 9, 50, h - 9)
+                    ctx.font = "bold 16px sans-serif"
+                    headingText = Number.isFinite(root.headingAngle) ? Math.round((heading % 360 + 360) % 360) % 360 + "°" : "—"
+                }
+                var baseline = root.offlineMode ? 29 : h - 2
+                ctx.strokeText(headingText, cx, baseline)
                 ctx.fillStyle = "#f2fbff"
-                ctx.fillText(headingText, cx, 68)
+                ctx.fillText(headingText, cx, baseline)
             }
         }
     }
@@ -215,19 +235,19 @@ Item {
     Rectangle {
         id: horizonPanel
         anchors.centerIn: parent
-        anchors.verticalCenterOffset: -10
+        anchors.verticalCenterOffset: root.offlineMode ? 0 : -10
         width: 242
-        height: 242
+        height: width
+        scale: root.offlineMode ? root.hudScale * 0.85 : 1
         radius: width / 2
         color: "transparent"
-        border.color: "transparent"
-        border.width: 0
         opacity: 0.96
 
         Canvas {
             id: horizonCanvas
-            anchors.fill: parent
-            anchors.margins: 9
+            anchors.centerIn: parent
+            width: parent.width - 18
+            height: width
             antialiasing: true
 
             onPaint: {
@@ -244,10 +264,13 @@ Item {
                 ctx.rotate(-root.rollDisplay * Math.PI / 180)
 
                 var pitchOffset = Math.max(-r, Math.min(r,
-                                      root.pitchDisplay / 90 * r * 1.5))
-                // The two attitude halves are intentionally transparent. Only
-                // the horizon/ladder and the overlaid text remain visible.
-
+                                      root.pitchDisplay * r * (root.offlineMode ? 0.022 : 1.5 / 90)))
+                if (root.offlineMode) {
+                    ctx.fillStyle = "rgba(3,24,39,0.23)"
+                    ctx.fillRect(-r, -r, r * 2, r * 2)
+                    ctx.fillStyle = "rgba(5,20,27,0.20)"
+                    ctx.fillRect(-r, pitchOffset, r * 2, r - pitchOffset)
+                }
 
                 ctx.strokeStyle = "#e6f7ff"
                 ctx.lineWidth = 3
@@ -268,15 +291,32 @@ Item {
                     ctx.lineTo(r * 0.36, y)
                     ctx.stroke()
                     ctx.fillStyle = "#e8f6ff"
-                    ctx.font = "9px 'Times New Roman'"
-                    ctx.fillText(Math.abs(i * 10) + "°", r * 0.34, y + 3)
+                    ctx.font = root.offlineMode ? "bold 12px sans-serif" : "9px 'Times New Roman'"
+                    ctx.fillText((root.offlineMode ? i * 10 : Math.abs(i * 10)) + "°",
+                                 r * (root.offlineMode ? 0.41 : 0.34), y + 3)
                 }
                 ctx.restore()
 
+                if (root.offlineMode) {
+                    ctx.save()
+                    ctx.translate(r, r)
+                    for (var tick = -60; tick <= 60; tick += 10) {
+                        ctx.save()
+                        ctx.rotate(tick * Math.PI / 180)
+                        ctx.strokeStyle = tick === 0 ? "#ffc16c" : "#c4e8ec"
+                        ctx.lineWidth = tick % 30 === 0 ? 3 : 1.5
+                        ctx.beginPath()
+                        ctx.moveTo(0, 5 - r)
+                        ctx.lineTo(0, (tick % 30 === 0 ? 16 : 11) - r)
+                        ctx.stroke()
+                        ctx.restore()
+                    }
+                    ctx.restore()
+                }
                 ctx.strokeStyle = "#4bacc4"
                 ctx.lineWidth = 2.5
                 ctx.beginPath()
-                ctx.arc(r, r, r - 3, 0, Math.PI * 2)
+                ctx.arc(r, r, r - (root.offlineMode ? 6 : 3), 0, Math.PI * 2)
                 ctx.stroke()
 
                 // Fixed aircraft symbol.
@@ -297,9 +337,51 @@ Item {
                 ctx.fill()
                 ctx.restore()
 
-                // P/R are intentionally not drawn in the central ring.
+                if (root.offlineMode) {
+                    ctx.fillStyle = "#092132"
+                    ctx.fillRect(r - 75, r + 64, 150, 20)
+                    ctx.fillStyle = "#e1f6ff"
+                    ctx.font = "bold 12px sans-serif"
+                    ctx.textAlign = "center"
+                    var pitch = Number.isFinite(root.pitchAngle) ? root._digits(root.pitchAngle, 1) + "°" : "—"
+                    var roll = Number.isFinite(root.rollAngle) ? root._digits(root.rollAngle, 1) + "°" : "—"
+                    ctx.fillText("P " + pitch + "    R " + roll, r, r + 78)
+                }
             }
         }
+    }
+
+    component Caption: Text {
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        color: root.muted
+        font.pixelSize: 13
+    }
+    component Value: Caption {
+        color: root.ink
+        font.pixelSize: 27
+        font.bold: true
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: 15
+    }
+
+    component FlightReadout: Column {
+        id: readout
+        required property string upperLabel
+        required property string upperValue
+        required property string lowerLabel
+        required property string lowerValue
+        property string clearance: ""
+        anchors.centerIn: parent
+        width: 108
+        spacing: 7
+
+        Caption { text: readout.upperLabel }
+        Value { text: readout.upperValue }
+        Rectangle { width: 84; height: 1; anchors.horizontalCenter: parent.horizontalCenter; color: "#35515f" }
+        Caption { text: readout.lowerLabel }
+        Value { text: readout.lowerValue; color: root.accent; font.pixelSize: 22 }
+        Caption { text: readout.clearance; visible: text.length > 0; color: root.warnColor }
     }
 
     // ---------------------------------------------------------------------
@@ -307,18 +389,20 @@ Item {
     // ---------------------------------------------------------------------
     Rectangle {
         id: speedPanel
-        anchors.right: horizonPanel.left
-        anchors.rightMargin: 34
+        anchors.right: root.offlineMode ? parent.horizontalCenter : horizonPanel.left
+        anchors.rightMargin: root.offlineMode ? root.railOffset - width / 2 : 34
+        scale: root.hudScale
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(136, parent.width * 0.17)
+        width: root.offlineMode ? 148 : Math.min(136, parent.width * 0.17)
         height: 216
         radius: 10
-        color: "#050a0fe6"
-        border.color: "transparent"
-        border.width: 0
+        color: root.panelColor
+        border.color: root.panelEdge
+        border.width: root.offlineMode ? 1 : 0
 
         Canvas {
             id: speedScale
+            visible: !root.offlineMode || Number.isFinite(root.groundSpeed)
             anchors.left: parent.left
             anchors.leftMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -351,7 +435,15 @@ Item {
                 ctx.fill()
             }
         }
+        FlightReadout {
+            visible: root.offlineMode
+            upperLabel: qsTr("地速 · m/s")
+            upperValue: Number.isFinite(root.groundSpeed) ? root._digits(root.speedDisplay, 1) : "—"
+            lowerLabel: qsTr("升降率 · m/s")
+            lowerValue: Number.isFinite(root.climbRate) ? (root.climbRate > 0 ? "+" : "") + root._digits(root.climbRate, 1) : "—"
+        }
         Column {
+            visible: !root.offlineMode
             anchors.centerIn: parent
             spacing: 4
             Text { text: "SPD"; color: root.muted; font.family: "Times New Roman"; font.pixelSize: 10 }
@@ -384,18 +476,20 @@ Item {
     // ---------------------------------------------------------------------
     Rectangle {
         id: altitudePanel
-        anchors.left: horizonPanel.right
-        anchors.leftMargin: 34
+        anchors.left: root.offlineMode ? parent.horizontalCenter : horizonPanel.right
+        anchors.leftMargin: root.offlineMode ? root.railOffset - width / 2 : 34
+        scale: root.hudScale
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(144, parent.width * 0.16)
+        width: root.offlineMode ? 148 : Math.min(144, parent.width * 0.16)
         height: 216
         radius: 10
-        color: "#050a0fe6"
-        border.color: "transparent"
-        border.width: 0
+        color: root.panelColor
+        border.color: root.panelEdge
+        border.width: root.offlineMode ? 1 : 0
 
         Canvas {
             id: altitudeScale
+            visible: !root.offlineMode || Number.isFinite(root.altitudeRelative)
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -426,6 +520,7 @@ Item {
                 ctx.lineTo(width - 1, markerY + 5)
                 ctx.closePath()
                 ctx.fill()
+                if (root.offlineMode) return
                 ctx.font = "bold 10px 'Times New Roman'"
                 ctx.textAlign = "left"
                 ctx.lineWidth = 3
@@ -435,7 +530,16 @@ Item {
                 ctx.fillText(root._digits(root.altitudeDisplay, 0) + "m", 2, markerY - 7)
             }
         }
+        FlightReadout {
+            visible: root.offlineMode
+            upperLabel: qsTr("相对高度 · m")
+            upperValue: Number.isFinite(root.altitudeRelative) ? root._digits(root.altitudeDisplay, 1) : "—"
+            lowerLabel: qsTr("海拔 · m")
+            lowerValue: Number.isFinite(root.altitudeAMSL) ? root._digits(root.altitudeAMSL, 1) : "—"
+            clearance: qsTr("离地 %1 m").arg(Number.isFinite(root.altitudeAGL) ? root._digits(root.altitudeAGL, 1) : "—")
+        }
         Column {
+            visible: !root.offlineMode
             anchors.centerIn: parent
             spacing: 4
             Text { text: "ALT"; color: root.muted; font.family: "Times New Roman"; font.pixelSize: 10 }
@@ -468,6 +572,8 @@ Item {
     Canvas {
         id: compassCanvas
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.offlineMode ? -root.railOffset : 0
+        scale: root.hudScale
         anchors.bottom: statusBar.top
         anchors.bottomMargin: 8
         width: 96
@@ -523,7 +629,8 @@ Item {
             ctx.fillStyle = root.ink
             ctx.font = "bold 12px 'Times New Roman'"
             ctx.textAlign = "center"
-            ctx.fillText(Math.round(((heading % 360) + 360) % 360) + "°", r, r + 5)
+            var value = Math.round(((heading % 360) + 360) % 360) % 360 + "°"
+            ctx.fillText(root.offlineMode && !Number.isFinite(root.headingAngle) ? "—" : value, r, r + 5)
         }
     }
 
@@ -539,9 +646,9 @@ Item {
         width: Math.min(210, parent.width * 0.25)
         height: 132
         radius: 10
-        color: "#050a0fe6"
-        border.color: "transparent"
-        border.width: 0
+        color: root.panelColor
+        border.color: root.panelEdge
+        border.width: root.offlineMode ? 1 : 0
         clip: true
         visible: !root.offlineMode && parent.width >= 900 && parent.height >= 760
 
@@ -581,8 +688,8 @@ Item {
             anchors.margins: 6
             text: "MAP"
             color: "#93aab6"
-            font.family: "Times New Roman"
-            font.pixelSize: 8
+            font.family: root.offlineMode ? "Helvetica Neue" : "Times New Roman"
+            font.pixelSize: root.offlineMode ? 10 : 8
             font.bold: true
         }
     }
@@ -595,10 +702,10 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: 34
-        color: "#050a0fe6"
-        border.color: "transparent"
-        border.width: 0
+        height: root.offlineMode ? 40 : 34
+        color: root.panelColor
+        border.color: root.panelEdge
+        border.width: root.offlineMode ? 1 : 0
 
         RowLayout {
             anchors.fill: parent
@@ -608,30 +715,33 @@ Item {
 
             Repeater {
                 model: [
-                    { "label": "LAT", "value": root._digits(root.latitude, 6), "color": root.ink },
-                    { "label": "LON", "value": root._digits(root.longitude, 6), "color": root.ink },
-                    { "label": "FLIGHT TIME", "value": root.flightTimeText, "color": root.ink },
-                    { "label": "ROUTE DIST", "value": root.routeDistanceText, "color": root.accent }
+                    { "label": root.offlineMode ? qsTr("纬度") : "LAT", "value": root._digits(root.latitude, 6), "color": root.ink },
+                    { "label": root.offlineMode ? qsTr("经度") : "LON", "value": root._digits(root.longitude, 6), "color": root.ink },
+                    { "label": root.offlineMode ? qsTr("飞行时间") : "FLIGHT TIME", "value": root.flightTimeText, "color": root.ink },
+                    { "label": root.offlineMode ? qsTr("航线距离") : "ROUTE DIST", "value": root.routeDistanceText, "color": root.accent }
                 ]
 
                 ColumnLayout {
+                    id: field
+                    required property var modelData
+                    Layout.preferredWidth: root.offlineMode ? 1 : -1
                     Layout.fillWidth: true
                     spacing: 0
                     Text {
                         Layout.alignment: Qt.AlignHCenter
-                        text: modelData.label
+                        text: field.modelData.label
                         color: root.muted
-                        font.family: "Times New Roman"
-                        font.pixelSize: 8
+                        font.family: root.offlineMode ? "Helvetica Neue" : "Times New Roman"
+                        font.pixelSize: root.offlineMode ? 10 : 8
                     }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
-                        text: modelData.value
-                        color: modelData.color
-                        font.family: "Times New Roman"
-                        font.pixelSize: 10
+                        text: field.modelData.value
+                        color: field.modelData.color
+                        font.family: root.offlineMode ? "Helvetica Neue" : "Times New Roman"
+                        font.pixelSize: root.offlineMode ? 13 : 10
                         elide: Text.ElideRight
-                        width: parent.width
+                        Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                     }
                 }

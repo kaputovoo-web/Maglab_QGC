@@ -20,6 +20,8 @@ void MagSurveySettings::_load()
 {
     _settings.beginGroup(QStringLiteral("MagLab/Survey"));
     _mode = qBound(0, _settings.value(QStringLiteral("mode"), _mode).toInt(), 1);
+    _scalarProtocol = _settings.value(QStringLiteral("scalarProtocol"), int(Ascii)).toInt() == FusionBinary
+            ? FusionBinary : Ascii;
     _transport = qBound(0, _settings.value(QStringLiteral("transport"), _transport).toInt(), 2);
     _localAddress = _settings.value(QStringLiteral("localAddress"), _localAddress).toString();
     _localPort = qBound(1, _settings.value(QStringLiteral("localPort"), _localPort).toInt(), 65535);
@@ -43,8 +45,15 @@ void MagSurveySettings::_load()
     _magMapGridSize = qBound(64, _settings.value(QStringLiteral("magMapGridSize"), _magMapGridSize).toInt(), 512);
     _photoAttitudeMode = _settings.value(QStringLiteral("photoAttitudeMode"), _photoAttitudeMode).toString();
     if (_photoAttitudeMode != QStringLiteral("full")) _photoAttitudeMode = QStringLiteral("yaw");
+    _photoHfov = qBound(1.0, _settings.value(QStringLiteral("photoHfov"), _photoHfov).toDouble(), 179.0);
+    _photoVfov = qBound(1.0, _settings.value(QStringLiteral("photoVfov"), _photoVfov).toDouble(), 179.0);
+    _photoMagMin = _settings.value(QStringLiteral("photoMagMin"), _photoMagMin).toString().trimmed();
+    _photoMagMax = _settings.value(QStringLiteral("photoMagMax"), _photoMagMax).toString().trimmed();
+    const bool explicitPorts = _settings.value(QStringLiteral("portsConfigured"), false).toBool();
     _settings.endGroup();
 
+    // Do not reinterpret explicitly configured asymmetric endpoints on restart.
+    if (explicitPorts) return;
     // Migrate the old shared default remotePort=13551 for scalar installs.
     if (_mode == Scalar && _localPort == 14551 && _remotePort == 13551) {
         _remotePort = 14551;
@@ -213,21 +222,60 @@ void MagSurveySettings::setPhotoAttitudeMode(const QString& value)
     _photoAttitudeMode = normalized;
     _save(QStringLiteral("photoAttitudeMode"), normalized);
     emit photoAttitudeModeChanged();
+    emit photoOverlaySettingsChanged();
+}
+
+void MagSurveySettings::setPhotoHfov(double value)
+{
+    const double clamped = qBound(1.0, value, 179.0);
+    if (qFuzzyCompare(_photoHfov, clamped)) return;
+    _photoHfov = clamped;
+    _save(QStringLiteral("photoHfov"), clamped);
+    emit photoOverlaySettingsChanged();
+}
+
+void MagSurveySettings::setPhotoVfov(double value)
+{
+    const double clamped = qBound(1.0, value, 179.0);
+    if (qFuzzyCompare(_photoVfov, clamped)) return;
+    _photoVfov = clamped;
+    _save(QStringLiteral("photoVfov"), clamped);
+    emit photoOverlaySettingsChanged();
+}
+
+void MagSurveySettings::setPhotoMagMin(const QString& value)
+{
+    const QString normalized = value.trimmed();
+    if (_photoMagMin == normalized) return;
+    _photoMagMin = normalized;
+    _save(QStringLiteral("photoMagMin"), normalized);
+    emit photoOverlaySettingsChanged();
+}
+
+void MagSurveySettings::setPhotoMagMax(const QString& value)
+{
+    const QString normalized = value.trimmed();
+    if (_photoMagMax == normalized) return;
+    _photoMagMax = normalized;
+    _save(QStringLiteral("photoMagMax"), normalized);
+    emit photoOverlaySettingsChanged();
 }
 
 void MagSurveySettings::applyConfiguration(int mode, int transport,
                                            const QString& localAddress, int localPort,
                                            const QString& remoteAddress, int remotePort,
                                            int requestIntervalMs, bool heartbeatEnabled,
-                                           bool autoCollect, bool autoSave)
+                                           bool autoCollect, bool autoSave, int scalarProtocol)
 {
     const int newMode = qBound(0, mode, 1);
+    const int protocol = scalarProtocol == Ascii || scalarProtocol == FusionBinary ? scalarProtocol : _scalarProtocol;
     const int newTransport = qBound(0, transport, 2);
     const int newLocalPort = qBound(1, localPort, 65535);
     const int newRemotePort = qBound(1, remotePort, 65535);
     const int newInterval = qBound(100, requestIntervalMs, 60000);
 
     const bool modeChanged = _mode != newMode;
+    const bool protocolChanged = _scalarProtocol != protocol;
     const bool transportChanged = _transport != newTransport;
     const bool localAddressChanged = _localAddress != localAddress;
     const bool localPortChanged = _localPort != newLocalPort;
@@ -239,6 +287,7 @@ void MagSurveySettings::applyConfiguration(int mode, int transport,
     const bool autoSaveChanged = _autoSave != autoSave;
 
     _mode = newMode;
+    _scalarProtocol = protocol;
     _transport = newTransport;
     _localAddress = localAddress.trimmed();
     _localPort = newLocalPort;
@@ -251,11 +300,13 @@ void MagSurveySettings::applyConfiguration(int mode, int transport,
 
     _settings.beginGroup(QStringLiteral("MagLab/Survey"));
     _settings.setValue(QStringLiteral("mode"), _mode);
+    _settings.setValue(QStringLiteral("scalarProtocol"), _scalarProtocol);
     _settings.setValue(QStringLiteral("transport"), _transport);
     _settings.setValue(QStringLiteral("localAddress"), _localAddress);
     _settings.setValue(QStringLiteral("localPort"), _localPort);
     _settings.setValue(QStringLiteral("remoteAddress"), _remoteAddress);
     _settings.setValue(QStringLiteral("remotePort"), _remotePort);
+    _settings.setValue(QStringLiteral("portsConfigured"), true);
     _settings.setValue(QStringLiteral("requestIntervalMs"), _requestIntervalMs);
     _settings.setValue(QStringLiteral("heartbeatEnabled"), _heartbeatEnabled);
     _settings.setValue(QStringLiteral("autoCollect"), _autoCollect);
@@ -264,6 +315,7 @@ void MagSurveySettings::applyConfiguration(int mode, int transport,
     _settings.sync();
 
     if (modeChanged) emit this->modeChanged();
+    if (protocolChanged) emit scalarProtocolChanged();
     if (transportChanged) emit this->transportChanged();
     if (localAddressChanged) emit this->localAddressChanged();
     if (localPortChanged) emit this->localPortChanged();

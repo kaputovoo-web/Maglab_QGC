@@ -1,14 +1,24 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtWebEngine
 
+import QGC
 import QGroundControl
 import QGroundControl.Controls
 
-/// Optional offline Three.js 3D backend. No AMap dependency. It is created only while the user has
-/// selected AMap in Settings → Maps → 3D Map.
+/// Read-only vehicle view for the offline Three.js backend (map3DMode 3).
 Item {
     id: root
 
+    // A tool drawer can cover the flight page without hiding its item tree.
+    readonly property var hostWindow: Window.window
+    readonly property bool presenting: visible && (!hostWindow || !hostWindow.currentView || hostWindow.currentView === "fly")
+    readonly property string flightTimeText: telemetry.flightTimeText
+    property real toolbarInset: 0
+    property size cameraDockSize: Qt.size(0, 0)
+    property var displayFrame: ({})
+    property bool videoRequested: false
     property bool active: false
     property var planController: null
     property var magneticPoints: []
@@ -21,73 +31,218 @@ Item {
 
     readonly property string pageUrl: {
         var url = "qrc:///amap/offline/index.html"
-        url += "?zoom=" + encodeURIComponent(QGroundControl.flightMapZoom)
-        url += "&heightScale=" + encodeURIComponent(
-                    QGroundControl.settingsManager.viewer3DSettings.amapTerrainScale.rawValue)
-        url += "&terrainOpacity=" + encodeURIComponent(
-                    QGroundControl.settingsManager.viewer3DSettings.amapTerrainOpacity.rawValue)
-        url += "&demVerticalOffset=" + encodeURIComponent(
-                    QGroundControl.settingsManager.viewer3DSettings.amapDemVerticalOffset.rawValue)
-        url += "&terrainMode=" + encodeURIComponent(
-                    QGroundControl.settingsManager.viewer3DSettings.amapTerrainMode.rawValue)
         var videoSettings = QGroundControl.settingsManager.videoSettings
-        url += "&fovVisible=" + encodeURIComponent(videoSettings.cameraFovVisible.rawValue)
+        url += "?fovVisible=" + encodeURIComponent(videoSettings.cameraFovVisible.rawValue)
         url += "&fovVertical=" + encodeURIComponent(videoSettings.cameraFovVertical.rawValue)
         url += "&fovHorizontal=" + encodeURIComponent(videoSettings.cameraFovHorizontal.rawValue)
         url += "&fovOpacity=" + encodeURIComponent(videoSettings.cameraFovOpacity.rawValue)
         return url
     }
 
+    function _sendViewport() {
+        if (presenting && _ready && webLoader.item) {
+            webLoader.item.runJavaScript("window.maglabOffline.viewport(" + JSON.stringify(
+                {top: toolbarInset, dockWidth: cameraDockSize.width, dockHeight: cameraDockSize.height}) + ")")
+        }
+    }
+    onToolbarInsetChanged: _sendViewport()
+    onCameraDockSizeChanged: Qt.callLater(root._sendViewport)
     readonly property var _vehicle: QGroundControl.multiVehicleManager.activeVehicle
 
+    readonly property bool _connected: !!(_vehicle && _vehicle.vehicleLinkManager
+                                         && !_vehicle.vehicleLinkManager.communicationLost)
+    property bool _ready: false
+    property int _pageEpoch: 0
+    onPresentingChanged: {
+        if (!presenting) {
+            videoRequested = false
+        }
+        if (!_ready || !webLoader.item) return
+        webLoader.item.runJavaScript("window.maglabOffline.setActive(" + presenting + ")")
+        if (presenting) {
+            _sendViewport()
+            _pushVehicle()
+            _pushRoute()
+            _pushMagneticPoints()
+        }
+    }
+    property int _session: 0
+    property bool _pending: false
+
+    // Read the existing receiver synchronously at dataUpdated, before the
+    // next datagram replaces its fields. Never attach a probe fix to a UAV ID.
+    property var _samples: []
+    property int _generation: 0
+    property int _surveyMode: SimpleTest.surveyMode
+    on_SurveyModeChanged: _resetSurvey()
+    property bool _batchPending: false
+
+    Connections {
+        target: MagSurveySettings
+        function onMagMapSettingsChanged() { root._sendSurveySettings() }
+    }
+
+    function _sendSurveySettings(error = "") {
+        if (!_ready || !webLoader.item) return
+        const settings = {
+            interpolation: MagSurveySettings.magMapInterpolation,
+            levels: MagSurveySettings.magMapLevels,
+            gridSize: MagSurveySettings.magMapGridSize
+        }
+        webLoader.item.runJavaScript("window.maglabOffline.setSurveySettings(" + JSON.stringify(settings)
+                                     + "," + SimpleTest.saveFlag + "," + SimpleTest.udpListening
+                                     + "," + JSON.stringify(error) + ")")
+    }
+
+    Connections {
+        target: MagTwinSession
+        function onEvidenceChanged() { root._pushEvidence() }
+    }
+    function _pushEvidence() {
+        if (!_ready || !webLoader.item) return
+        const e = MagTwinSession.evidence
+        const packet = {matchesSurvey: !!e.raw && (e.data === e.raw || (e.original === e.raw && e.data === e.corrected)),
+                        image: e.image, corners: e.corners, detections: (e.detections || []).slice(0, 256),
+                        algorithm: e.algorithm, data: e.data?.split(/[\\/]/).pop(),
+                        corrected: e.corrected?.split(/[\\/]/).pop()}
+        webLoader.item.runJavaScript("window.maglabOffline.setEvidence(" + JSON.stringify(packet) + ")")
+    }
+
+    function _surveyResetScript() {
+        const vector = SimpleTest.surveyMode === MagSurveySettings.Vector
+        return "window.maglabOffline.resetSurvey(" + _generation + "," + vector + ")"
+    }
+
+    function _resetSurvey() {
+        ++_generation
+        _samples = []
+        _batchPending = false
+        if (_ready && webLoader.item) {
+            webLoader.item.runJavaScript(_surveyResetScript())
+        }
+    }
+
+    Connections {
+        target: SimpleTest
+        function onUdpStatusChanged() { root._sendSurveySettings() }
+        function onSaveFlagChanged() {
+            if (SimpleTest.saveFlag) {
+                MagTwinSession.beginSurvey(SimpleTest.recordingFile)
+                root._resetSurvey()
+            }
+            root._sendSurveySettings()
+        }
+        function onDataUpdated() {
+            if (!root.active || (!root.presenting && !SimpleTest.saveFlag)) {
+                return
+            }
+            const vector = SimpleTest.surveyMode === MagSurveySettings.Vector
+            if (root._samples.length >= 512) {
+                root._samples.splice(0, 128)
+            }
+            root._samples.push({
+                recorded: SimpleTest.saveFlag,
+                seq: SimpleTest.sampleCount,
+                ms: SimpleTest.lastSampleMs,
+                vector: vector,
+                a: SimpleTest.scalar1,
+                b: SimpleTest.scalar2,
+                fix: SimpleTest.sampleFix,
+                sensorTime: SimpleTest.sensorTime,
+                roll: SimpleTest.roll, pitch: SimpleTest.pitch, yaw: SimpleTest.yaw,
+                axes: vector ? [SimpleTest.fg1x, SimpleTest.fg1y, SimpleTest.fg1z,
+                                SimpleTest.fg2x, SimpleTest.fg2y, SimpleTest.fg2z] : null,
+                lon: SimpleTest.longitude,
+                lat: SimpleTest.latitude,
+                alt: SimpleTest.altitude
+            })
+        }
+    }
+
+    Timer {
+        interval: 100
+        repeat: true
+        running: root._ready && root.active
+        onTriggered: {
+            if (root._batchPending || !root._samples.length || !webLoader.item) {
+                return
+            }
+            const generation = root._generation
+            const batch = root._samples.splice(0, 128)
+            root._batchPending = true
+            webLoader.item.runJavaScript("window.maglabOffline.appendSamples(" + generation + ","
+                                         + JSON.stringify(batch) + ")", function() {
+                if (root && generation === root._generation) {
+                    root._batchPending = false
+                }
+            })
+        }
+    }
+
+    OfflineVehicleTelemetry {
+        id: telemetry
+        vehicle: root._connected ? root._vehicle : null
+    }
+
+    // Coalesce the independent coordinate and attitude Facts into one snapshot.
+    // Keep at most one periodic update in flight when WebEngine is busy.
+    Timer {
+        interval: 50
+        repeat: true
+        running: root._ready && root.presenting && !!root._vehicle
+        onTriggered: if (!root._pending) root._pushVehicle()
+    }
+
     function _pushVehicle() {
-        if (!webLoader.item || !root._vehicle) {
+        if (!presenting || !_ready || !webLoader.item) {
             return
         }
-        var coordinate = root._vehicle.coordinate
-        var heading = root._vehicle.heading ? root._vehicle.heading.rawValue : 0
-        var pitch = root._vehicle.pitch ? root._vehicle.pitch.rawValue : 0
-        var roll = root._vehicle.roll ? root._vehicle.roll.rawValue : 0
-        var altitude = root._vehicle.altitudeAMSL ? root._vehicle.altitudeAMSL.rawValue : coordinate.altitude
-        if (!coordinate || !coordinate.isValid) {
-            root.vehicleAgl = NaN
-            return
+        const v = _vehicle
+        const coord = v ? v.coordinate : null
+        const valid = !!(coord && coord.isValid && _connected && telemetry.vehicle === v && telemetry.poseFresh())
+        const sample = {
+            session: _session,
+            ms: Date.now(), source: telemetry.source(),
+            airframe: telemetry.isQuadPlane() ? "Q3000" : "UAV_Upright",
+            vtolState: telemetry.vtolState(),
+            home: v && v.homePosition.isValid ? [v.homePosition.longitude, v.homePosition.latitude, v.homePosition.altitude] : null,
+            agl: valid && v.altitudeAboveTerr ? v.altitudeAboveTerr.rawValue : null,
+            relative: valid && v.altitudeRelative ? v.altitudeRelative.rawValue : null,
+            speed: valid && v.groundSpeed ? v.groundSpeed.rawValue : null,
+            id: v ? v.id : null,
+            connected: _connected,
+            armed: !!(v && v.armed),
+            flying: !!(v && v.flying),
+            lon: valid ? coord.longitude : null,
+            lat: valid ? coord.latitude : null,
+            alt: valid && v.altitudeAMSL ? v.altitudeAMSL.rawValue : null,
+            heading: valid && v.heading ? v.heading.rawValue : null,
+            pitch: valid && v.pitch ? v.pitch.rawValue : null,
+            roll: valid && v.roll ? v.roll.rawValue : null
         }
-        webLoader.item.runJavaScript(
-            "window.maglabAmap && window.maglabAmap.setVehicleWgs84(" +
-            coordinate.longitude + "," + coordinate.latitude + "," +
-            altitude + "," + heading + "," + pitch + "," + roll + ");")
+        _pending = true
+        webLoader.item.runJavaScript("window.maglabOffline && window.maglabOffline.setTelemetry("
+                                     + JSON.stringify(sample) + ")", function() {
+            if (root && root._session === sample.session) {
+                root._pending = false
+            }
+        })
     }
 
     function _centerVehicle() {
-        if (!webLoader.item || !root._vehicle) {
-            return
+        if (presenting && _ready && webLoader.item) {
+            webLoader.item.runJavaScript("window.maglabOffline && window.maglabOffline.centerVehicle()")
         }
-        var coordinate = root._vehicle.coordinate
-        if (!coordinate || !coordinate.isValid) {
-            return
-        }
-        var heading = root._vehicle.heading ? root._vehicle.heading.rawValue : 0
-        var pitch = root._vehicle.pitch ? root._vehicle.pitch.rawValue : 0
-        var roll = root._vehicle.roll ? root._vehicle.roll.rawValue : 0
-        var altitude = root._vehicle.altitudeAMSL ? root._vehicle.altitudeAMSL.rawValue : coordinate.altitude
-        // Push the current coordinate before centering. This also works when
-        // the map page was reloaded and lastVehicle is still null.
-        webLoader.item.runJavaScript(
-            "window.maglabAmap && window.maglabAmap.setVehicleWgs84(" +
-            coordinate.longitude + "," + coordinate.latitude + "," +
-            altitude + "," + heading + "," + pitch + "," + roll + ");" +
-            "window.maglabAmap && window.maglabAmap.centerVehicle();")
     }
 
     function _setFollowVehicle(enabled) {
-        if (webLoader.item) {
-            webLoader.item.runJavaScript("window.maglabAmap && window.maglabAmap.setFollowVehicle(" + (enabled ? "true" : "false") + ");")
+        if (presenting && _ready && webLoader.item) {
+            webLoader.item.runJavaScript("window.maglabOffline && window.maglabOffline.setFollowVehicle(" + JSON.stringify(enabled) + ")")
         }
     }
 
     function _pushMagneticPoints() {
-        if (!webLoader.item) {
+        if (!presenting || !_ready || !webLoader.item) {
             return
         }
         webLoader.item.runJavaScript(
@@ -96,7 +251,7 @@ Item {
     }
 
     function _pushRoute() {
-        if (!webLoader.item || !root.visualItems) {
+        if (!presenting || !_ready || !webLoader.item) {
             return
         }
         var points = []
@@ -120,7 +275,7 @@ Item {
         }
         // Start the 3D path at Home so a single-waypoint mission still has a
         // visible line and the vehicle can be seen relative to the route.
-        var homeItem = root.visualItems.get(0)
+        var homeItem = root.visualItems && root.visualItems.count ? root.visualItems.get(0) : null
         if (homeItem) {
             appendPoint(homeItem.coordinate,
                         homeItem.amslEntryAlt !== undefined ? homeItem.amslEntryAlt : homeItem.coordinate.altitude,
@@ -128,7 +283,7 @@ Item {
                         homeItem.altitudeFrame,
                         homeItem.altitude ? homeItem.altitude.rawValue : homeItem.amslEntryAlt)
         }
-        for (var i = 1; i < root.visualItems.count; ++i) {
+        for (var i = 1; root.visualItems && i < root.visualItems.count; ++i) {
             var item = root.visualItems.get(i)
             if (!item) {
                 continue
@@ -151,24 +306,18 @@ Item {
                         item.altitudeFrame,
                         item.altitude ? item.altitude.rawValue : item.amslEntryAlt)
         }
-        if (points.length < 2) {
-            return
-        }
         webLoader.item.runJavaScript(
             "window.maglabAmap && window.maglabAmap.setRouteWgs84(" + JSON.stringify(points) + ");")
         _pushCurrentWaypoint()
     }
 
     function _pushCurrentWaypoint() {
-        if (!webLoader.item) {
+        if (!presenting || !_ready || !webLoader.item) {
             return
         }
-        var index = -1
-        if (root._vehicle && root._vehicle.missionItemIndex) {
-            index = root._vehicle.missionItemIndex.rawValue
-        }
+        const index = _vehicle && _vehicle.missionItemIndex ? _vehicle.missionItemIndex.rawValue : -1
         webLoader.item.runJavaScript(
-            "window.maglabAmap && window.maglabAmap.setCurrentWaypoint(" + index + ");")
+            "window.maglabAmap && window.maglabAmap.setCurrentWaypoint(" + (Number.isFinite(index) ? index : -1) + ");")
     }
 
     Connections {
@@ -176,11 +325,7 @@ Item {
         function onCountChanged() { root._pushRoute() }
     }
 
-    onPlanControllerChanged: {
-        _pushRoute()
-        _pushCurrentWaypoint()
-        _pushVehicle()
-    }
+    onPlanControllerChanged: _pushRoute()
 
     onMagneticPointsChanged: _pushMagneticPoints()
 
@@ -192,36 +337,18 @@ Item {
         function onCurrentMissionIndexChanged() { root._pushCurrentWaypoint() }
     }
 
-    Connections {
-        target: root._vehicle
-        function onCoordinateChanged() { root._pushVehicle() }
+    on_VehicleChanged: {
+        ++_session
+        _resetSurvey()
+        vehicleAgl = NaN
+        _pushVehicle()
+        _pushRoute()
     }
 
-    Connections {
-        target: root._vehicle ? root._vehicle.heading : null
-        function onValueChanged() { root._pushVehicle() }
-    }
-
-    Connections {
-        target: root._vehicle ? root._vehicle.pitch : null
-        function onValueChanged() { root._pushVehicle() }
-    }
-
-    Connections {
-        target: root._vehicle ? root._vehicle.roll : null
-        function onValueChanged() { root._pushVehicle() }
-    }
-
-    Connections {
-        target: root._vehicle ? root._vehicle.altitudeAMSL : null
-        function onValueChanged() { root._pushVehicle() }
-    }
-
-    Connections {
-        target: QGroundControl.multiVehicleManager
-        function onActiveVehicleChanged() {
-            root._pushVehicle()
-            root._pushCurrentWaypoint()
+    on_ConnectedChanged: {
+        if (!_connected) {
+            vehicleAgl = NaN
+            _pushVehicle()
         }
     }
 
@@ -241,19 +368,60 @@ Item {
             anchors.fill: parent
             url: root.pageUrl
             settings.webGLEnabled: true
+            // Scene zoom belongs to the Three.js camera only.
+            onZoomFactorChanged: if (Math.abs(zoomFactor - 1) > 0.001) zoomFactor = 1
             onLoadingChanged: function(loadRequest) {
+                const epoch = ++root._pageEpoch
+                root._ready = false
+                root._pending = false
+                root._batchPending = false
+                root.vehicleAgl = NaN
+                root.displayFrame = ({})
                 if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
-                    root.statusText = qsTr("离线 Three.js 3D")
-                    root._pushRoute()
-                    root._pushCurrentWaypoint()
-                    root._pushMagneticPoints()
-                    root._pushVehicle()
-                    root._setFollowVehicle(root.followVehicle)
+                    runJavaScript("!!window.maglabOffline", function(ready) {
+                        if (!root || !ready || root._pageEpoch !== epoch || !webLoader.item) {
+                            return
+                        }
+                        root._ready = true
+                        root._sendViewport()
+                        root.statusText = qsTr("离线 Three.js 3D")
+                        runJavaScript(root._surveyResetScript())
+                        root._sendSurveySettings()
+                        if (SimpleTest.saveFlag) MagTwinSession.beginSurvey(SimpleTest.recordingFile)
+                        root._pushEvidence()
+                        root._pushVehicle()
+                        root._pushRoute()
+                        root._pushMagneticPoints()
+                        runJavaScript("window.maglabOffline.ready();window.maglabOffline.setActive(" + root.presenting + ")")
+                    })
                 } else if (loadRequest.status === WebEngineView.LoadFailedStatus) {
                     root.statusText = qsTr("离线 Three.js 页面加载失败")
                 }
             }
             onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
+                if (message === "MAGTWIN_RECORD:start" || message === "MAGTWIN_RECORD:stop") {
+                    if (!root._ready || !root.presenting ||
+                        !/^qrc:\/+amap\/offline\/MagTwinScene\.js$/.test(sourceID)) return
+                    const start = message.endsWith(":start")
+                    if (start !== SimpleTest.saveFlag) {
+                        if (start) SimpleTest.saveStart()
+                        else SimpleTest.saveStop()
+                    }
+                    root._sendSurveySettings(start !== SimpleTest.saveFlag ? SimpleTest.errorString : "")
+                    return
+                }
+                if (message.startsWith("MAGTWIN_REVIEW:")) {
+                    if (!root._ready || !root.presenting || message.length > 4096 ||
+                        !/^qrc:\/+amap\/offline\/MagTwinReview\.js$/.test(sourceID)) return
+                    try { MagTwinSession.review(JSON.parse(message.slice(15))) }
+                    catch (error) { console.warn("Invalid review", error) }
+                    return
+                }
+                if (message.startsWith("MAGTWIN_HUD:")) {
+                    try { root.displayFrame = JSON.parse(message.slice(12)) }
+                    catch (error) { console.warn("Invalid 3D status", error) }
+                    return
+                }
                 if (message.indexOf("MAGLAB_COORD:") === 0) {
                     var parts = message.substring("MAGLAB_COORD:".length).split(",")
                     if (parts.length === 2) {
@@ -273,7 +441,7 @@ Item {
                     root.metersPerPixel = Number(message.substring("MAGLAB_SCALE:".length))
                     return
                 }
-                console.log("AMap:", level, message, lineNumber, sourceID)
+                console.log("Offline3D:", level, message, lineNumber, sourceID)
             }
         }
     }

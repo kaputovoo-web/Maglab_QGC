@@ -24,6 +24,7 @@ Item {
     }
 
     readonly property bool _is3DMode:       QGCViewer3DManager.displayMode === QGCViewer3DManager.View3D
+    readonly property bool _offlineTwin: _is3DMode && QGroundControl.settingsManager.viewer3DSettings.map3DMode.rawValue === 3
     readonly property bool _keepSceneAlive: QGroundControl.settingsManager.viewer3DSettings.keepSceneAlive.rawValue
 
     // These should only be used by MainRootWindow
@@ -91,6 +92,8 @@ Item {
 
         FlyViewVideo {
             id:         videoControl
+            twinViewport: _root._offlineTwin && !QGroundControl.videoManager.fullScreen &&
+                          pipState.state !== pipState.windowState ? widgetLayer.twinViewport : null
             pipView:    _pipView
         }
 
@@ -99,10 +102,12 @@ Item {
             anchors.left:           parent.left
             anchors.bottom:         parent.bottom
             anchors.margins:        _toolsMargin
+            anchors.bottomMargin:   _toolsMargin
             item1IsFullSettingsKey: "MainFlyWindowIsMap"
             item1:                  mapControl
             item2:                  QGroundControl.videoManager.hasVideo ? videoControl : null
-            show:                   QGroundControl.videoManager.hasVideo && !QGroundControl.videoManager.fullScreen &&
+            show:                   !_offlineTwin &&
+                                        QGroundControl.videoManager.hasVideo && !QGroundControl.videoManager.fullScreen &&
                                         (videoControl.pipState.state === videoControl.pipState.pipState || mapControl.pipState.state === mapControl.pipState.pipState)
             z:                      QGroundControl.zOrderWidgets
 
@@ -112,6 +117,7 @@ Item {
 
         FlyViewWidgetLayer {
             id:                     widgetLayer
+            videoDetached:          videoControl.pipState.state === videoControl.pipState.windowState
             anchors.top:            parent.top
             anchors.bottom:         parent.bottom
             anchors.left:           parent.left
@@ -173,10 +179,17 @@ Item {
 
         Loader {
             id:           viewer3DHudLoader
-            z:            QGroundControl.zOrderWidgets + 1
+            z:            _offlineTwin ? 1.5 : QGroundControl.zOrderWidgets + 1
             anchors.fill: parent
             active:       _is3DMode
-            source:       active ? "qrc:/qml/QGroundControl/Viewer3D/Viewer3DQml/Models3D/Viewer3DHUD.qml" : ""
+            source:       active ? "qrc:/qml/QGroundControl/Viewer3D/Viewer3DQml/Models3D/" +
+                                   (_root._offlineTwin ? "MagTwinHUD.qml" : "Viewer3DHUD.qml") : ""
+            Binding {
+                target: viewer3DHudLoader.item
+                property: "bridge"
+                when: _root._offlineTwin && !!viewer3DHudLoader.item
+                value: viewer3DLoader.item ? viewer3DLoader.item._terrainMapView : null
+            }
             onLoaded: if (item) item.externalAgl = Qt.binding(function() {
                 return viewer3DLoader.item ? viewer3DLoader.item.vehicleAgl : NaN
             })

@@ -29,6 +29,7 @@ class AMCCompensationController : public QObject
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY outputPathChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
     Q_PROPERTY(QVariantMap metrics READ metrics NOTIFY metricsChanged)
+    Q_PROPERTY(QVariantList timeSeries READ timeSeries NOTIFY seriesChanged)
     Q_PROPERTY(QVariantList rawSeries READ rawSeries NOTIFY seriesChanged)
     Q_PROPERTY(QVariantList correctedSeries READ correctedSeries NOTIFY seriesChanged)
     Q_PROPERTY(int sampleCount READ sampleCount NOTIFY seriesChanged)
@@ -59,6 +60,7 @@ public:
 
     QVariantMap metrics() const { return _metrics; }
 
+    QVariantList timeSeries() const { return _timeSeries; }
     QVariantList rawSeries() const { return _rawSeries; }
 
     QVariantList correctedSeries() const { return _correctedSeries; }
@@ -106,6 +108,7 @@ private:
     QString _outputPath;
     QString _errorString;
     QVariantMap _metrics;
+    QVariantList _timeSeries;
     QVariantList _rawSeries;
     QVariantList _correctedSeries;
     int _sampleCount = 0;

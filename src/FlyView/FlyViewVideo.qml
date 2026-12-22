@@ -6,6 +6,7 @@ import QGroundControl.Controls
 Item {
     id: _root
 
+    property Item twinViewport
     property Item pipView
     property Item pipState: videoPipState
 
@@ -42,6 +43,7 @@ Item {
     //-- Video Streaming
     FlightDisplayViewVideo {
         id:             videoStreaming
+        parent:         _root.twinViewport || _root
         anchors.fill:   parent
         useSmallFont:   _root.pipState.state !== _root.pipState.fullState
         visible:        QGroundControl.videoManager.isStreamSource || QGroundControl.videoManager.isUvc

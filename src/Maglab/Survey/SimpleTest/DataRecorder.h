@@ -20,6 +20,7 @@ public:
     Q_INVOKABLE void push(const QString &line);
 
     Q_INVOKABLE bool isRecording() const;
+    QString filePath() const;
 
 private:
     explicit DataRecorder(QObject *parent = nullptr);

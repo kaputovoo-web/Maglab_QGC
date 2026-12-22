@@ -56,6 +56,7 @@ public:
     Q_INVOKABLE void startRecording(const QString &videoFile = QString());
     Q_INVOKABLE void startVideo();
     Q_INVOKABLE void stopRecording();
+    Q_INVOKABLE qint64 recordingStartTime() const { return _recordingStartTime; }
     Q_INVOKABLE void stopVideo();
 
     void init(QQuickWindow *mainWindow);
@@ -93,6 +94,8 @@ signals:
     void isUvcChanged();
     void recordingChanged(bool recording);
     void recordingStarted(const QString &filename);
+    void recordingFinished(const QString &filename);
+    void recordingError(const QString &reason);
     void streamingChanged();
     void uvcVideoSourceIDChanged();
     void videoSizeChanged();
@@ -145,6 +148,8 @@ private:
     QAtomicInteger<bool> _streaming = false;
     QSize _videoSize;
     QString _imageFile;
+    QString _recordingFile;
+    qint64 _recordingStartTime = 0;
     QString _uvcVideoSourceID;
 
 #ifdef QGC_UNITTEST_BUILD

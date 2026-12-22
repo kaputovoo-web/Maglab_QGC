@@ -201,3 +201,9 @@ src/Maglab/Video/RTSPCapture/ffmpeg/lib/
 /src/Maglab/Images/*.psd
 /src/Maglab/Images/白背景HYH.png
 /src/Maglab/Images/透明HYH.png
+
+# Local LibTorch (CPU distribution; do not commit binaries)
+src/Maglab/Compensation/LibTorch/
+
+# YOLO TorchScript exports are machine-specific model artifacts
+src/Maglab/Compensation/Detect/Yolo/*.torchscript

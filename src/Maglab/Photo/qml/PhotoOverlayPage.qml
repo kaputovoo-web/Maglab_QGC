@@ -13,7 +13,7 @@ import QGroundControl.Controls
 /// result off screen.
 Rectangle {
     id: root
-    color: "#F6F9FC"
+    color: "#FFFFFF"
 
     QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
@@ -21,28 +21,69 @@ Rectangle {
     readonly property var videoManager: QGroundControl.videoManager
     readonly property string sessionName: MissionArchiveManager.currentSessionName
     readonly property color _ink: "#102A43"
-    readonly property color _muted: "#627D98"
-    readonly property color _line: "#D9E2EC"
-    readonly property color _teal: "#008C9E"
+    readonly property color _muted: "#536D82"
+    readonly property color _line: "#DDE7EF"
+    readonly property color _teal: "#087B7B"
     readonly property color _soft: "#F1F5F9"
-    readonly property real _gap: ScreenTools.defaultFontPixelWidth * 0.8
-    readonly property real _pad: ScreenTools.defaultFontPixelWidth * 0.9
-    readonly property real _radius: ScreenTools.defaultFontPixelWidth * 0.8
-    readonly property bool _narrow: width < 900
+    readonly property real _gap: 12
+    readonly property real _pad: 14
+    readonly property real _radius: 11
+    readonly property bool _narrow: width < 960
+    property bool showPreview: false
+    property bool twinMode: false
+    property string renderedPhoto: ""
+    property string renderedData: ""
+    property string renderedMap: ""
+    function selectTwinCapture(path, data) {
+        twinMode = true
+        refreshLists()
+        if (!path && !data) return
+        importedPhoto = ""
+        importedMap = ""
+        importedData = ""
+        photoIndex = photoModel.indexOf(path)
+        dataIndex = dataModel.findIndex(row => row.path === data)
+        if (path && photoIndex < 0) importedPhoto = path
+        if (data && dataIndex < 0) importedData = data
+        if (path && path === MagTwinSession.evidence.photo && MagTwinSession.evidence.agl > 0) {
+            aglUserEdited = true
+            overlay.heightAGL = MagTwinSession.evidence.agl
+        } else if (path) {
+            aglUserEdited = true
+            captureStatus = qsTr("请核对离地航高后再生成叠加图")
+        }
+        if (path && !overlay.hasPhotoSidecar(path)) captureStatus = qsTr("请先导入这张照片的位姿")
+        const corrected = MagTwinSession.evidence.corrected
+        if (corrected && data === corrected)
+            mapGenerator.dataMode = MagTwinSession.evidence.algorithm === "AMC" ? "amc" : "itlacnn"
+    }
+    function syncTwin() {
+        if (!overlay.hasPreview || renderedPhoto !== selectedPhoto() || renderedData !== selectedData()
+                || renderedMap !== selectedMap()) {
+            captureStatus = qsTr("请先用当前照片和数据生成叠加图")
+            return
+        }
+        const path = overlay.saveTwinOverlay()
+        if (!path) return
+        MagTwinSession.publish("overlay", {photo: renderedPhoto, data: renderedData, photoData: renderedData,
+            map: renderedMap, overlay: path, channel: mapGenerator.dataMode,
+            corners: [[overlay.geoMinLon, overlay.geoMaxLat], [overlay.geoMaxLon, overlay.geoMaxLat],
+                      [overlay.geoMaxLon, overlay.geoMinLat], [overlay.geoMinLon, overlay.geoMinLat]]})
+        captureStatus = MagTwinSession.errorString || (MagTwinSession.evidence.image
+                        ? qsTr("已同步至 3D 图层") : qsTr("已保存图片，3D 预览加载失败"))
+    }
 
     property var photoModel: []
     property var photoDisplayModel: []
-    property var mapModel: []
     property var dataModel: []
     property int photoIndex: -1
-    property int mapIndex: -1
     property int dataIndex: -1
     property string importedPhoto: ""
     property string importedMap: ""
     property string importedData: ""
     property string importedBundle: ""
     property string captureStatus: ""
-    property bool capturePending: false
+    readonly property bool capturePending: !!snapshot.pending
     property bool aglUserEdited: false
     property string overlayCoordinateText: ""
     property string mapCoordinateText: ""
@@ -63,33 +104,109 @@ Rectangle {
     property bool planningPlanCreated: false
     property bool keepPlanOverlay: false
     property bool rangeSelectionEnabled: false
-    property string manualMinValue: ""
-    property string manualMaxValue: ""
+    property string manualMinValue: MagSurveySettings.photoMagMin
+    property string manualMaxValue: MagSurveySettings.photoMagMax
+    property var yoloRows: []
+    property var yoloOverlayBoxes: []
+    property bool showYoloLayer: true
 
     PhotoOverlayController { id: overlay }
     Handle { id: mapGenerator }
+    YoloDetectionController { id: yoloDetector }
 
-    Component.onCompleted: { refreshLists(); Qt.callLater(applyPhotoAgl) }
+    function syncPhotoCalibration() {
+        overlay.hfov = MagSurveySettings.photoHfov
+        overlay.vfov = MagSurveySettings.photoVfov
+    }
+
+    function refreshYoloRows() {
+        const source = selectedData()
+        const detections = yoloDetector.detections || []
+        if (source === "") {
+            yoloRows = []
+            yoloOverlayBoxes = []
+            return
+        }
+        const rows = []
+        const boxes = []
+        const photo = selectedPhoto()
+        const toPreviewPixel = function(lon, lat) {
+            if (!isFinite(lon) || !isFinite(lat) || photo === "") return null
+            const pixel = overlay.geoToPixel(photo, lon, lat)
+            return pixel.valid ? { x: pixel.x, y: pixel.y } : null
+        }
+        for (let i = 0; i < detections.length; ++i) {
+            const d = detections[i]
+            const lon1 = Number(d.lon1)
+            const lat1 = Number(d.lat1)
+            const lon2 = Number(d.lon2)
+            const lat2 = Number(d.lat2)
+            if (d.centerLon == null || d.centerLat == null) continue
+            const centerLon = Number(d.centerLon)
+            const centerLat = Number(d.centerLat)
+            if (!Number.isFinite(centerLon) || !Number.isFinite(centerLat)
+                    || Math.abs(centerLon) > 180 || Math.abs(centerLat) > 90) continue
+            const firstPixel = toPreviewPixel(lon1, lat1)
+            const secondPixel = toPreviewPixel(lon2, lat1)
+            const thirdPixel = toPreviewPixel(lon2, lat2)
+            const fourthPixel = toPreviewPixel(lon1, lat2)
+            rows.push({
+                index: d.index,
+                label: "#" + String(d.index).padStart(2, "0"),
+                confidence: d.confidence,
+                centerLon: centerLon,
+                centerLat: centerLat,
+                firstLon: lon1,
+                firstLat: lat1,
+                secondLon: lon2,
+                secondLat: lat2
+            })
+            if (firstPixel && secondPixel && thirdPixel && fourthPixel) {
+                boxes.push({
+                    label: rows[rows.length - 1].label,
+                    points: [firstPixel, secondPixel, thirdPixel, fourthPixel]
+                })
+            }
+        }
+        yoloRows = rows
+        yoloOverlayBoxes = boxes
+    }
+    function runYolo() {
+        if (selectedData() === "") {
+            captureStatus = qsTr("请先选择磁测数据")
+            return
+        }
+        yoloDetector.runForData(selectedData())
+    }
+
+    Component.onCompleted: {
+        syncPhotoCalibration()
+        if (yoloDetector.modelPath === "") yoloDetector.modelPath = yoloDetector.suggestedModelPath()
+        refreshLists()
+        Qt.callLater(applyPhotoAgl)
+    }
     onVisibleChanged: if (visible) { refreshLists(); Qt.callLater(applyPhotoAgl) }
-    onPreviewModeChanged: updateSurveyPreview()
+    function resetPlanningSelection() {
+        planningActive = false
+        planningPlanCreated = false
+        rangeSelectionEnabled = false
+        selectedCoordinate = QtPositioning.coordinate()
+        mapCoordinateText = ""
+        overlayCoordinateText = ""
+        updateSurveyPreview()
+    }
+    onPreviewModeChanged: resetPlanningSelection()
+    onImportedMapChanged: if (previewMode === 1) resetPlanningSelection()
+    onPhotoIndexChanged: { yoloDetector.clear(); yoloRows = []; yoloOverlayBoxes = [] }
 
     function refreshLists() {
-        photoModel = MagLabPaths.photoFiles().filter(function(path) {
-            return overlay.hasPhotoSidecar(path)
-        })
-        photoDisplayModel = photoModel.map(function(path) {
-            var parts = String(path).split(/[\\/]/)
-            var file = parts.length > 0 ? parts[parts.length - 1] : path
-            var folder = parts.length > 1 ? parts[parts.length - 2] : ""
-            return { name: folder.length > 0 ? folder + "/" + file : file, path: path }
-        })
-        mapModel = MagLabPaths.magMapFiles().filter(function(path) {
-            return overlay.hasMagSidecar(path)
-        })
+        const previousPhoto = photoModel[photoIndex]
+        const previousData = dataModel[dataIndex]?.path
+        photoDisplayModel = MagLabPaths.imageFiles("photos")
+        photoModel = photoDisplayModel.map(f => f.path)
         dataModel = MagLabPaths.surveyFiles()
-        if (photoIndex < 0 && photoModel.length > 0) photoIndex = 0
-        if (mapIndex < 0 && mapModel.length > 0) mapIndex = 0
-        if (dataIndex < 0 && dataModel.length > 0) dataIndex = 0
+        photoIndex = previousPhoto ? photoModel.indexOf(previousPhoto) : (photoModel.length ? 0 : -1)
+        dataIndex = dataModel.findIndex(f => previousData ? f.path === previousData : f.mode === MagSurveySettings.mode)
     }
 
     function selectedPhoto() {
@@ -179,36 +296,24 @@ Rectangle {
         }
     }
 
-    function capturePhoto() {
-        if (!videoManager.hasVideo || capturePending) return
-        const vehicle = QGroundControl.multiVehicleManager.activeVehicle
-        if (!vehicle || !vehicle.coordinate || !vehicle.coordinate.isValid) {
-            captureStatus = qsTr("未连接无人机或无人机定位无效，无法记录照片位姿")
-            return
+    MagLabCapture {
+        id: snapshot
+        twinMode: root.twinMode
+        onNotify: text => root.captureStatus = text
+        onSaved: (path, located, agl) => {
+            root.refreshLists()
+            root.importedPhoto = ""
+            root.photoIndex = root.photoModel.indexOf(path)
+            root.importedMap = ""
+            if (!located) {
+                root.importedPhoto = path
+                root.captureStatus = qsTr("照片已保存，请导入位姿后再叠加")
+                return
+            }
+            root.aglUserEdited = true
+            if (agl > 0) overlay.heightAGL = agl
+            else root.captureStatus = qsTr("照片已保存，请核对离地航高")
         }
-        capturePending = true
-        captureStatus = qsTr("正在拍摄照片…")
-        captureTimer.restart()
-        const stamp = Qt.formatDateTime(new Date(), "HHmmss_zzz")
-        const path = MagLabPaths.photoDir() + "/" + sessionName + "_photo_" + stamp + ".jpg"
-        const altitude = vehicle.altitudeAMSL && isFinite(vehicle.altitudeAMSL.rawValue)
-                       ? vehicle.altitudeAMSL.rawValue
-                       : vehicle.coordinate.altitude
-        const sidecar = overlay.writeSidecar(path,
-                                             vehicle.coordinate.longitude,
-                                             vehicle.coordinate.latitude,
-                                             altitude,
-                                             vehicle.roll.rawValue,
-                                             vehicle.pitch.rawValue,
-                                             vehicle.heading.rawValue)
-        if (!sidecar) {
-            capturePending = false
-            captureTimer.stop()
-            captureStatus = qsTr("位姿记录失败，未开始截图")
-            return
-        }
-        captureStatus = qsTr("正在从 RTSP 视频流截图…")
-        videoManager.grabImage(path)
     }
 
     function _rectanglePolygon(center, width, height) {
@@ -233,8 +338,8 @@ Rectangle {
 
     function _setClickedCoordinate(geo, text) {
         if (geo && geo.valid) {
-            selectedCoordinate = QtPositioning.coordinate(geo.lat, geo.lon)
             updateSurveyPreview()
+            selectedCoordinate = QtPositioning.coordinate(geo.lat, geo.lon)
             return true
         }
         selectedCoordinate = QtPositioning.coordinate()
@@ -310,8 +415,12 @@ Rectangle {
         var lonSum = 0
         var latSum = 0
         for (var i = 0; i < points.length; ++i) {
-            const geo = overlay.pixelToGeo(selectedPhoto(), points[i].x, points[i].y)
-            if (!geo.valid) {
+            const geo = previewMode === 1
+                    ? overlay.mapPixelToGeo(selectedMap(), points[i].x, points[i].y)
+                    : overlay.pixelToGeo(selectedPhoto(), points[i].x, points[i].y)
+            if (!geo.valid || !QtPositioning.coordinate(geo.lat, geo.lon).isValid) {
+                selectedCoordinate = QtPositioning.coordinate()
+                updateSurveyPreview()
                 captureStatus = qsTr("框选区域不在有效经纬度范围内")
                 return
             }
@@ -324,14 +433,18 @@ Rectangle {
         // through a geodesic rectangle, which was causing the box to jump.
         surveyImagePolygon = points.slice(0)
         surveyGeoPolygon = geoPoints
-        selectedCoordinate = QtPositioning.coordinate(latSum / geoPoints.length,
-                                                      lonSum / geoPoints.length)
         surveyWidth = Math.max(1, geoPoints[0].distanceTo(geoPoints[1]))
         surveyHeight = Math.max(1, geoPoints[1].distanceTo(geoPoints[2]))
+        // A committed polygon issues exactly one planning request. Do not
+        // also dispatch the live point-following handler for this center.
+        committingPolygon = true
+        selectedCoordinate = QtPositioning.coordinate(latSum / geoPoints.length, lonSum / geoPoints.length)
+        committingPolygon = false
         root.planningPlanCreated = true
         requestSurveyPlan()
     }
 
+    property bool committingPolygon: false
     function requestSurveyPlan() {
         if (!planningEnabled) {
             captureStatus = qsTr("请先开启航点规划，避免误触")
@@ -359,7 +472,7 @@ Rectangle {
 
 
     onSelectedCoordinateChanged: {
-        if (root.planningEnabled && root.planningActive &&
+        if (!root.committingPolygon && root.planningEnabled && root.planningActive &&
                 selectedCoordinate && selectedCoordinate.isValid) {
             const windowRef = (typeof mainWindow !== "undefined" && mainWindow)
                             ? mainWindow
@@ -376,61 +489,38 @@ Rectangle {
     }
 
     Connections {
-        target: videoManager
-        function onScreenshotComplete(success, filename) {
-            // Some pipelines (thermal + visible, or a late failure from a
-            // second receiver) report false after the image has already been
-            // written. Treat an existing file as success and finish once.
-            const fileExists = filename && overlay.photoFileExists(filename)
-            if (!success && !fileExists) {
-                if (capturePending) {
-                    capturePending = false
-                    captureTimer.stop()
-                    captureStatus = qsTr("截图失败，请检查视频流")
-                }
-                return
-            }
-            if (!capturePending && !fileExists) return
-            capturePending = false
-            captureTimer.stop()
-            captureStatus = qsTr("照片已保存：%1").arg(filename)
-            refreshLists()
-            for (var i = 0; i < photoModel.length; ++i) {
-                if (photoModel[i] === filename ||
-                        String(photoModel[i]).endsWith("/" + filename) ||
-                        String(photoModel[i]).endsWith("\\" + filename)) {
-                    photoIndex = i
-                    break
-                }
-            }
-            applyPhotoAgl()
-        }
-    }
-
-    Timer {
-        id: captureTimer
-        interval: 5000
-        repeat: false
-        onTriggered: {
-            if (capturePending) {
-                capturePending = false
-                captureStatus = qsTr("拍摄超时，未收到截图完成通知")
-            }
-        }
-    }
-    Connections {
         target: overlay
-        function onFinished(success) { if (success) refreshLists() }
+        function onBusyChanged() {
+            if (overlay.busy) {
+                root.renderedPhoto = root.selectedPhoto()
+                root.renderedData = root.selectedData()
+                root.renderedMap = root.selectedMap()
+            }
+        }
+        function onFinished(success) {
+            if (success) {
+                refreshLists()
+                refreshYoloRows()
+            }
+        }
     }
     Connections {
         target: mapGenerator
         function onGenerationFinished() {
             if (mapGenerator.magmapFilePath === "") return
+            if (mapGenerator.magmapPath !== root.selectedData()) {
+                root.captureStatus = qsTr("磁测文件已切换，请重新生成")
+                return
+            }
             importedMap = mapGenerator.magmapFilePath
             mapSourceMode = 1
             captureStatus = qsTr("磁图已生成，正在叠加…")
+            const minSetting = parseFloat(MagSurveySettings.photoMagMin)
+            const maxSetting = parseFloat(MagSurveySettings.photoMagMax)
+            const hasRange = isFinite(minSetting) && isFinite(maxSetting) && maxSetting > minSetting
             overlay.generate(selectedPhoto(), mapGenerator.magmapFilePath,
-                             mapGenerator.mapMinValue, mapGenerator.mapMaxValue,
+                             hasRange ? minSetting : mapGenerator.mapMinValue,
+                             hasRange ? maxSetting : mapGenerator.mapMaxValue,
                              selectedData())
         }
         function onErrorStringChanged() {
@@ -477,261 +567,336 @@ Rectangle {
             spacing: root._gap
         }
     }
-    component SectionTitle: ColumnLayout {
-        property string title
-        property string hint: ""
-        Layout.fillWidth: true
-        spacing: 2
-        QGCLabel { text: title; color: root._ink; font.bold: true; font.pointSize: ScreenTools.mediumFontPointSize }
-        QGCLabel {
-            Layout.fillWidth: true
-            visible: hint.length > 0
-            text: hint
-            color: root._muted
-            wrapMode: Text.WordWrap
-            font.pointSize: ScreenTools.smallFontPointSize
+    Connections {
+        target: MagSurveySettings
+        function onPhotoOverlaySettingsChanged() {
+            root.syncPhotoCalibration()
+            root.refreshYoloRows()
         }
     }
-    component FieldLabel: QGCLabel {
-        color: root._muted
-        font.pointSize: ScreenTools.smallFontPointSize
+
+    Connections {
+        target: yoloDetector
+        function onDetectionsChanged() { root.refreshYoloRows() }
+        function onFinished(success) {
+            if (success && root.twinMode && yoloDetector.dataPath === root.selectedData()) {
+                MagTwinSession.publish("detection", {data: root.selectedData(), detections: root.yoloRows})
+                root.captureStatus = qsTr("已同步 %1 个候选点至 3D，等待人工判读").arg(root.yoloRows.length)
+            }
+        }
+        function onErrorStringChanged() {
+            if (yoloDetector.errorString.length > 0) captureStatus = yoloDetector.errorString
+        }
     }
+
+    component SectionTitle: MagUi.SectionLabel {}
+    component FieldLabel: MagUi.FieldLabel {}
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root._pad
         spacing: root._gap
-
-        // Header: one clear action strip.
-        Card {
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.width < 760 ? 1 : 2
+            rowSpacing: 4
             RowLayout {
                 Layout.fillWidth: true
-                spacing: root._gap
-                Rectangle { width: 8; height: 8; radius: 4; color: videoManager.hasVideo ? "#1E9E6A" : "#B7791F" }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 1
-                    QGCLabel { text: qsTr("照片与磁图叠加"); color: root._ink; font.bold: true; font.pointSize: ScreenTools.largeFontPointSize }
-                    QGCLabel {
-                        Layout.fillWidth: true
-                        text: captureStatus.length > 0 ? captureStatus : qsTr("导入照片或任务包，自动关联位姿、航磁和磁图，然后生成带经纬度与色棒的叠加结果。")
-                        color: root._muted
-                        wrapMode: Text.WordWrap
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.88
-                    }
+                spacing: 8
+                Rectangle {
+                    implicitWidth: 8; implicitHeight: 8; radius: 4
+                    color: videoManager.decoding ? "#1E9E6A" : "#B7791F"
                 }
-                QGCButton {
+                MagUi.Action {
                     text: capturePending ? qsTr("拍摄中…") : qsTr("拍摄照片")
                     primary: true
-                    enabled: videoManager.hasVideo && !overlay.busy && !capturePending
-                    onClicked: capturePhoto()
+                    enabled: videoManager.decoding && !overlay.busy && !capturePending
+                    onClicked: snapshot.capture()
                 }
-                QGCButton { text: qsTr("导入任务包"); onClicked: bundleDialog.openForLoad() }
-                QGCButton { text: qsTr("刷新"); onClicked: refreshLists() }
-                RowLayout {
-                    spacing: 5
-                    QGCLabel { text: qsTr("航点规划"); color: root._muted }
-                    Switch {
-                        checked: root.planningEnabled
-                        onToggled: {
-                            root.planningEnabled = checked
-                            if (!checked) {
-                                root.planningActive = false
-                                root.planningPlanCreated = false
-                                root.rangeSelectionEnabled = false
-                                previewView.regionSelectionActive = false
-                            }
+                MagUi.Action { text: qsTr("导入任务包"); onClicked: bundleDialog.openForLoad() }
+                MagUi.Action { text: qsTr("刷新"); onClicked: refreshLists() }
+                Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                spacing: 5
+                FieldLabel { text: qsTr("航点规划"); color: root._muted }
+                MagUi.Toggle {
+                    checked: root.planningEnabled
+                    onToggled: {
+                        root.planningEnabled = checked
+                        if (!checked) {
+                            root.planningActive = false
+                            root.planningPlanCreated = false
+                            root.rangeSelectionEnabled = false
                             previewView.regionSelectionActive = false
-                            captureStatus = checked
-                                    ? qsTr("航点规划已开启：可打开规划扫测")
-                                    : qsTr("航点规划已关闭")
                         }
+                        previewView.regionSelectionActive = false
+                        captureStatus = checked
+                                ? qsTr("航点规划已开启：可打开规划扫测")
+                                : qsTr("航点规划已关闭")
                     }
-                    QGCCheckBox {
-                        text: qsTr("上传后保留范围")
-                        checked: root.keepPlanOverlay
-                        onClicked: root.keepPlanOverlay = checked
-                    }
+                }
+                MagUi.Check {
+                    text: qsTr("上传后保留范围")
+                    checked: root.keepPlanOverlay
+                    onClicked: root.keepPlanOverlay = checked
                 }
             }
         }
-
-        GridLayout {
+        QGCLabel {
+            visible: root.captureStatus.length > 0
+            Layout.fillWidth: true
+            text: root.captureStatus
+            wrapMode: Text.WrapAnywhere
+            color: root._muted
+            font.pixelSize: 13
+            ToolTip.visible: statusHover.hovered
+            ToolTip.text: text
+            HoverHandler { id: statusHover }
+        }
+        RowLayout {
+            visible: root._narrow
+            MagUi.Action { text: qsTr("参数"); primary: !root.showPreview; onClicked: root.showPreview = false }
+            MagUi.Action { text: qsTr("预览"); primary: root.showPreview; onClicked: root.showPreview = true }
+        }
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            columns: root._narrow ? 1 : 2
-            columnSpacing: root._gap
-            rowSpacing: root._gap
-
-            ColumnLayout {
-                Layout.fillWidth: true
+            spacing: root._gap
+            Flickable {
+                visible: !root._narrow || !root.showPreview
+                Layout.fillWidth: root._narrow
+                Layout.preferredWidth: root._narrow ? -1 : Math.min(410, root.width * 0.37)
                 Layout.fillHeight: true
-                Layout.preferredWidth: root._narrow ? -1 : 330
-                Layout.maximumWidth: root._narrow ? Number.POSITIVE_INFINITY : 380
-                spacing: root._gap
-
-                Card {
-                    SectionTitle { title: qsTr("数据来源"); hint: qsTr("自动匹配同任务文件；也可以手动选择。") }
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: root._gap
-                        rowSpacing: root._gap * 0.45
-                        FieldLabel { text: qsTr("照片") }
-                        QGCComboBox {
+                contentHeight: controls.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                ColumnLayout {
+                    id: controls
+                    width: parent.width - 8
+                    spacing: root._gap
+                    Card {
+                        SectionTitle { text: qsTr("数据来源") }
+                        GridLayout {
                             Layout.fillWidth: true
-                            model: photoDisplayModel
-                            textRole: "name"
-                            currentIndex: photoIndex
-                            onActivated: (index) => {
-                                importedPhoto = ""
-                                photoIndex = index
-                                applyPhotoAgl()
+                            columns: 2
+                            columnSpacing: root._gap
+                            rowSpacing: root._gap * 0.45
+                            FieldLabel { text: qsTr("照片") }
+                            MagFilePicker {
+                                Layout.fillWidth: true
+                                title: qsTr("选择照片")
+                                images: true
+                                model: root.photoDisplayModel
+                                externalPath: root.importedPhoto
+                                onRefreshRequested: root.refreshLists()
+                                currentIndex: photoIndex
+                                onActivated: (index) => {
+                                    importedPhoto = ""
+                                    photoIndex = index
+                                    if (!overlay.hasPhotoSidecar(selectedPhoto())) captureStatus = qsTr("缺少位姿，请导入位姿")
+                                    else applyPhotoAgl()
+                                }
                             }
-                        }
-                        FieldLabel { text: qsTr("磁测数据") }
-                        QGCComboBox {
-                            Layout.fillWidth: true
-                            model: dataModel
-                            textRole: "name"
-                            currentIndex: dataIndex
-                            onActivated: (index) => {
-                                importedData = ""
-                                dataIndex = index
-                                root.mapSourceMode = 1
-                                root.importedMap = ""
-                            }
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: root._gap
-                        QGCButton { Layout.fillWidth: true; text: qsTr("一键匹配并生成"); primary: true; enabled: !overlay.busy && selectedPhoto() !== ""; onClicked: oneClickGenerate() }
-                        QGCButton { text: qsTr("导入照片"); onClicked: photoDialog.openForLoad() }
-                        QGCButton { text: qsTr("导入位姿"); onClicked: poseDialog.openForLoad() }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: root._gap * 0.6
-                        QGCLabel { text: qsTr("数据类型"); color: root._muted }
-                        QGCComboBox {
-                            Layout.fillWidth: true
-                            model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC")]
-                            currentIndex: mapGenerator.dataMode === "pump1" ? 0 :
-                                          mapGenerator.dataMode === "pump2" ? 1 :
-                                          mapGenerator.dataMode === "compensated" || mapGenerator.dataMode === "amc" ? 3 : 2
-                            onActivated: (index) => {
-                                mapGenerator.dataMode = index === 0 ? "pump1" :
-                                                        index === 1 ? "pump2" :
-                                                        index === 3 ? "amc" : "difference"
-                            }
-                        }
-                    }
-                    QGCButton {
-                        Layout.fillWidth: true
-                        text: mapGenerator.busy ? qsTr("正在生成磁图…") : qsTr("从磁测数据生成磁图并叠加")
-                        enabled: !overlay.busy && !mapGenerator.busy && selectedPhoto() !== "" && selectedData() !== ""
-                        onClicked: generateFromData()
-                    }
-                    QGCLabel {
-                        Layout.fillWidth: true
-                        text: qsTr("照片：%1").arg(MagLabPaths.photoDir())
-                        color: root._muted; elide: Text.ElideMiddle
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.8
-                    }
-                }
-
-                Card {
-                    SectionTitle { title: qsTr("相机与投影"); hint: qsTr("按实际相机和安装角度校准。") }
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: root._gap
-                        rowSpacing: root._gap * 0.5
-                        FieldLabel { text: qsTr("水平 FOV (°)") }
-                        QGCTextField {
-                            Layout.fillWidth: true; text: overlay.hfov.toFixed(2)
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: overlay.hfov = Math.max(1, Math.min(179, parseFloat(text) || 71.9))
-                        }
-                        FieldLabel { text: qsTr("垂直 FOV (°)") }
-                        QGCTextField {
-                            Layout.fillWidth: true; text: overlay.vfov.toFixed(2)
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: overlay.vfov = Math.max(1, Math.min(179, parseFloat(text) || 49.3))
-                        }
-                        FieldLabel { text: qsTr("离地航高 AGL (m)") }
-                        QGCTextField {
-                            Layout.fillWidth: true; text: overlay.heightAGL.toFixed(2)
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: {
-                                aglUserEdited = true
-                                overlay.heightAGL = Math.max(0.1, parseFloat(text) || 15)
-                            }
-                        }
-                        QGCButton {
-                            Layout.columnSpan: 2
-                            Layout.fillWidth: true
-                            text: qsTr("从照片高程读取 AGL")
-                            enabled: selectedPhoto() !== ""
-                            onClicked: {
-                                aglUserEdited = false
-                                applyPhotoAgl()
-                            }
-                        }
-                        QGCButton {
-                            Layout.columnSpan: 2
-                            Layout.fillWidth: true
-                            text: qsTr("从航磁数据读取 AGL")
-                            enabled: selectedData() !== ""
-                            onClicked: {
-                                const value = overlay.readSurveyAgl(selectedData())
-                                if (isFinite(value) && value > 0) {
-                                    overlay.heightAGL = value
-                                    captureStatus = qsTr("已从航磁数据读取 AGL：%1 m").arg(value.toFixed(2))
-                                } else {
-                                    captureStatus = qsTr("航磁数据中未找到 AGL 字段，请手动输入")
+                            FieldLabel { text: qsTr("磁测数据") }
+                            MagFilePicker {
+                                Layout.fillWidth: true
+                                model: root.dataModel
+                                externalPath: root.importedData
+                                onRefreshRequested: root.refreshLists()
+                                currentIndex: dataIndex
+                                onActivated: (index) => {
+                                    importedData = ""
+                                    dataIndex = index
+                                    root.mapSourceMode = 1
+                                    root.importedMap = ""
+                                    yoloDetector.clear()
+                                    root.yoloRows = []
+                                    root.yoloOverlayBoxes = []
                                 }
                             }
                         }
-                        FieldLabel { text: qsTr("相机偏航修正 (°)") }
-                        QGCTextField {
-                            Layout.fillWidth: true; text: overlay.yawOffset.toFixed(2)
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: overlay.yawOffset = parseFloat(text) || 0
-                        }
-                        FieldLabel { text: qsTr("磁图透明度") }
-                        Slider {
-                            Layout.fillWidth: true; from: 0.1; to: 0.9; stepSize: 0.05
-                            value: overlay.transparency
-                            onValueChanged: overlay.transparency = value
-                        }
-                        FieldLabel { text: qsTr("B 最小值 (nT)") }
-                        QGCTextField {
+                        RowLayout {
                             Layout.fillWidth: true
-                            placeholderText: qsTr("自动读取磁图")
-                            text: manualMinValue
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: manualMinValue = text
+                            spacing: root._gap
+                            MagUi.Action { Layout.fillWidth: true; text: qsTr("匹配生成"); primary: true; enabled: !overlay.busy && selectedPhoto() !== ""; onClicked: oneClickGenerate() }
+                            MagUi.Action { text: qsTr("导入照片"); onClicked: photoDialog.openForLoad() }
+                            MagUi.Action { text: qsTr("导入位姿"); onClicked: poseDialog.openForLoad() }
                         }
-                        FieldLabel { text: qsTr("B 最大值 (nT)") }
-                        QGCTextField {
+                        RowLayout {
                             Layout.fillWidth: true
-                            placeholderText: qsTr("自动读取磁图")
-                            text: manualMaxValue
-                            inputMethodHints: Qt.ImhFormattedNumbersOnly
-                            onEditingFinished: manualMaxValue = text
+                            spacing: root._gap * 0.6
+                            FieldLabel { text: qsTr("数据类型"); color: root._muted }
+                            MagUi.Choice {
+                                Layout.fillWidth: true
+                                model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC"), qsTr("ITL-ACNN")]
+                                currentIndex: mapGenerator.dataMode === "pump1" ? 0 :
+                                              mapGenerator.dataMode === "pump2" ? 1 :
+                                              mapGenerator.dataMode === "compensated" || mapGenerator.dataMode === "amc" ? 3 :
+                                              mapGenerator.dataMode === "itlacnn" ? 4 : 2
+                                onActivated: (index) => {
+                                    mapGenerator.dataMode = index === 0 ? "pump1" :
+                                                            index === 1 ? "pump2" :
+                                                            index === 3 ? "amc" :
+                                                            index === 4 ? "itlacnn" : "difference"
+                                }
+                            }
+                        }
+                        MagUi.Action {
+                            Layout.fillWidth: true
+                            text: mapGenerator.busy ? qsTr("正在生成磁图…") : qsTr("生成磁图并叠加")
+                            enabled: !overlay.busy && !mapGenerator.busy && selectedPhoto() !== "" && selectedData() !== ""
+                            onClicked: generateFromData()
+                        }
+                    }
+
+                    Card {
+                        SectionTitle { text: qsTr("相机与投影") }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: root._gap
+                            rowSpacing: root._gap * 0.5
+                            FieldLabel { text: qsTr("离地航高 AGL (m)") }
+                            MagUi.Field {
+                                Layout.fillWidth: true; text: overlay.heightAGL.toFixed(2)
+                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                onEditingFinished: {
+                                    aglUserEdited = true
+                                    overlay.heightAGL = Math.max(0.1, parseFloat(text) || 15)
+                                }
+                            }
+                            MagUi.Action {
+                                Layout.fillWidth: true
+                                text: qsTr("照片读取 AGL")
+                                enabled: selectedPhoto() !== ""
+                                onClicked: {
+                                    aglUserEdited = false
+                                    applyPhotoAgl()
+                                }
+                            }
+                            MagUi.Action {
+                                Layout.fillWidth: true
+                                text: qsTr("航磁读取 AGL")
+                                enabled: selectedData() !== ""
+                                onClicked: {
+                                    const value = overlay.readSurveyAgl(selectedData())
+                                    if (isFinite(value) && value > 0) {
+                                        overlay.heightAGL = value
+                                        captureStatus = qsTr("已航磁读取 AGL：%1 m").arg(value.toFixed(2))
+                                    } else {
+                                        captureStatus = qsTr("航磁数据中未找到 AGL 字段，请手动输入")
+                                    }
+                                }
+                            }
+                            FieldLabel { text: qsTr("相机偏航修正 (°)") }
+                            MagUi.Field {
+                                Layout.fillWidth: true; text: overlay.yawOffset.toFixed(2)
+                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                onEditingFinished: overlay.yawOffset = parseFloat(text) || 0
+                            }
+                            FieldLabel { text: qsTr("磁图透明度") }
+                            Slider {
+                                Layout.fillWidth: true; from: 0.1; to: 0.9; stepSize: 0.05
+                                value: overlay.transparency
+                                onValueChanged: overlay.transparency = value
+                            }
+                        }
+                    }
+
+                    Card {
+                        SectionTitle { text: qsTr("YOLO 目标检测") }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: root._gap * 0.6
+                            FieldLabel { text: qsTr("置信度"); color: root._muted }
+                            MagUi.Field {
+                                Layout.preferredWidth: 55
+                                text: yoloDetector.confidence.toFixed(2)
+                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                onEditingFinished: yoloDetector.confidence = Math.max(0.01, Math.min(0.99, parseFloat(text) || 0.50))
+                            }
+                            FieldLabel { text: qsTr("IoU"); color: root._muted }
+                            MagUi.Field {
+                                Layout.preferredWidth: 55
+                                text: yoloDetector.iouThreshold.toFixed(2)
+                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                onEditingFinished: yoloDetector.iouThreshold = Math.max(0.01, Math.min(0.99, parseFloat(text) || 0.20))
+                            }
+                            MagUi.Action {
+                                Layout.fillWidth: true
+                                text: yoloDetector.busy ? qsTr("检测中…") : qsTr("检测")
+                                primary: true
+                                enabled: !yoloDetector.busy && yoloDetector.libtorchAvailable &&
+                                         selectedData() !== "" && yoloDetector.modelPath !== ""
+                                onClicked: root.runYolo()
+                            }
+                        }
+                        MagUi.Check {
+                            Layout.fillWidth: true
+                            text: qsTr("显示检测框")
+                            checked: root.showYoloLayer
+                            onClicked: root.showYoloLayer = checked
+                        }
+                        FieldLabel {
+                            Layout.fillWidth: true
+                            visible: yoloDetector.errorString.length > 0
+                            text: yoloDetector.errorString
+                            color: "#C53030"
+                            wrapMode: Text.WordWrap
+                        }
+                        FieldLabel {
+                            Layout.fillWidth: true
+                            visible: !yoloDetector.libtorchAvailable
+                            text: qsTr("当前构建未启用 LibTorch，无法运行 YOLO。")
+                            color: "#C53030"
+                            wrapMode: Text.WordWrap
+                        }
+                        Repeater {
+                            model: root.yoloRows
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                FieldLabel {
+                                    text: modelData.label
+                                    color: root._ink
+                                    font.bold: true
+                                }
+                                FieldLabel {
+                                    Layout.fillWidth: true
+                                    text: isFinite(modelData.centerLon) && isFinite(modelData.centerLat)
+                                          ? qsTr("中心：%1, %2")
+                                            .arg(Number(modelData.centerLon).toFixed(6))
+                                            .arg(Number(modelData.centerLat).toFixed(6))
+                                          : qsTr("中心：无法反投影")
+                                    color: root._teal
+                                    wrapMode: Text.WordWrap
+                                }
+                                FieldLabel {
+                                    Layout.fillWidth: true
+                                    text: isFinite(modelData.firstLon) && isFinite(modelData.secondLon)
+                                          ? qsTr("%1 %2 %3 %4 %5 %6")
+                                            .arg(modelData.index)
+                                            .arg(Number(modelData.confidence).toFixed(2))
+                                            .arg(Number(modelData.firstLon).toFixed(6))
+                                            .arg(Number(modelData.firstLat).toFixed(6))
+                                            .arg(Number(modelData.secondLon).toFixed(6))
+                                            .arg(Number(modelData.secondLat).toFixed(6))
+                                          : qsTr("无法反投影")
+                                    color: root._muted
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
                         }
                     }
                 }
             }
 
             Card {
+                visible: !root._narrow || root.showPreview
                 fillContent: true
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: root._narrow ? 360 : 600
-                Layout.preferredHeight: root._narrow ? 0 : Math.max(600, root.height - 155)
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -739,87 +904,33 @@ Rectangle {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        QGCButton { text: qsTr("叠加结果"); primary: previewMode === 0; onClicked: previewMode = 0 }
-                        QGCButton { text: qsTr("磁图"); primary: previewMode === 1; onClicked: previewMode = 1 }
+                        MagUi.Action { text: qsTr("叠加结果"); primary: previewMode === 0; onClicked: previewMode = 0 }
+                        MagUi.Action { text: qsTr("磁图"); primary: previewMode === 1; onClicked: previewMode = 1 }
                         Item { Layout.fillWidth: true }
 
-                        QGCButton {
+                        MagUi.Action {
                             text: qsTr("复原")
                             onClicked: previewView.resetView()
                             ToolTip.visible: hovered && !ScreenTools.isMobile
                             ToolTip.text: qsTr("恢复完整照片显示")
                         }
                         Slider {
-                            Layout.preferredWidth: 150
+                            Layout.preferredWidth: 120
+                            visible: previewView.width > 570
                             from: previewView.minZoom
                             to: previewView.fitZoom * previewView.maxZoomFactor
                             value: previewView.zoom
                             onMoved: previewView.zoom = value
                         }
-                        QGCLabel {
+                        FieldLabel {
+                            visible: previewView.width > 570
                             text: Math.round(previewView.zoom / Math.max(0.0001, previewView.fitZoom) * 100) + "%"
                             color: root._muted
-                            font.family: "Times New Roman"
+                            font.family: ScreenTools.normalFontFamily
                             font.bold: true
                         }
-                        Button {
-                            id: resetPreviewButton
-                            visible: false
-                            width: 40
-                            height: 40
-                            padding: 0
-                            scale: hovered ? 1.06 : 1.0
-                            hoverEnabled: !ScreenTools.isMobile
-                            onClicked: previewView.resetView()
-                            ToolTip.visible: hovered && !ScreenTools.isMobile
-                            ToolTip.text: qsTr("重置缩放")
-                            ToolTip.delay: 500
-
-                            background: Item {
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: width / 2
-                                    gradient: Gradient {
-                                        GradientStop { position: 0.0; color: "#FFFFFF" }
-                                        GradientStop { position: 0.45; color: "#EAF5F7" }
-                                        GradientStop { position: 1.0; color: "#B7D5DB" }
-                                    }
-                                    border.width: 1
-                                    border.color: "#9FC3CA"
-                                }
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.top: parent.top
-                                    anchors.leftMargin: parent.width * 0.20
-                                    anchors.topMargin: parent.height * 0.14
-                                    width: parent.width * 0.34
-                                    height: parent.height * 0.26
-                                    radius: width / 2
-                                    color: "#FFFFFF"
-                                    opacity: 0.78
-                                }
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    anchors.margins: 3
-                                    height: parent.height * 0.25
-                                    radius: width / 2
-                                    color: "#4C8C98"
-                                    opacity: 0.10
-                                }
-                            }
-                            contentItem: QGCColoredImage {
-                                source: "/InstrumentValueIcons/reload.svg"
-                                color: "#31506B"
-                                fillMode: Image.PreserveAspectFit
-                                width: 20
-                                height: 20
-                                anchors.centerIn: parent
-                            }
-                        }
-                        QGCButton {
-                            text: qsTr("保存叠加图")
+                        MagUi.Action {
+                            text: previewView.width < 440 ? qsTr("保存") : qsTr("保存叠加图")
                             primary: true
                             enabled: overlay.hasPreview && !overlay.busy
                             onClicked: {
@@ -840,24 +951,31 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: root._gap * 0.8
-                        QGCLabel { text: qsTr("显示图层"); color: root._muted }
-                        QGCCheckBox {
+                        MagUi.Action {
+                            visible: root.twinMode
+                            text: qsTr("同步至 3D")
+                            enabled: overlay.hasPreview && !overlay.busy && !mapGenerator.busy
+                            primary: true
+                            onClicked: root.syncTwin()
+                        }
+                        FieldLabel { visible: !root.twinMode && previewView.width > 500; text: qsTr("显示图层"); color: root._muted }
+                        MagUi.Check {
                             text: qsTr("照片")
                             checked: overlay.showPhoto
                             onClicked: overlay.showPhoto = checked
                         }
-                        QGCCheckBox {
+                        MagUi.Check {
                             text: qsTr("磁图")
                             checked: overlay.showMap
                             onClicked: overlay.showMap = checked
                         }
-                        QGCCheckBox {
+                        MagUi.Check {
                             text: qsTr("轨迹")
                             checked: overlay.showTrajectory
                             onClicked: overlay.showTrajectory = checked
                         }
-                        QGCLabel { text: qsTr("去均值"); color: root._muted }
-                        Switch {
+                        FieldLabel { text: qsTr("去均值"); color: root._muted }
+                        MagUi.Toggle {
                             checked: mapGenerator.removeMean
                             onToggled: {
                                 mapGenerator.removeMean = checked
@@ -875,14 +993,14 @@ Rectangle {
                         id: previewView
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.minimumHeight: 360
+                        Layout.minimumHeight: 90
                         source: previewMode === 0
                                 ? (overlay.previewPath.length > 0 ? ("file://" + overlay.previewPath) : "")
                                 : (selectedMap() !== "" ? ("file://" + selectedMap()) : "")
-                        originalSize: previewMode === 0
+                        sourceDimensions: previewMode === 0
                                       ? Qt.size(overlay.outputWidth, overlay.outputHeight)
                                       : Qt.size(0, 0)
-                        emptyText: previewMode === 0 ? qsTr("生成预览后在此显示") : qsTr("选择磁图后在此预览")
+                        emptyText: previewMode === 0 ? qsTr("暂无预览") : qsTr("暂无磁图")
                         coordinateText: previewMode === 0 ? overlayCoordinateText : mapCoordinateText
                         coordinateActionText: root.planningEnabled && root.selectedCoordinate.isValid ? qsTr("规划扫测") : ""
                         planningEnabled: root.planningEnabled
@@ -930,26 +1048,27 @@ Rectangle {
                                         : (mapGeo.metersPerPixel || 0)
                         trajectoryPoints: previewMode === 0 && overlay.showTrajectory
                                          ? overlay.trajectoryPoints : []
+                        detectionBoxes: previewMode === 0 ? root.yoloOverlayBoxes : []
+                        showDetectionBoxes: root.showYoloLayer
                         onImageClicked: (x, y, width, height) => {
                             if (previewMode === 0) updateOverlayCoordinate(x, y, width, height)
                             else updateMapCoordinate(x, y, width, height)
                         }
                     }
 
-                    QGCLabel {
+                    FieldLabel {
                         Layout.fillWidth: true
+                        visible: previewMode === 0 ? overlay.previewPath.length > 0 : selectedMap().length > 0
                         text: previewMode === 0
                               ? (overlay.outputPath.length > 0 ? overlay.outputPath
                                  : (overlay.previewPath.length > 0 ? qsTr("预览未保存") : qsTr("尚未生成预览")))
                               : (selectedMap().length > 0 ? selectedMap() : qsTr("尚未选择磁图"))
                         color: root._muted; elide: Text.ElideMiddle
-                        font.pointSize: ScreenTools.smallFontPointSize * 0.82
                     }
-                    QGCLabel {
+                    FieldLabel {
                         Layout.fillWidth: true
                         visible: overlay.errorString.length > 0
                         text: overlay.errorString; color: "#C53030"; wrapMode: Text.WordWrap
-                        font.pointSize: ScreenTools.smallFontPointSize
                     }
                 }
             }

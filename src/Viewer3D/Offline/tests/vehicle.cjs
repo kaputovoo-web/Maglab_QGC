@@ -1,0 +1,794 @@
+// node src/Viewer3D/Offline/tests/vehicle.cjs [MAVLink 1 flight.tlog]
+// Run the packaged page with Three.js r142 and a deterministic clock. Only
+// the browser surface and draw call are stubbed, so this is not a GPU test.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const T = require('../three.min.js');
+const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+
+let renders=0, now = 0, animate, scene, camera;
+const events = {};
+const surface = {
+    addEventListener(name, fn) { events[name] = fn; },
+    appendChild() {}, setPointerCapture() {}, releasePointerCapture() {}
+};
+const elements = new Map();
+function change(id,value) {
+    const target=element(id);
+    if (target.type==='checkbox') target.checked=value;
+    else target.value=value;
+    target.onchange({target});
+}
+function element(id) {
+    if (!elements.has(id)) {
+        const state = new Set(), attributes = new Map([['aria-pressed', 'true']]);
+        elements.set(id, {
+            set id(key){elements.set(key,this);}, width: 640, height: 104, style:{setProperty(){}}, dataset:{}, click(){this.onclick?.();},
+            classList: {add(){},remove(){},
+                contains: name => state.has(name),
+                toggle(name, value = !state.has(name)) {
+                    if (value) state.add(name); else state.delete(name);
+                    return value;
+                }
+            },
+            getContext: () => new Proxy({}, {get:(t,k)=>t[k]??(()=>{})}),
+            getAttribute: key => attributes.get(key),
+            setAttribute: (key, value) => attributes.set(key, value),
+            addEventListener(name, fn) { this[name] = fn; },
+            appendChild() {}
+        });
+    }
+    return elements.get(id);
+}
+class Renderer {
+    domElement = surface;
+    setPixelRatio() {}
+    setSize() {}
+    render(s, c) {
+        ++renders;
+        scene = s;
+        camera = c;
+        scene.updateMatrixWorld();
+        camera.updateMatrixWorld();
+    }
+    dispose() { this.disposed = true; }
+}
+const ctx = vm.createContext({
+    ImageData: class { constructor(data){this.data=data;} },
+    THREE: { ...T, WebGLRenderer: Renderer }, atob, URLSearchParams,
+    // Obsolete URL settings must have no influence on geometry or the height datum.
+    location: { search: '?terrainMode=2&heightScale=1.5' },
+    devicePixelRatio:1, document: { documentElement:element('html'),getElementById: element, querySelectorAll: () => [], createElement: () => element(Symbol()) },
+    Image: class {}, URL: class {}, innerWidth: 1200, innerHeight: 800,
+    Date: { now: () => now }, performance: { now: () => now }, requestAnimationFrame(fn) { animate = fn; },
+    cancelAnimationFrame() {}, addEventListener: surface.addEventListener, removeEventListener() {},
+});
+ctx.window = ctx;
+for (const file of ['MagTwinModels.js', 'QuadPlane3000.js', 'MagTwinUAVData.js', 'MagTwinSceneData.js', 'MagTwinCharts.js', 'MagTwinSurvey.js', 'MagTwinMarine.js', 'OceanRenderer.js', 'MagTwinReplay.js', 'SubmarineData.js', 'MagTwinReview.js', 'MagTwinMap.js', 'MagTwinScene.js']) vm.runInContext(read(file), ctx);
+vm.runInContext(read('index.html').split('<script>')[1].split('</script>')[0], ctx);
+
+const api = ctx.maglabOffline;
+const v = { id: 1, session: 1, lon: 120, lat: 35.95, alt: 230, relative: 80, heading: 0, pitch: 0, roll: 0,
+            connected: true, armed: false, flying: false };
+function frame(ms = 50) { now += ms; animate(); }
+function send(fields) { api.setTelemetry({ ...v, ...fields }); frame(); }
+function close(a, b, tolerance = 1e-6) { assert(Math.abs(a - b) < tolerance, a + ' != ' + b); }
+const vector = (x, y, z) => new T.Vector3(x, y, z);
+assert.equal(api, ctx.maglabAmap);
+assert.doesNotMatch(read('index.html'),/terrain\.js|maglabTerrain|sentinel\.jpg|qd01\.jpg/);
+api.setActive(false);
+const paused=renders;
+frame(1000);
+assert.equal(renders,paused);
+api.setActive(true);
+api.setActive(true);
+frame();
+assert.equal(renders,paused+1);
+assert.equal(api.setDroneModel('https://invalid.example/model'), false);
+send({ id: null });
+assert(!scene.getObjectByName('UAV_Upright'));
+const sample = (seq, fields) => ({ seq, ms: now, lon: 120, lat: 35.95, alt: 99, vector: false,
+    a: 50500, b: 50000, fix: 3, ...fields });
+{
+    const parent = new T.Group();
+    const survey = ctx.MagTwinSurvey.create(T, parent, vector, () => 0, true);
+    const [tiles, line] = survey.root.children;
+    survey.append([sample(1, { lon: 24, lat: 24 }), sample(1), sample(2, { b: null })]);
+    survey.tick(now);
+    assert.equal(survey.stats.rejected, 2);
+    assert.equal(survey.baseline(), 500);
+    const texture = tiles.children[0].material.map;
+    assert.equal(texture.image.data[3], 0); // Outside the interpolation footprint
+    assert(texture.image.data[(24 * 128 + 24) * 4 + 3] > 0);
+    let removed = 0;
+    texture.addEventListener('dispose', () => ++removed);
+    for (let i = 3; i <= 22; ++i) survey.append([sample(i, { lon: i * 128 + 24, lat: 24 })]);
+    survey.tick(now + 250);
+    assert.equal(survey.stats.skipped, 1);
+    assert.equal(line.geometry.drawRange.count, 0);
+    assert.equal(removed, 1);
+    assert.equal(tiles.children.length, 16);
+    survey.append([sample(23, { alt: 110 })]);
+    assert.equal(tiles.children.length, 16);
+    survey.append(Array.from({ length: 17000 }, (_, i) => sample(i + 24, { fix: 0 })));
+    assert.equal(survey.history.length, 16384);
+    survey.tick(now + 31000);
+    assert.equal(survey.start, survey.history.length);
+    survey.dispose();
+    assert.equal(parent.children.length, 0);
+    console.log('PASS: bounded survey history, tile eviction, altitude changes, missing data and expiry');
+}
+{
+    // Exact affine field on staggered parallel lines, with a 40 m gap across
+    // a tile seam. No readings are present inside the gap.
+    const s=ctx.MagTwinSurvey.create(T,new T.Group(),vector,()=>-6,true);
+    s.configure({zero:false,channel:'a',contours:true,interval:5});
+    let seq=0;
+    const add=(x,y,override={})=>s.append([sample(++seq,{lon:x,lat:y,a:x+2*y,ms:seq*100,...override})]);
+    for(let x=100;x<=160;x+=5)add(x,100);
+    s.tick(1000);
+    assert(Number.isNaN(s.gridAt(130,120)));
+    ++seq;
+    for(let x=160;x>=132;x-=4)add(x,140);
+    s.tick(2400);
+    close(s.gridAt(142,120),142+2*120);
+    assert(Number.isNaN(s.gridAt(110,120)));
+    for(let x=128;x>=100;x-=4)add(x,140);
+    s.tick(3500);
+    for(let y=101;y<139;y++)for(let x=100;x<160;x++)close(s.gridAt(x,y),x+2*y);
+    assert.equal(s.history.length,29);
+    assert(s.root.children.at(-1).children.some(l=>l.geometry.drawRange.count>0));
+    const middle=s.root.children[0].children.find(t=>t.visible);
+    assert.equal(middle.material.map.image.width,200);
+    assert(middle.material.map.image.data[(100*200+100)*4+3]>0);
+    assert.equal(s.tick(3500),false);
+    close(s.mid-s.range,300);
+    close(s.mid+s.range,440);
+    s.configure({fill:false});
+    assert(Number.isNaN(s.gridAt(130,120)));
+    s.configure({fill:true});
+    assert.equal(s.tick(3500),true);
+    close(s.gridAt(130,120),370);
+    s.configure({channel:'b'});
+    assert.equal(s.tick(3500),true);
+    close(s.gridAt(130,120),s.latest.b);
+    s.configure({channel:'a'});
+    add(130,120,{alt:128});
+    s.tick(3800);
+    close(s.gridAt(134,121),376);
+    s.reset();
+    for(let i=0;i<=30;i+=3)add(i,i);
+    ++seq;
+    for(let i=0;i<=30;i+=3)add(i-18,i+18);
+    s.tick(4500);
+    close(s.gridAt(6,24),54);
+    s.reset();
+    for(let i=0;i<=40;i+=4)add(0,i);
+    ++seq;
+    for(let i=0;i<=40;i+=4)add(32,i,i===20?{fix:0}:{});
+    s.tick(5000);
+    close(s.gridAt(16,20),56);
+    close(s.gridAt(16,26),68);
+    s.reset();
+    for(const x of [0,2500])for(const y of [0,500])add(x,y);
+    for(const interpolation of ['tri','linear','cubic','rbf','nearest']){
+        s.configure({interpolation,gridSize:65,levels:32});
+        s.tick(5500);
+        if(interpolation!=='nearest')close(s.gridAt(1250,250),1750);
+        close(s.gridAt(2500,500),3500);
+        assert(Number.isNaN(s.gridAt(2600,500)));
+        close(s.mid-s.range,0);
+        close(s.mid+s.range,3500);
+    }
+    add(1250,250,{a:60000,recorded:false});
+    s.tick(6000);
+    close(s.mid+s.range,3500);
+    assert.equal(s.stats.mapped,4);
+    assert.equal(s.latest.a,60000);
+    s.dispose();
+    console.log('PASS: 2280 cells, contours, 2.5 km gap, 5 interpolation modes, dynamic scale and stop');
+
+}
+{
+    const s=ctx.MagTwinSurvey.create(T,new T.Group(),vector,()=>-6,true);
+    const axes=[3,4,0,0,0,-2];
+    const vec={vector:true,axes,a:5,b:2,roll:0,pitch:0,yaw:0};
+    s.append([sample(1,vec),sample(2,{...vec,axes:[3,null,0,0,0,-2]})]);
+    assert.equal(s.history.length,1);
+    assert.equal(s.stats.rejected,1);
+    assert.equal(Object.keys(s.channels).length,12);
+    for(const [channel,expected] of Object.entries({a:5,b:2,d:3,ax:3,ay:4,az:0,bx:0,by:0,bz:-2,dx:3,dy:4,dz:2})){
+        s.configure({channel,zero:false});
+        close(s.value(s.latest),expected);
+        close(s.latest.x,120+({a:-.57,b:.57,d:0})[channel[0]]);
+    }
+    const noMounts=ctx.MagTwinSurvey.create(T,new T.Group(),vector,()=>-6,false,()=>false);
+    noMounts.append([sample(1,vec)]);
+    noMounts.configure({channel:'ax'});
+    close(noMounts.latest.x,120);
+    close(noMounts.latest.z,99);
+    noMounts.dispose();
+    s.configure({channel:'ay',zero:true});
+    s.pin();
+    s.append([sample(3,{...vec,axes:[3,8,0,0,0,-2],a:Math.sqrt(73)})]);
+    close(s.value(s.latest),4);
+    s.append([sample(4)]);
+    assert.equal(s.history.length,1);
+    assert.equal(s.options.channel,'d');
+    assert.equal(Object.keys(s.channels).length,3);
+    close(s.baseline(),500);
+    s.dispose();
+    const header=['时间','经度','纬度','高度','定位','高度','磁通门1_X(nT)',...Array(16).fill('v')].join(',');
+    const row=[120000,120,35,20,6,0,...axes,...Array(9).fill(0),1,'crc'].join(',');
+    const record=ctx.MagTwinReplay.parse(header+'\n'+row);
+    close(record.frames[0].a,5);close(record.frames[0].b,2);
+    assert.deepEqual(Array.from(record.frames[0].axes),axes);
+    api.resetSurvey(0,true);
+    frame(250);
+    assert.equal(element('channelMode').textContent,'矢量 · 原始轴');
+    api.appendSamples(0,[sample(1,vec)]);
+    frame(250);
+    change('channel','bz');
+    change('survey-zero',false);
+    frame(250);
+    assert.equal(element('value').textContent,'-2.00');
+    assert(element('vectorReading').textContent.includes('-2.0'));
+    change('survey-zero',true);
+    console.log('PASS: twelve vector channels, source switch, lever arm, pinned baseline, bad axis and vector CSV');
+}
+{
+    const style={interpolation:'linear',gridSize:100,levels:16};
+    api.setSurveySettings(style,false,false,'');
+    assert(element('capture').disabled);
+    api.setSurveySettings(style,false,true,'');
+    assert(!element('capture').disabled);
+    api.setSurveySettings(style,true,true,'');
+    assert.equal(element('capture').getAttribute('aria-pressed'),'true');
+    assert.equal(element('gradient').style.background.match(/rgb\(/g).length,16);
+    api.setSurveySettings(style,false,true,'');
+    assert.equal(element('capture').getAttribute('aria-pressed'),'false');
+    change('survey-zero',true);
+}
+api.resetSurvey(1,false);
+frame(250);
+assert.equal(element('channelMode').textContent,'标量通道');
+api.appendSamples(0, [sample(1)]);
+frame(250);
+assert.equal(element('value').textContent, '等待采样');
+api.appendSamples(1, [sample(1), sample(2, { a: 50512, lon: 120.00001 })]);
+frame(250);
+assert.equal(element('value').textContent, '+12.00');
+const receiver = scene.getObjectByName('ReceiverSurvey');
+const [heat, trace, curtain] = receiver.children;
+assert.equal(heat.children.length, 4);
+assert.equal(trace.geometry.drawRange.count, 2);
+assert.equal(curtain.geometry.drawRange.count, 6);
+close(trace.geometry.attributes.position.getZ(0), 1.6,1e-5);
+api.setCameraMode('overview');
+frame(560);
+pickPoint(vector(.90,0,.12).project(camera));
+assert.equal(element('review').hidden,false);
+assert.match(element('observation').textContent,/PROBE.*12.00/);
+submit('cylinder','7.2','31.5');
+frame(250);
+const interpretation=scene.getObjectByName('ManualInterpretations');
+close(interpretation.children[0].position.z,-7.2);
+change('style','natural');
+frame(250);
+assert(!interpretation.visible && !receiver.visible);
+change('style','clear');
+frame(250);
+assert(interpretation.visible && receiver.visible);
+change('survey-zero',false);
+frame(250);
+assert.equal(element('value').textContent,'+512.00');
+change('survey-zero',true);
+change('survey-map',false);
+assert(!heat.visible);
+change('survey-map',true);
+change('survey-profile',false);
+assert(!trace.visible && curtain.visible);
+change('survey-profile',true);
+frame(2500);
+assert(element('quality').textContent.includes('断流'));
+assert(element('locate').disabled);
+api.appendSamples(1, [sample(3)]);
+frame(250);
+assert.equal(trace.geometry.drawRange.count, 2);
+api.appendSamples(1, [sample(4, { fix: 1 })]);
+frame(250);
+assert(element('locate').disabled);
+api.appendSamples(1, [sample(5, { vector: true, axes:[50500,0,0,50000,0,0] })]);
+frame(250);
+assert.equal(heat.children.length, 4);
+assert(element('quality').textContent.includes('同帧定位'));
+element('clear').click();
+assert.equal(interpretation.children.length,0);
+change('sceneMode','demo');
+assert(!scene.getObjectByName('Marine_DEMO')); // clearing cannot bypass an active receiver
+frame(2100);
+change('sceneMode','demo');
+frame(250);
+const ship = scene.getObjectByName('Coastal_Workboat_DEMO');
+const underwater = scene.getObjectByName('DemoAnomaly');
+assert(!scene.getObjectByName('Target_450_R60_DEMO'));
+assert(ship && underwater && !receiver.parent.visible);
+assert(ship.geometry.index.array instanceof Uint32Array || ship.geometry.index.array.BYTES_PER_ELEMENT === 4);
+assert(ship.geometry.index.array.some(i => i > 65535));
+assert.equal(ship.geometry.index.count, 420900);
+close(underwater.position.z, .12);
+assert.equal(element('source').textContent, 'DEMO');
+assert(scene.getObjectByName('DemoSurvey').children[0].children.length);
+api.setCameraMode('target');
+frame(550);
+close(camera.position.distanceTo(underwater.position), 1.65);
+const beforeFree = underwater.position.clone().project(camera);
+api.setCameraMode('free');
+frame();
+close(underwater.position.clone().project(camera).distanceTo(beforeFree), 0);
+function pickPoint(point) {
+    const e={button:0,clientX:(1+point.x)*ctx.innerWidth/2,clientY:(1-point.y)*ctx.innerHeight/2};
+    events.pointerdown(e);events.pointerup(e);
+}
+function submit(kind,depth,moment) {
+    element('kind-'+(kind||'unknown')).click();
+    element('estimateDepth').value=depth;
+    element('moment').value=moment;
+    element('reviewForm').onsubmit({preventDefault(){}});
+}
+pickPoint(beforeFree);
+assert.equal(element('review').hidden,false);
+assert.equal(element('kind-unknown').getAttribute('aria-pressed'),'true');
+assert.equal(element('moment').value,'');
+submit('original','','15');
+assert(!scene.getObjectByName('Target_450_R60_DEMO'));
+frame(250);
+pickPoint(beforeFree);
+assert.equal(element('kind-original').getAttribute('aria-pressed'),'true');
+assert.equal(element('estimateDepth').value,'');
+element('kind-sphere').click();
+frame(200);
+assert.equal(element('kind-sphere').getAttribute('aria-pressed'),'true');
+assert.equal(element('kind-original').getAttribute('aria-pressed'),'false');
+submit('original','4.35','15');
+frame(250);
+const ref=scene.getObjectByName('Target_450_R60_DEMO');
+close(ref.geometry.boundingSphere.radius, 0.225, 0.015);
+close(ref.position.z,-4.35);
+pickPoint(ref.position.clone().project(camera));
+assert.equal(element('moment').value,15);
+submit('box','3','');
+frame(250);
+assert(!ref.parent);
+const box=scene.getObjectByName('ManualInterpretations').children[0];
+pickPoint(box.position.clone().project(camera));
+submit('ship','','');
+frame(250);
+assert(!box.parent);
+const hull=scene.getObjectByName('Interpreted_Workboat');
+assert.equal(hull.geometry.index.count,420900);
+close(hull.rotation.z,Math.PI/2);
+close(hull.position.z,-2.15);
+const center=hull.position.clone();center.z+=5;
+close(camera.position.distanceTo(center),Math.max(42,46/camera.aspect));
+pickPoint(center.project(camera));
+assert.equal(element('kind-ship').getAttribute('aria-pressed'),'true');
+let hullFreed=0;
+hull.geometry.addEventListener('dispose',()=>++hullFreed);
+element('estimateYaw').value='90';
+submit('submarine','12','9');
+frame(250);
+const sub=scene.getObjectByName('Interpreted_Submarine');
+assert(sub && sub.geometry.index.count>5000);
+close(sub.position.z,-12);
+close(sub.rotation.z,-Math.PI/2);
+close(camera.position.distanceTo(sub.position),Math.max(42,46/camera.aspect));
+pickPoint(sub.position.clone().project(camera));
+assert.equal(element('kind-submarine').getAttribute('aria-pressed'),'true');
+let subFreed=0;
+sub.geometry.addEventListener('dispose',()=>++subFreed);
+element('undoReview').click();
+assert.equal(subFreed,1);
+assert(!sub.parent);
+assert(!hull.parent);
+assert.equal(hullFreed,1);
+console.log('PASS: unknown point, depth validation, moment, ship heading, camera framing, replacement and disposal');
+let shipFreed = 0;
+ship.geometry.addEventListener('dispose', () => ++shipFreed);
+change('sceneMode','marine');
+assert.equal(shipFreed, 1);
+assert(receiver.parent.visible);
+assert(!scene.getObjectByName('Marine_DEMO'));
+change('sceneMode','demo');
+frame();
+send();
+assert(!scene.getObjectByName('Marine_DEMO'));
+assert(element('demo').disabled);
+console.log('PASS: batch generations, layers, demo, 32-bit mesh, camera, session separation');
+api.setCameraMode('follow');
+send();
+frame(550);
+const model = scene.getObjectByName('UAV_Upright');
+const pose = model.parent;
+close(pose.position.clone().project(camera).y,-.28);
+const rotors = model.children.slice(1);
+assert.equal(rotors.length, 4);
+assert.equal(model.children.reduce((sum, m) => sum + m.geometry.index.count / 3, 0), 154674);
+const fov = pose.children.find(m => m.renderOrder === 18);
+assert(fov.visible);
+assert.equal(fov.geometry.index.count,12);
+assert(!fov.material.depthWrite && fov.material.depthTest);
+close(fov.scale.z, 80);
+const footprint = fov.getObjectByName('PhotoFootprint');
+assert(footprint && footprint.geometry.index.count === 6);
+function checkFootprint() {
+    assert(fov.visible);
+    for (let i=1; i<=4; i++) {
+        const p = new T.Vector3().fromBufferAttribute(footprint.geometry.attributes.position, i);
+        close(footprint.localToWorld(p).z, 0, 1e-4);
+    }
+}
+checkFootprint();
+close(pose.position.z, 80);
+const pivots = rotors.map(r => r.position.clone());
+for (const r of rotors) {
+    close(Math.abs(r.position.x), 0.385848);
+    close(Math.abs(r.position.y), 0.385848);
+    close(r.position.z, 0.08457);
+    close(r.rotation.z, 0);
+}
+send({ armed: true });
+const idle = rotors[0].rotation.z;
+send({ armed: true, flying: true });
+assert(Math.abs(rotors[0].rotation.z - idle) > Math.abs(idle));
+rotors.forEach((r, i) => {
+    assert.equal(Math.sign(r.rotation.z), i % 2 ? 1 : -1);
+    close(r.position.distanceTo(pivots[i]), 0);
+});
+const stop = rotors[0].rotation.z;
+send({ flying: true });
+close(rotors[0].rotation.z, stop);
+send({ connected: false, armed: true });
+assert(!pose.visible);
+close(rotors[0].rotation.z, stop);
+for (const [heading, x, y] of [[0,0,1], [90,1,0], [180,0,-1], [270,-1,0]]) {
+    send({ relative: null });
+    assert(!pose.visible);
+    send({ heading });
+    const nose = vector(0, 1, 0).applyQuaternion(model.getWorldQuaternion(new T.Quaternion()));
+    close(nose.distanceTo(vector(x, y, 0)), 0);
+    close(camera.getWorldDirection(vector()).setZ(0).normalize().dot(nose), 1);
+}
+send({ heading: NaN });
+send({ pitch: 20, roll: 15, lon: 120.001, lat: 35.951 });
+assert(vector(0, 1, 0).applyQuaternion(pose.quaternion).z > 0);
+assert(vector(1, 0, 0).applyQuaternion(pose.quaternion).z < 0);
+close(fov.getWorldQuaternion(new T.Quaternion()).angleTo(pose.quaternion), 0);
+checkFootprint();
+close(pose.position.x, 90.22, 0.1);
+close(pose.position.y, 110.96, 0.1);
+send({ lon: null });
+send({ heading: 359 });
+send({ heading: 1 });
+const nose = vector(0, 1, 0).applyQuaternion(pose.quaternion);
+assert(nose.y > 0.9998 && nose.x < 0);
+frame(100);
+assert(vector(0, 1, 0).applyQuaternion(pose.quaternion).x > 0);
+api.setCameraMode('top');
+frame(550);
+assert(camera.getWorldDirection(vector()).z < -0.9999);
+assert(vector(0, 1, 0).applyQuaternion(camera.quaternion).y > 0.9999);
+events.pointerdown({ clientX: 0, clientY: 0, button: 2 });
+const beforePan = camera.position.clone();
+events.pointermove({ clientX: 100, clientY: 0 });
+assert(camera.position.x < beforePan.x);
+events.pointerdown({ clientX: 0, clientY: 0 });
+const fixed = camera.position.clone();
+send({ lon: 120.0001 });
+close(camera.position.distanceTo(fixed), 0);
+api.setFollowVehicle(true);
+frame(550);
+close(camera.position.distanceTo(pose.position),1.205/(.16*1.5*2*Math.tan(Math.PI/6)));
+api.setRouteWgs84([{ ...v, seq: 0 }, { ...v, lat: 35.952, seq: 1 }]);
+send();
+const tube = () => scene.getObjectByProperty('renderOrder', 19);
+const route = tube();
+assert(route);
+for (let i = 0; i < 50; ++i) send({ heading: i, pitch: i / 2 });
+assert.equal(tube(), route);
+assert.equal(scene.getObjectByName('UAV_Upright'), model);
+api.setCameraMode('overview');
+frame();
+assert(model.visible && tube());
+api.setCameraMode('follow');
+frame();
+assert(model.visible);
+let disposed = 0;
+for (const mesh of model.children) mesh.geometry.addEventListener('dispose', () => ++disposed);
+model.children[0].material.addEventListener('dispose', () => ++disposed);
+send({ session: 2, id: 2, heading: 180 });
+assert.equal(disposed, 6);
+assert.equal(model.parent, null);
+frame(1600);
+assert(!pose.visible);
+api.setRouteWgs84([]);
+assert(!tube());
+send({session:4,relative:0});
+assert(!fov.visible);
+send({session:5,pitch:85});
+assert(!fov.visible);
+send({session:6,roll:10,pitch:-12});
+checkFootprint();
+for(const [i,lon,lat] of [[1,-74,40.71],[2,126.63,45.75],[3,179.99995,-33],[4,5,89.99]]){
+    const fix={session:i+10,lon,lat,alt:180,relative:30,home:[lon,lat,150]};
+    send(fix);
+    close(pose.position.z,30);
+    close(pose.position.x,0);
+    close(pose.position.y,0);
+    close(fov.scale.z,30);
+    if(i===3){
+        send({...fix,lon:-179.99995});
+        frame(500);
+        assert(pose.position.x>0 && pose.position.x<10);
+    }
+    api.setRouteWgs84([{seq:0,lon,lat,alt:150},{seq:1,lon,lat:lat+.001,frame:1,rawAlt:30,alt:180}]);
+    const path=tube().geometry.parameters.path.points;
+    close(path[0].z,0);
+    close(path.at(-1).z,30);
+    api.setRouteWgs84([]);
+}
+console.log('PASS: sea-only, four WGS84 origins, dateline, relative altitude, route and probe interpretation');
+console.log('PASS: geometry, axes, WGS84, SLERP, hubs, arm/link, cameras, route, FOV, switch, expiry, disposal');
+
+// Optional replay of the pymavlink Swift test fixture, in recorded order.
+// Use the flight controller's GLOBAL_POSITION_INT and ATTITUDE, never infer
+// flying from altitude. Ignore a truncated final packet.
+if (process.argv[2]) {
+    const log = fs.readFileSync(process.argv[2]);
+    const sample = { ...v, session: 3 };
+    let positions = 0, attitudes = 0, frames = 0, armedFrames = 0, previous = 0;
+    for (let i = 0; i + 16 <= log.length;) {
+        const t = Number(log.readBigUInt64BE(i)) / 1000;
+        assert.equal(log[i + 8], 0xfe);
+        const payload = i + 14;
+        i += 16 + log[i + 9];
+        if (i > log.length) break;
+        if (log[payload - 3] !== 1 || log[payload - 2] !== 1) continue;
+        switch (log[payload - 1]) {
+        case 0:
+            sample.armed = !!(log[payload + 6] & 128);
+            continue;
+        case 33:
+            sample.lat = log.readInt32LE(payload + 4) / 1e7;
+            sample.lon = log.readInt32LE(payload + 8) / 1e7;
+            sample.alt = log.readInt32LE(payload + 12) / 1000;
+            sample.relative = log.readInt32LE(payload + 16) / 1000;
+            ++positions;
+            break;
+        case 30:
+            sample.roll = log.readFloatLE(payload + 4) * 180 / Math.PI;
+            sample.pitch = log.readFloatLE(payload + 8) * 180 / Math.PI;
+            sample.heading = Math.floor((log.readFloatLE(payload + 12) * 180 / Math.PI + 360) % 360);
+            ++attitudes;
+            break;
+        default: continue;
+        }
+        if (!positions || !attitudes || (!sample.lat && !sample.lon)) continue;
+        now += Math.max(t - previous, 0);
+        previous = t;
+        api.setTelemetry(sample);
+        animate();
+        assert(pose.visible && pose.matrixWorld.elements.every(Number.isFinite));
+        close(pose.quaternion.length(), 1);
+        if (sample.armed) ++armedFrames;
+        ++frames;
+    }
+    assert(frames && armedFrames);
+    console.log('PASS: MAVLink 1 replay', { positions, attitudes, frames, armedFrames });
+}
+{
+    const timeline = ctx.MagTwinCharts.timeline(T);
+    const add = (ms, x, heading) => timeline.add({ ms, session: 7, relative: x,
+        position: vector(x, 0, 0), rotation: new T.Quaternion().setFromAxisAngle(vector(0,0,1),heading*Math.PI/180) });
+    add(0,0,359); add(100,2,1);
+    const middle = timeline.at(50);
+    close(middle.position.x,1);
+    close(middle.relative,1);
+    close(middle.rotation.angleTo(new T.Quaternion()),0);
+    add(900,3,0);
+    assert.equal(timeline.at(500),null);
+    assert.equal(timeline.at(901),null);
+    const header = ['时间','经度','纬度','高度','定位','高度','光泵1',...Array(18).fill('v')].join(',');
+    const row = (t,i) => [t,120+i*.00001,35.95,18,3,0,50500+i,50000,0,0,0,0,0,90,...Array(11).fill(0)].join(',');
+    for(const [title,channel] of [['AMC(nT)','amc'],['ITLACNN(nT)','itl']]){
+        const data=ctx.MagTwinReplay.parse(header+','+title+'\n'+row(115959,0)+',17.2');
+        const test=ctx.MagTwinSurvey.create(T,new T.Group(),vector,()=>0);
+        test.append(data.frames);
+        test.configure({channel,zero:false});
+        close(test.value(test.latest),17.2);
+        test.configure({channel:'d'});
+        close(test.value(test.latest),500);
+        test.dispose();
+    }
+    console.log('PASS: AMC / ITL-ACNN replay, switching back to raw difference');
+    const record = ctx.MagTwinReplay.parse([header,row(235959.5,0),row(0,1),row(.5,2),'bad'].join('\n'));
+    assert.equal(record.skipped,1);
+    const root = new T.Group();
+    const player = ctx.MagTwinReplay.create(T,root,vector,()=>-6,record,r=>r.removeFromParent());
+    assert.equal(player.duration,1000);
+    player.step(1);
+    assert.equal(player.survey.history.length,3);
+    assert.equal(player.survey.stats.clockJumps,0);
+    player.seek(250);
+    player.step(0);
+    assert.equal(player.time,250);
+    assert.equal(player.survey.history.length,1);
+    assert.equal(player.survey.latest.d,500);
+    assert(player.aircraft.visible);
+    player.dispose();
+    assert.equal(root.children.length,0);
+    console.log('PASS: host sync, gaps, rollover, malformed rows, reverse seek without future samples');
+}
+{
+    const root = new T.Group();
+    const s = ctx.MagTwinSurvey.create(T,root,vector,()=>-6,true);
+    const start = performance.now();
+    let peak=0;
+    for (let i=0;i<9000;i++) {
+        s.append([sample(i,{ms:i*200,lon:12+i*.5,lat:52,a:50000+20*Math.sin(i*.1),
+            yaw:0,roll:0,pitch:0,vector:false})]);
+        s.tick(i*200);
+        peak=Math.max(peak,s.tileCount);
+    }
+    assert.equal(s.history.length,9000);
+    assert.equal(s.history.length-s.start,151);
+    assert(peak<=16);
+    const x=s.latest.x;
+    s.configure({channel:'a',contours:true});
+    s.tick(1800000);
+    close(s.latest.x,x-.57);
+    assert(s.root.children.at(-1).children.some(line=>line.geometry.drawRange.count>0));
+    s.configure({channel:'b'});
+    close(s.latest.x,x+.57);
+    console.log('PASS: 1800 s virtual, 5 Hz, 9000 frames, channel lever arms, contours',
+        {peakTiles:peak, cpuWallMs:Math.round(performance.now()-start)});
+    s.dispose();
+}
+for (const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080],[2048,1330],[2560,1440],[2560,1600],[3840,2160]]) {
+    ctx.innerWidth=width;ctx.innerHeight=height;
+    events.resize();
+    api.setCameraMode('follow');
+    send({session:5}); frame(550);
+    const point=pose.position.clone().project(camera);
+    close(point.x,0); close(point.y,-.28);
+    const size=1.205/(2*camera.position.distanceTo(pose.position)*Math.tan(Math.PI/6)*camera.aspect);
+    assert(size>.12 && size<.20);
+}
+send({id:null});
+for(let i=0;i<20;i++){
+    change('sceneMode','demo');
+    api.setCameraMode(['follow','side','top','overview','under','free'][i%6]);frame(550);
+    assert(scene.getObjectByName('Marine_DEMO'));
+    assert(camera.matrixWorld.elements.every(Number.isFinite));
+    change('sceneMode','marine');
+    assert(!scene.getObjectByName('Marine_DEMO'));
+}
+console.log('PASS: 8 viewport projections, 20 demo cycles and six modes');
+{
+    send({session:3,source:'SITL',lon:120,lat:35.95});
+    frame(300);
+    assert(element('source').hidden);
+    const chart=element('chart');
+    chart.setPointerCapture=()=>{};
+    chart.getBoundingClientRect=()=>({width:260});
+    const down={pointerId:9,button:0,clientX:100,clientY:100,preventDefault(){}};
+    chart.pointerdown(down);
+    chart.pointermove({...down,clientX:146});
+    chart.pointerup(down);
+    assert.equal(element('view-centerMap').checked,false);
+    element('mapHome').click();
+    assert.equal(element('view-centerMap').checked,true);
+    const resize=element('resizeChart');
+    resize.setPointerCapture=()=>{};
+    let size;
+    element('mini').style.setProperty=(key,value)=>{if(key==='--chart-width')size=value;};
+    resize.pointerdown(down);resize.pointermove({...down,clientX:140});resize.pointerup(down);
+    assert.equal(size,'308px');
+    api.resetSurvey(100,false);
+    api.appendSamples(100,[sample(1,{recorded:true}),sample(2,{recorded:true,a:50516}),
+                           sample(3,{recorded:false,a:50800}),sample(4,{recorded:true,lon:120.01,a:50900})]);
+    const packet={data:'survey.csv',detections:[{index:1,centerLon:120,centerLat:35.95,confidence:.85,
+        firstLon:119.999,firstLat:35.951,secondLon:120.001,secondLat:35.949},
+        {index:2,centerLon:null,centerLat:35.95}]};
+    const beforeSync=camera.position.clone();
+    ctx.visualViewport={scale:1.25,offsetLeft:75,offsetTop:38,removeEventListener(){}};
+    api.setEvidence(packet);
+    assert.equal(element('stage').style.transform,'translate(75px,38px) scale(0.8)');
+    assert.equal(beforeSync.distanceTo(camera.position),0);
+    ctx.visualViewport={scale:1,offsetLeft:0,offsetTop:0,removeEventListener(){}};
+    events.resize();
+    assert.equal(element('stage').style.transform,'');
+    delete ctx.visualViewport;
+    frame(300);
+    assert(element('fusionSummary').textContent.includes('1 个'));
+    assert.equal(interpretation.children.length,0);
+    element('nextCandidate').click();
+    assert.match(element('observation').textContent,/YOLO.*#01/);
+    assert(!element('observation').textContent.includes('框内峰值'));
+    element('reviewClose').click();
+    api.setEvidence({...packet,matchesSurvey:true});
+    frame(300);
+    element('nextCandidate').click();
+    assert.match(element('observation').textContent,/框内峰值 #2 /);
+    assert.equal(element('kind-unknown').getAttribute('aria-pressed'),'true');
+    assert.equal(interpretation.children.length,0);
+    submit('cylinder','4.2','16');
+    frame(300);
+    assert.equal(interpretation.children.length,1);
+    api.setEvidence({});
+    frame(300);
+    assert.equal(interpretation.children.length,0);
+    console.log('PASS: source badge, mini pan/resize/reset, YOLO candidate, manual approval and cleanup');
+}
+{
+    api.setCameraMode('follow');
+    const plane={session:31,id:42,airframe:'Q3000',heading:90,vtolState:3};
+    send(plane);
+    frame(550);
+    const wing=scene.getObjectByName('Q3000');
+    assert(wing && !scene.getObjectByName('UAV_Upright'));
+    const dir=vector(0,1,0).applyQuaternion(wing.getWorldQuaternion(new T.Quaternion()));
+    close(dir.x,1); close(dir.y,0);
+    const size=new T.Box3().setFromObject(wing,true).getSize(vector(0,0,0));
+    close(size.y,3,1e-4);
+    assert(camera.position.distanceTo(pose.position)>6);
+    checkFootprint();
+    let meshes=0,released=0,black=0;
+    wing.traverse(o=>{
+        if(!o.geometry)return;
+        ++meshes;
+        o.geometry.addEventListener('dispose',()=>++released);
+        const {skin,color}=o.geometry.attributes;
+        for(let i=0;i<skin.count;i++)if(skin.getX(i)){
+            assert(color.normalized && color.array[i*3] < 51 && color.array[i*3+1] < 51 && color.array[i*3+2] < 51);
+            ++black;
+        }
+    });
+    assert(black>18000);
+    const motors=['FL','FR','RL','RR','P'].map(k=>wing.getObjectByName('Rotor_'+k));
+    const angles=()=>motors.map(m=>m.rotation.z);
+    const centers=motors.map(m=>m.getWorldPosition(new T.Vector3()));
+    for(const [armed,vtolState,moving] of [[false,3,'00000'],[true,3,'11110'],[true,1,'11111'],
+            [true,4,'00001'],[true,2,'11111'],[false,4,'00000']]){
+        const before=angles();
+        send({...plane,armed,flying:armed,vtolState});
+        assert.equal(angles().map((x,i)=>Number(x!==before[i])).join(''),moving);
+        motors.forEach((m,i)=>close(m.getWorldPosition(new T.Vector3()).distanceTo(centers[i]),0));
+    }
+    send({...plane,session:33,relative:0});
+    close(pose.position.z,0);
+    const parked=scene.getObjectByName('Q3000');
+    assert(new T.Box3().setFromObject(parked,true).min.z>=.14);
+    send({...plane,session:33,connected:false});
+    assert(!pose.visible);
+    send({...plane,session:33});
+    assert.equal(scene.getObjectByName('Q3000'),parked);
+    send({...plane,session:33,airframe:'UAV_Upright'});
+    assert(!wing.parent && meshes===released && scene.getObjectByName('UAV_Upright'));
+    send({...plane,session:33}); // classification can change after parameter download, within the same session
+    assert(scene.getObjectByName('Q3000'));
+    send({session:32,id:41});
+    assert(scene.getObjectByName('UAV_Upright') && !scene.getObjectByName('Q3000'));
+    console.log('PASS: Q3000 carbon skin, 3 m span, five pivots, VTOL states, reconnect and airframe swap');
+}
+// Missing asset fallback must preserve the location and hide when disconnected.
+ctx.MagTwinUAVData = null;
+send({ session: 4 });
+assert(!scene.getObjectByName('UAV_Upright'));
+assert(pose.visible && !pose.children.some(m => m.visible && m.geometry?.type === 'SphereGeometry'));
+send({ session: 4, id: null });
+assert(!pose.visible);
+events.pagehide();
+assert.equal(scene.children.length, 0);

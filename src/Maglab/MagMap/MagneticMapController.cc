@@ -19,7 +19,6 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QRegularExpression>
-#include <QStandardPaths>
 #include <QTextStream>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtMath>
@@ -255,7 +254,8 @@ void MagneticMapController::setDataMode(const QString& mode)
     const QString normalized = (mode == QStringLiteral("pump1") ||
                                 mode == QStringLiteral("pump2") ||
                                 mode == QStringLiteral("amc") ||
-                                mode == QStringLiteral("compensated"))
+                                mode == QStringLiteral("compensated") ||
+                                mode == QStringLiteral("itlacnn"))
             ? mode : QStringLiteral("difference");
     if (_dataMode == normalized) return;
     _dataMode = normalized;
@@ -281,6 +281,7 @@ void MagneticMapController::clear()
         _cancel->store(true);
     }
     _imageUrl = QUrl();
+    _raster.reset();
     _northWest = QGeoCoordinate();
     _southEast = QGeoCoordinate();
     _sourceFile.clear();
@@ -326,6 +327,8 @@ MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
                                         QStringLiteral("scalar2"), QStringLiteral("s2")});
     const int amcColumn = findColumn({QStringLiteral("AMC"), QStringLiteral("补偿后"),
                                       QStringLiteral("compensated"), QStringLiteral("corrected")});
+    const int itlacnnColumn = findColumn({QStringLiteral("ITLACNN"), QStringLiteral("ITL-ACNN"),
+                                          QStringLiteral("ITL_ACNN")});
     const bool vectorFormat = headerLine.contains(QStringLiteral("磁通门1_X")) ||
                               headerLine.contains(QStringLiteral("fg1x"), Qt::CaseInsensitive) ||
                               headerLine.contains(QStringLiteral("vector"), Qt::CaseInsensitive);
@@ -372,8 +375,22 @@ MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
             if (valueOk) {
                 const double first = std::sqrt(fg1[0] * fg1[0] + fg1[1] * fg1[1] + fg1[2] * fg1[2]);
                 const double second = std::sqrt(fg2[0] * fg2[0] + fg2[1] * fg2[1] + fg2[2] * fg2[2]);
-                value = dataMode == QStringLiteral("pump1") ? first :
-                        dataMode == QStringLiteral("pump2") ? second : first - second;
+                const int compensatedColumn = dataMode == QStringLiteral("itlacnn")
+                        ? itlacnnColumn : (amcColumn >= 0 ? amcColumn : itlacnnColumn);
+                const bool compensatedMode = dataMode == QStringLiteral("amc") ||
+                        dataMode == QStringLiteral("compensated") ||
+                        dataMode == QStringLiteral("itlacnn");
+                if (compensatedMode) {
+                    if (compensatedColumn >= 0 && fields.size() > compensatedColumn) {
+                        value = fields[compensatedColumn].toDouble(&valueOk);
+                        valueOk = valueOk && std::isfinite(value);
+                    } else {
+                        valueOk = false;
+                    }
+                } else {
+                    value = dataMode == QStringLiteral("pump1") ? first :
+                            dataMode == QStringLiteral("pump2") ? second : first - second;
+                }
             }
         } else if (fields.size() >= 3) {
             longitude = fields[1].toDouble(&lonOk);
@@ -387,10 +404,13 @@ MagneticMapResult buildMagneticMap(const QString& filePath, int resolution,
                     first = fields[pump1Column].toDouble(&ok);
                 if (pump2Column >= 0 && fields.size() > pump2Column)
                     second = fields[pump2Column].toDouble(&ok);
-                if (amcColumn >= 0 && fields.size() > amcColumn)
-                    amc = fields[amcColumn].toDouble(&ok);
+                const int compensatedColumn = dataMode == QStringLiteral("itlacnn")
+                        ? itlacnnColumn : (amcColumn >= 0 ? amcColumn : itlacnnColumn);
+                if (compensatedColumn >= 0 && fields.size() > compensatedColumn)
+                    amc = fields[compensatedColumn].toDouble(&ok);
             }
-            if (dataMode == QStringLiteral("amc") || dataMode == QStringLiteral("compensated")) {
+            if (dataMode == QStringLiteral("amc") || dataMode == QStringLiteral("compensated") ||
+                dataMode == QStringLiteral("itlacnn")) {
                 value = amc;
                 valueOk = std::isfinite(amc);
             } else if (dataMode == QStringLiteral("pump1")) {
@@ -566,31 +586,43 @@ void MagneticMapController::_onLoadFinished()
         _setBusy(false);
         return;
     }
-    _setBusy(false);
+    // Missing compensation columns or a storage error must leave the
+    // selector consistent with the last successfully displayed image.
+    const auto fail = [this](const QString& message) {
+        if (_raster && _dataMode != _renderedMode) {
+            _dataMode = _renderedMode;
+            emit dataModeChanged();
+        }
+        if (_raster && _removeMean != _renderedRemoveMean) {
+            _removeMean = _renderedRemoveMean;
+            emit removeMeanChanged();
+        }
+        _setError(message);
+        _setBusy(false);
+    };
     if (!result.ok) {
-        _setError(result.error.isEmpty() ? tr("Unable to generate the magnetic map.") : result.error);
+        fail(result.error.isEmpty() ? tr("Unable to generate the magnetic map.") : result.error);
         return;
     }
 
-    const QString outputDirectory = MagLabPaths::instance()->magMapDir();
-    if (outputDirectory.isEmpty()) {
-        _setError(tr("Unable to create the magnetic map cache directory."));
+    // A URL query cannot protect an older layer if a later worker overwrites
+    // the same PNG. Own one temporary file per completed raster instead.
+    auto raster = std::make_unique<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("maglab-fly-XXXXXX.png")));
+    if (!raster->open() || !result.image.save(raster.get(), "PNG") || !raster->flush()) {
+        fail(tr("Unable to save the generated magnetic map."));
         return;
     }
-    const QString outputPath = QDir(outputDirectory).filePath(QStringLiteral("fly-view-overlay.png"));
-    if (!result.image.save(outputPath, "PNG")) {
-        _setError(tr("Unable to save the generated magnetic map."));
-        return;
-    }
-
+    raster->close();
+    _imageUrl = QUrl::fromLocalFile(raster->fileName());
+    _raster = std::move(raster);
+    _renderedMode = _dataMode;
+    _renderedRemoveMean = _removeMean;
     _sourceFile = result.sourcePath;
     _northWest = QGeoCoordinate(result.north, result.west);
     _southEast = QGeoCoordinate(result.south, result.east);
     _sampleCount = result.sampleCount;
     _minimumValue = result.minimumValue;
     _maximumValue = result.maximumValue;
-    QUrl imageUrl = QUrl::fromLocalFile(outputPath);
-    imageUrl.setQuery(QStringLiteral("revision=%1").arg(++_revision));
-    _imageUrl = imageUrl;
+    _setBusy(false);
     emit mapChanged();
 }

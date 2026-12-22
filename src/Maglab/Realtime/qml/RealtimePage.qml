@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -12,16 +14,16 @@ Item {
     id: root
 
     readonly property color _ink: "#102A43"
-    readonly property color _muted: "#627D98"
-    readonly property color _line: "#D9E2EC"
-    readonly property color _soft: "#F5F8FB"
-    readonly property color _teal: "#008C9E"
-    readonly property real _gap: ScreenTools.defaultFontPixelWidth * 0.75
-    readonly property real _pad: ScreenTools.defaultFontPixelWidth * 0.9
-    readonly property real _radius: ScreenTools.defaultFontPixelWidth * 0.8
+    readonly property color _muted: "#536D82"
+    readonly property color _line: "#DDE7EF"
+    readonly property color _teal: "#087B7B"
+    readonly property real _gap: 12
+    readonly property real _pad: 14
+    readonly property real _radius: 11
     readonly property var sensor: SimpleTest
 
-    property int displayMode: sensor.surveyMode === 1 ? 1 : 0
+    readonly property int displayMode: sensor.surveyMode
+    property double clearThrough: 0
     property real scrollOffset: 0
     property int windowSeconds: 20
     property bool removeMean: false
@@ -29,16 +31,16 @@ Item {
     property var _scalarSeries: ({})
     property var _vectorSeries: ({})
 
-    readonly property var colorsX: [ "#E29A2D", "#2C8FBF", "#2F9E7A" ]
-    readonly property var colorsY: [ "#E29A2D", "#2C8FBF", "#2F9E7A" ]
-    readonly property var colorsZ: [ "#E29A2D", "#2C8FBF", "#2F9E7A" ]
+    readonly property var colorsX: [ "#296EC7", "#DA802A", "#00877C" ]
+    readonly property var colorsY: colorsX
+    readonly property var colorsZ: colorsX
 
-    QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
     Component.onCompleted: refreshSeries()
 
     Connections {
         target: root.sensor
+        function onSurveyModeChanged() { root.refreshSeries() }
         function onDataUpdated() {
             if (root.visible && root.liveFollow && !refreshTimer.running) refreshTimer.start()
         }
@@ -55,23 +57,25 @@ Item {
         if (!root.liveFollow) return
         // The scalar layout also needs the raw fluxgate XYZ row, while the
         // vector layout uses the same cached series for its three panels.
-        root._scalarSeries = root.sensor.magSeries(root.windowSeconds, root.removeMean)
-        root._vectorSeries = root.sensor.magVectorSeries(root.windowSeconds, root.removeMean)
+        root._scalarSeries = root.sensor.magSeries(root.windowSeconds, root.removeMean, root.clearThrough)
+        root._vectorSeries = root.sensor.magVectorSeries(root.windowSeconds, root.removeMean, root.clearThrough)
     }
 
-    function setDisplayMode(mode) {
-        root.displayMode = mode
-        root.refreshSeries()
+    function clearPlots() {
+        clearThrough = sensor.sampleCount
+        refreshTimer.stop()
+        _scalarSeries = ({})
+        _vectorSeries = ({})
     }
 
     component PlotPanel: Rectangle {
         id: panel
         property string title
         property var lines: []
-        onLinesChanged: canvas.requestPaint()
+        property var timestamps: root._vectorSeries.time || []
         Layout.fillWidth: true
         Layout.preferredWidth: 180
-        Layout.preferredHeight: 178
+        Layout.preferredHeight: Math.max(164, Math.floor((root.height - 84) / 3))
         radius: root._radius
         color: "#FFFFFF"
         border.width: 1
@@ -85,176 +89,131 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: root._gap * 0.5
-                QGCLabel {
+                Rectangle {
+                    Layout.preferredWidth: 4
+                    Layout.preferredHeight: 16
+                    radius: 2
+                    color: panel.lines[0]?.color ?? root._teal
+                }
+                Text {
+                    font.family: "Times New Roman"
                     text: panel.title
                     color: root._ink
-                    font.family: "Times New Roman"
-                    font.bold: true
-                    font.pointSize: ScreenTools.smallFontPointSize
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
                 }
                 Item { Layout.fillWidth: true }
-                Repeater {
-                    model: panel.lines
-                    RowLayout {
-                        spacing: 3
-                        Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 3.5; color: modelData.color }
-                        QGCLabel { text: modelData.name; color: root._muted; font.family: "Times New Roman"; font.bold: true; font.pointSize: ScreenTools.smallFontPointSize * 0.78 }
-                    }
+                Text {
+                    font.family: "Times New Roman"
+                    readonly property var series: panel.lines[0]?.values ?? []
+                    text: series.length && Number.isFinite(series[series.length - 1])
+                          ? Number(series[series.length - 1]).toFixed(2) : "—"
+                    color: panel.lines[0]?.color ?? root._ink
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
                 }
+                Text { font.family: "Times New Roman"; text: "nT"; color: root._muted; font.pixelSize: 12 }
             }
 
-            Canvas {
-                id: canvas
+            MagPlot {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
-                property bool valuesDirty: false
-
-                onPaint: {
-                    var ctx = getContext("2d")
-                    var w = width, h = height
-                    ctx.clearRect(0, 0, w, h)
-                    var left = 30, right = 8, top = 5, bottom = 16
-                    var plotW = Math.max(1, w - left - right)
-                    var plotH = Math.max(1, h - top - bottom)
-                    var all = []
-                    for (var l = 0; l < panel.lines.length; ++l) {
-                        var values = panel.lines[l].values || []
-                        for (var i = 0; i < values.length; ++i) {
-                            if (isFinite(values[i])) all.push(values[i])
-                        }
-                    }
-                    if (all.length < 2) {
-                        ctx.fillStyle = "rgba(98,125,152,0.7)"
-                        ctx.font = "bold 11px 'Times New Roman'"
-                        ctx.textAlign = "center"
-                        ctx.fillText(qsTr("等待数据…"), w / 2, h / 2)
-                        return
-                    }
-                    var minV = Math.min.apply(null, all)
-                    var maxV = Math.max.apply(null, all)
-                    if (maxV - minV < 0.001) { minV -= 0.5; maxV += 0.5 }
-                    var range = maxV - minV
-                    var pad = Math.max(range * 0.10, 0.1)
-                    minV -= pad
-                    maxV += pad
-                    ctx.strokeStyle = "#E8EEF4"
-                    ctx.lineWidth = 1
-                    for (var g = 0; g <= 3; ++g) {
-                        var gy = top + plotH * g / 3
-                        ctx.beginPath()
-                        ctx.moveTo(left, gy)
-                        ctx.lineTo(left + plotW, gy)
-                        ctx.stroke()
-                    }
-                    for (var gl = 0; gl < panel.lines.length; ++gl) {
-                        var vals = panel.lines[gl].values || []
-                        if (vals.length < 2) continue
-                        ctx.strokeStyle = panel.lines[gl].color
-                        ctx.lineWidth = 2.2
-                        ctx.lineJoin = "round"
-                        ctx.beginPath()
-                        for (var p = 0; p < vals.length; ++p) {
-                            var px = left + plotW * p / (vals.length - 1)
-                            var py = top + plotH * (1 - (vals[p] - minV) / (maxV - minV))
-                            if (p === 0) ctx.moveTo(px, py)
-                            else ctx.lineTo(px, py)
-                        }
-                        ctx.stroke()
-                    }
-                    ctx.fillStyle = root._muted
-                    ctx.font = "bold 9px 'Times New Roman'"
-                    ctx.textAlign = "left"
-                    ctx.fillText(maxV.toFixed(1), 2, top + 7)
-                    ctx.fillText(minV.toFixed(1), 2, top + plotH)
-                }
+                series: panel.lines
+                times: panel.timestamps
+                epochMs: true
             }
         }
     }
 
     Flickable {
         anchors.fill: parent
-        contentHeight: content.implicitHeight + _pad * 2
+        contentHeight: content.implicitHeight
+        ScrollBar.vertical: ScrollBar {}
         clip: true
         onContentYChanged: root.scrollOffset = contentY
 
         ColumnLayout {
             id: content
-            x: _pad
-            y: _pad
-            width: parent.width - _pad * 2
+            width: parent.width - 6
             spacing: root._gap
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: root._gap * 0.5
-                QGCLabel {
-                    text: qsTr("实时曲线")
-                    color: root._ink
-                    font.bold: true
-                    font.pointSize: ScreenTools.mediumFontPointSize
+                columns: root.width < 620 ? 1 : 2
+                rowSpacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    MagUi.Action {
+                        objectName: "clearRealtime"
+                        text: qsTr("清屏")
+                        onClicked: root.clearPlots()
+                    }
+                    Text {
+                        visible: !(root.displayMode ? root._vectorSeries.s1x : root._scalarSeries.s1)?.length
+                        text: qsTr("等待采样")
+                        color: root._muted
+                        Layout.leftMargin: 8
+                        font.pixelSize: 13
+                    }
+                    Item { Layout.fillWidth: true }
                 }
-                Item { Layout.fillWidth: true }
-                QGCButton {
-                    text: qsTr("标量 Scalar")
-                    primary: root.displayMode === 0
-                    onClicked: root.setDisplayMode(0)
-                }
-                QGCButton {
-                    text: qsTr("矢量 Vector")
-                    primary: root.displayMode === 1
-                    onClicked: root.setDisplayMode(1)
-                }
-                Repeater {
-                    model: [5, 20, 100]
-                    QGCButton {
-                        text: modelData + "s"
-                        primary: root.windowSeconds === modelData
-                        onClicked: {
-                            root.windowSeconds = modelData
+                RowLayout {
+                    Layout.alignment: root.width < 620 ? Qt.AlignLeft : Qt.AlignRight
+                    spacing: 6
+                    Repeater {
+                        model: [5, 20, 100]
+                        MagUi.Action {
+                            required property int modelData
+                            text: modelData + " s"
+                            font.family: "Times New Roman"
+                            primary: root.windowSeconds === modelData
+                            onClicked: {
+                                root.windowSeconds = modelData
+                                root.refreshSeries()
+                            }
+                        }
+                    }
+                    Text { Layout.leftMargin: 10; text: qsTr("去均值"); color: root._muted; font.pixelSize: 14 }
+                    MagUi.Toggle {
+                        checked: root.removeMean
+                        onToggled: {
+                            root.removeMean = checked
                             root.refreshSeries()
                         }
                     }
                 }
-                QGCLabel { text: qsTr("去均值"); color: root._muted; font.pointSize: ScreenTools.smallFontPointSize }
-                Switch {
-                    checked: root.removeMean
-                    onToggled: {
-                        root.removeMean = checked
-                        root.refreshSeries()
-                    }
-                }
-                QGCLabel {
-                    visible: !root.liveFollow
-                    text: qsTr("已暂停")
-                    color: root._muted
-                    font.pointSize: ScreenTools.smallFontPointSize
-                }
             }
 
-            ColumnLayout {
+            GridLayout {
                 Layout.fillWidth: true
                 visible: root.displayMode === 0
-                spacing: root._gap
+                columns: root.width < 650 ? 1 : 2
+                rowSpacing: root._gap
+                columnSpacing: root._gap
                 PlotPanel {
                     Layout.fillWidth: true
                     title: "S1"
+                    timestamps: root._scalarSeries.time || []
                     lines: [ { name: "S1", color: root.colorsX[0], values: root._scalarSeries.s1 || [] } ]
                 }
                 PlotPanel {
                     Layout.fillWidth: true
                     title: "S2"
+                    timestamps: root._scalarSeries.time || []
                     lines: [ { name: "S2", color: root.colorsX[1], values: root._scalarSeries.s2 || [] } ]
                 }
                 PlotPanel {
                     Layout.fillWidth: true
+                    Layout.columnSpan: parent.columns
                     title: "S1 − S2"
+                    timestamps: root._scalarSeries.time || []
                     lines: [ { name: "Δ", color: root.colorsX[2], values: root._scalarSeries.diff || [] } ]
                 }
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 3
+                    Layout.columnSpan: parent.columns
+                    columns: root.width < 820 ? 1 : 3
                     columnSpacing: root._gap
                     rowSpacing: root._gap
                     PlotPanel {
@@ -278,7 +237,7 @@ Item {
             GridLayout {
                 Layout.fillWidth: true
                 visible: root.displayMode === 1
-                columns: 3
+                columns: root.width < 820 ? 1 : 3
                 columnSpacing: root._gap
                 rowSpacing: root._gap
                 PlotPanel {
@@ -319,16 +278,6 @@ Item {
                 }
             }
 
-            QGCLabel {
-                Layout.fillWidth: true
-                font.family: "Times New Roman"
-                text: root.displayMode === 0
-                      ? qsTr("标量布局：S1、S2 与 S1−S2 独立图窗")
-                      : qsTr("矢量布局：每个传感器的 X/Y/Z 横向独立显示；切换布局不改变采集协议")
-                color: root._muted
-                font.pointSize: ScreenTools.smallFontPointSize * 0.86
-            }
-            Item { Layout.fillHeight: true }
         }
     }
 }

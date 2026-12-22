@@ -25,7 +25,9 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QEventLoop>
+#include <QtCore/QFile>
 #include <QtCore/QFutureWatcher>
+#include <QtCore/QtEndian>
 #include <QtCore/QRunnable>
 #include <QtCore/QTimer>
 #include <QtQml/QQmlEngine>
@@ -349,6 +351,37 @@ void VideoManager::_cleanupOldVideos()
     }
 }
 
+// A muxer can produce a valid-looking header with no video if the operator
+// stops before the first IDR. Read only the top-level box headers, never the movie.
+static bool hasRecordedMedia(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() == 0) {
+        return false;
+    }
+    if (!path.endsWith(".mp4", Qt::CaseInsensitive) && !path.endsWith(".mov", Qt::CaseInsensitive)) {
+        return true;
+    }
+    const qint64 end = file.size();
+    for (qint64 pos = 0; pos <= end - 8; ) {
+        if (!file.seek(pos)) return false;
+        const QByteArray box = file.read(16);
+        if (box.size() < 8) return false;
+        quint64 size = qFromBigEndian<quint32>(box.constData());
+        const quint64 header = size == 1 ? 16 : 8;
+        if (size == 1) {
+            if (box.size() < 16) return false;
+            size = qFromBigEndian<quint64>(box.constData() + 8);
+        } else if (size == 0) {
+            size = end - pos;
+        }
+        if (size < header || size > static_cast<quint64>(end - pos)) return false;
+        if (size > header && box.mid(4, 4) == "mdat") return true;
+        pos += static_cast<qint64>(size);
+    }
+    return false;
+}
+
 void VideoManager::startRecording(const QString &videoFile)
 {
     const VideoReceiver::FILE_FORMAT fileFormat = static_cast<VideoReceiver::FILE_FORMAT>(_videoSettings->recordingFormat()->rawValue().toInt());
@@ -369,6 +402,7 @@ void VideoManager::startRecording(const QString &videoFile)
     const QString ext = kFileExtension[fileFormat];
 
     const QString videoFileNameTemplate = savePath + "/" + videoFileUrl + ".%1" + ext;
+    bool primaryStarted = false;
 
     for (VideoReceiver *receiver : std::as_const(_videoReceivers)) {
         if (!receiver->started()) {
@@ -377,8 +411,10 @@ void VideoManager::startRecording(const QString &videoFile)
         }
         const QString streamName = (receiver->name() == QStringLiteral("videoContent")) ? "" : (receiver->name() + ".");
         const QString videoFileName = videoFileNameTemplate.arg(streamName);
+        primaryStarted |= !receiver->isThermal();
         receiver->startRecording(videoFileName, fileFormat);
     }
+    if (!primaryStarted) emit recordingError(tr("视频流尚未就绪"));
 }
 
 void VideoManager::stopRecording()
@@ -399,10 +435,16 @@ void VideoManager::grabImage(const QString &imageFile)
 
     emit imageFileChanged(_imageFile);
 
+    // A single image path belongs to one receiver. An idle thermal
+    // receiver can otherwise report failure before the primary frame arrives,
+    // or overwrite the same file when both cameras are streaming.
     for (VideoReceiver *receiver : std::as_const(_videoReceivers)) {
-        receiver->takeScreenshot(_imageFile);
-        // QSharedPointer<QQuickItemGrabResult> result = receiver->widget()->grabToImage(const QSize &targetSize = QSize())
+        if (!receiver->isThermal()) {
+            receiver->takeScreenshot(_imageFile);
+            return;
+        }
     }
+    emit screenshotComplete(false, _imageFile);
 }
 
 double VideoManager::aspectRatio() const
@@ -927,12 +969,29 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         }
     });
 
+    if (!receiver->isThermal()) {
+        (void) connect(receiver, &VideoReceiver::onStartRecordingComplete, this, [this](VideoReceiver::STATUS status) {
+            if (status != VideoReceiver::STATUS_OK) emit recordingError(tr("录像启动失败，请检查视频流和保存目录"));
+        });
+        (void) connect(receiver, &VideoReceiver::onStopRecordingComplete, this, [this](VideoReceiver::STATUS status) {
+            if (status != VideoReceiver::STATUS_OK && _recording) emit recordingError(tr("录像停止失败，请检查视频流"));
+        });
+    }
     (void) connect(receiver, &VideoReceiver::recordingChanged, this, [this, receiver](bool active) {
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "recording changed, active:" << (active ? "yes" : "no");
         if (!receiver->isThermal()) {
             _recording = active;
             if (!active) {
                 _subtitleWriter->stopCapturingTelemetry();
+                if (_recordingFile.isEmpty()) {
+                    emit recordingError(tr("未收到视频关键帧，未生成有效录像"));
+                } else if (!hasRecordedMedia(_recordingFile)) {
+                    emit recordingError(tr("文件没有有效视频数据，请检查码流和存储空间"));
+                } else {
+                    emit recordingFinished(_recordingFile);
+                }
+                _recordingFile.clear();
+                _recordingStartTime = 0;
             }
             emit recordingChanged(_recording);
         }
@@ -941,6 +1000,9 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
     (void) connect(receiver, &VideoReceiver::recordingStarted, this, [this, receiver](const QString &filename) {
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "recording started";
         if (!receiver->isThermal()) {
+            _recordingFile = filename.startsWith("file:") ? QUrl(filename).toLocalFile() : filename;
+            _recordingStartTime = QDateTime::currentMSecsSinceEpoch();
+            emit recordingStarted(_recordingFile);
             _subtitleWriter->startCapturingTelemetry(filename, videoSize());
         }
     });

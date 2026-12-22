@@ -1,7 +1,6 @@
 #include "PhotoOverlayController.h"
 
 #include "Common/MagLabPaths.h"
-#include "Archive/MissionArchiveManager.h"
 #include "GeoCameraProjector.h"
 
 #include "Common/MagColorMap.h"
@@ -31,6 +30,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <cmath>
+#include <QImageReader>
 
 namespace {
 
@@ -54,6 +54,11 @@ struct PhotoPose {
 QString sidecarFor(const QString& photoPath)
 {
     const QFileInfo info(photoPath);
+    // New captures keep pose and image together, avoiding collisions across tasks.
+    const QString photos = MagLabPaths::instance()->photoDir();
+    if (!photos.isEmpty() && info.absolutePath().startsWith(photos + "/")) {
+        return info.dir().filePath(QStringLiteral("txt%1.txt").arg(info.completeBaseName()));
+    }
     return QDir(MagLabPaths::instance()->photoMetaDir()).filePath(
                 QStringLiteral("txt%1.txt").arg(info.completeBaseName()));
 }
@@ -968,14 +973,24 @@ bool PhotoOverlayController::importPoseSidecar(const QString& photoPath, const Q
     if (QFileInfo(sidecarPath).absoluteFilePath() == QFileInfo(target).absoluteFilePath()) {
         return true;
     }
-    QFile::remove(target);
-    if (!QFile::copy(sidecarPath, target)) {
+    QFile input(sidecarPath);
+    QSaveFile output(target);
+    if (!input.open(QIODevice::ReadOnly) || input.size() <= 0 ||
+        !output.open(QIODevice::WriteOnly) || output.write(input.readAll()) != input.size() || !output.commit()) {
         _setError(tr("无法复制位姿文件到照片目录"));
         return false;
     }
     _setError({});
     _setStatus(tr("已导入照片位姿：%1").arg(QFileInfo(target).fileName()));
     return true;
+}
+
+bool PhotoOverlayController::captureReady(const QString& path) const
+{
+    // Our snapshots are JPEGs. A file can exist while the encoder is still writing.
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) && file.size() > 4 && file.seek(file.size() - 2)
+           && file.read(2) == QByteArray::fromHex("ffd9");
 }
 
 bool PhotoOverlayController::photoFileExists(const QString& photoPath) const
@@ -1001,6 +1016,12 @@ bool PhotoOverlayController::hasMagSidecar(const QString& magImagePath) const
 QString PhotoOverlayController::writeSidecar(const QString& photoPath, double lon, double lat,
                                              double altitude, double roll, double pitch, double yaw)
 {
+    return writeCaptureSidecar(photoPath, lon, lat, altitude, roll, pitch, yaw, _heightAGL);
+}
+
+QString PhotoOverlayController::writeCaptureSidecar(const QString& photoPath, double lon, double lat,
+                                                    double altitude, double roll, double pitch, double yaw, double agl)
+{
     if (photoPath.isEmpty() || !std::isfinite(lon) || !std::isfinite(lat) ||
         !std::isfinite(altitude) || !std::isfinite(roll) ||
         !std::isfinite(pitch) || !std::isfinite(yaw)) {
@@ -1020,8 +1041,8 @@ QString PhotoOverlayController::writeSidecar(const QString& photoPath, double lo
     out << lon << "," << lat << "\n";
     out << roll << "," << pitch << "," << yaw << "\n";
     out << altitude << "\n";
-    if (std::isfinite(_heightAGL) && _heightAGL > 0.0) {
-        out << _heightAGL << "\n";
+    if (std::isfinite(agl) && agl > 0.0) {
+        out << agl << "\n";
     }
     out.flush();
     if (out.status() != QTextStream::Ok || !file.commit()) {
@@ -1039,13 +1060,14 @@ QString PhotoOverlayController::savePreviewImage(const QImage& image)
         _setError(tr("预览图为空，无法保存"));
         return {};
     }
-    const QString outDir = MagLabPaths::instance()->photoOverlayDir();
+    const QString source = _lastTrajectoryPath.isEmpty() ? _lastPhotoPath : _lastTrajectoryPath;
+    const QString outDir = MagLabPaths::instance()->sessionDir("photo-overlays", source, -1);
     if (outDir.isEmpty()) {
         _setError(tr("无法创建照片叠加输出目录"));
         return {};
     }
     QDir().mkpath(outDir);
-    const QString sessionName = MissionArchiveManager::instance()->currentSessionName();
+    const QString sessionName = QDir(outDir).dirName();
     const QString path = QDir(outDir).filePath(
                 QStringLiteral("%1_overlay_%2.png")
                     .arg(sessionName, QUuid::createUuid().toString(QUuid::Id128)));
@@ -1080,13 +1102,14 @@ QString PhotoOverlayController::saveOutput()
         _setError(decorated.error);
         return {};
     }
-    const QString outDir = MagLabPaths::instance()->photoOverlayDir();
+    const QString source = _lastTrajectoryPath.isEmpty() ? _lastPhotoPath : _lastTrajectoryPath;
+    const QString outDir = MagLabPaths::instance()->sessionDir("photo-overlays", source, -1);
     if (outDir.isEmpty()) {
         _setError(tr("无法创建照片叠加输出目录"));
         return {};
     }
     QDir().mkpath(outDir);
-    const QString sessionName = MissionArchiveManager::instance()->currentSessionName();
+    const QString sessionName = QDir(outDir).dirName();
     const QString path = QDir(outDir).filePath(
                 QStringLiteral("%1_overlay_%2.png")
                     .arg(sessionName, QUuid::createUuid().toString(QUuid::Id128)));
@@ -1292,6 +1315,41 @@ QVariantMap PhotoOverlayController::pixelToGeo(const QString& photoPath, double 
     return result;
 }
 
+QVariantMap PhotoOverlayController::rawPixelToGeo(const QString& photoPath, double x, double y) const
+{
+    QVariantMap result;
+    result[QStringLiteral("valid")] = false;
+    QImage photo(photoPath);
+    if (photo.isNull()) return result;
+    const QString sidecar = QFileInfo::exists(sidecarFor(photoPath))
+            ? sidecarFor(photoPath) : legacyAdjacentSidecar(photoPath);
+    PhotoPose pose;
+    QString error;
+    if (!readPose(sidecar, pose, error)) return result;
+    const double u = x;
+    const double v = y;
+    if (u < 0.0 || v < 0.0 || u > photo.width() - 1 || v > photo.height() - 1) return result;
+    GeoCameraProjector::CameraIntrinsics K =
+        GeoCameraProjector::intrinsicsFromFov(photo.width(), photo.height(), _hfov, _vfov);
+    GeoCameraProjector::CameraPose cameraPose;
+    cameraPose.refLatDeg = pose.lat;
+    cameraPose.refLonDeg = pose.lon;
+    const double effectiveAgl = _heightAGL > 0.1 ? _heightAGL : pose.agl;
+    cameraPose.refAltM = (std::isfinite(pose.altitude) && std::abs(pose.altitude) > 0.001)
+            ? pose.altitude - effectiveAgl : 0.0;
+    cameraPose.heightAGL = effectiveAgl;
+    const bool fullAttitude = MagSurveySettings::instance()->photoAttitudeMode() == QStringLiteral("full");
+    cameraPose.rollDeg = fullAttitude ? pose.roll : 0.0;
+    cameraPose.pitchDeg = fullAttitude ? pose.pitch : 0.0;
+    cameraPose.yawDeg = pose.yaw + _yawOffset;
+    GeoCameraProjector::GeoPoint geo;
+    if (!GeoCameraProjector::pixelToGeoByPose(u, v, 0.0, cameraPose, K, geo)) return result;
+    result[QStringLiteral("valid")] = true;
+    result[QStringLiteral("lon")] = geo.lonDeg;
+    result[QStringLiteral("lat")] = geo.latDeg;
+    return result;
+}
+
 QVariantMap PhotoOverlayController::geoToPixel(const QString& photoPath, double lon, double lat) const
 {
     QVariantMap result;
@@ -1341,8 +1399,11 @@ QVariantMap PhotoOverlayController::mapPixelToGeo(const QString& magImagePath, d
 {
     QVariantMap result;
     result[QStringLiteral("valid")] = false;
-    QImage mag(magImagePath);
-    if (mag.isNull() || mag.width() < 2 || mag.height() < 2) return result;
+    const QSize mag = QImageReader(magImagePath).size();
+    if (mag.width() < 2 || mag.height() < 2 || !std::isfinite(x) || !std::isfinite(y) ||
+        x < 0 || y < 0 || x > mag.width() || y > mag.height()) {
+        return result;
+    }
     const QFileInfo info(magImagePath);
     const QString sidecar = info.dir().filePath(QStringLiteral("txt%1.txt").arg(info.completeBaseName()));
     Corner corners[4];

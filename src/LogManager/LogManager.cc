@@ -3,6 +3,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QEvent>
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QPointer>
@@ -113,8 +114,9 @@ LogManager::~LogManager()
         s_instance.store(nullptr, std::memory_order_release);
     }
 
-    // Drain any already-queued invokeMethod lambdas that reference us.
-    QCoreApplication::processEvents();
+    // Only flush our queued log calls. After app.shutdown(), dispatching
+    // unrelated events can run tile requests against a destroyed network manager.
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
 
     _flushTimer.stop();
     _flushToDisk();
