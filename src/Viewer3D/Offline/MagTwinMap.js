@@ -374,7 +374,7 @@
             tag.textContent=info+(compact?'':'\n'+detail)+(selected?'\n'+stamp+'\n'+(p.sensorTime??'')+'  '+p.alt.toFixed(1)+' m · FIX '+p.fix:'');
             tag.title=stamp+'\n'+detail+'\n'+(p.alignment||p.source||'')+(p.axes?'\nXYZ  '+p.axes.join('  '):'');
         }
-        return {draw,reset,track,close:review.close,syncVisibility:review.syncVisibility,
+        return {draw,reset,track,renderPreview:review.renderPreview,close:review.close,syncVisibility:review.syncVisibility,
             resetDemo(){review.resetDemo(current?.demo);},
             clearChart(){geography=[];},zoom,bindChart,setEvidence,focusEvidence,
             hasEvidence:()=>!!overlay || fixes.length>0,count:()=>fixes.length,

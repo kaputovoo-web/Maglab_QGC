@@ -57,6 +57,7 @@ Item {
 
     Canvas {
         id: horizon
+        visible: !hud.frame.reviewOpen
         objectName: "magTwinHorizon"
         anchors.centerIn: parent
         anchors.alignWhenCentered: false
@@ -274,7 +275,7 @@ Item {
             }
         }
     }
-    Strip { leftSide: true }
+    Strip { leftSide: true; visible: !hud.frame.reviewOpen }
     Strip { leftSide: false; visible: !hud.frame.panelOpen }
     Rectangle {
         anchors.bottom: parent.bottom

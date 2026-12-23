@@ -207,11 +207,13 @@
         checks('flightOptions',{aircraft:'机体',track:'实际航迹',route:'规划航线',waypoints:'航点',home:'返航点',sensors:'探头中心',
             projection:'投影线',centerMap:'局部图跟随'});
         checks('magOptions',{reading:'实时标注',profile:'磁场曲线',curtain:'三维幕帘',surface:'海面测线',map:'磁图',contours:'等值线',
-            zero:'去基线',reverse:'色图反转',fill:'线间插值'},true);
+            zero:'去基线',fill:'线间插值'},true);
+        checks('paletteOptions',{reverse:'色图反转'},true);
         // Labels and projections belong to the viewport, not the survey data.
         checks('fusionOptions',{photoLayer:'照片叠加',candidateLayer:'检测候选'});
-        checks('diagnostics',{stats:'性能统计',legend:'颜色标尺',peaks:'异常峰值'});
-        checks('seaOptions',{water:'动态海面',reflection:'水面反光',grid:'参考网格',floor:'海底参考面',chart:'本地边界'});
+        checks('magOptions',{legend:'色棒',peaks:'异常峰值'});
+        checks('diagnostics',{stats:'性能统计'});
+        checks('seaOptions',{water:'动态海面',reflection:'水面反光',grid:'参考网格',floor:'海底 −120 m',chart:'本地边界'});
         checks('demoOptions',{ship:'船只',target:'模拟异常点',objects:'对象标注'});
         ranges('magRanges',[['offset','偏移 m',0,12,.2],['gain','振幅倍率',.1,3,.1],
             ['radius','线旁邻域 m',1,12,1],['interval','等值间隔',1,25,1],['opacity','磁图透明度',.05,1,.05]],true);
@@ -235,8 +237,19 @@
         bind(el('style'),'style',false);
         bind(el('qualityLevel'),'quality',false,true);
         const drawer=el('drawer');
+        const tabs=['mag','scene','replay'];
+        function switchTab(active){
+            for(const name of tabs){
+                el(name+'Tab').setAttribute('aria-pressed',String(name===active));
+                el(name+'Layers').hidden=name!==active;
+            }
+            drawer.scrollTop=0;
+        }
+        for(const name of tabs)el(name+'Tab').onclick=()=>switchTab(name);
+        switchTab('mag');
         function open(show){
             map.close();
+            if(show)el('runChoice').hidden=true;
             drawer.hidden=!show;
             el('layers').setAttribute('aria-expanded',String(show));
         }
@@ -275,7 +288,8 @@
             map.setEvidence(packet);
             const count=map.count();
             el('fusionSummary').textContent=[packet.corrected,packet.image?'已同步叠加图':'',
-                count?count+' 个检测候选点':''].filter(Boolean).join(' · ')||'暂无叠加图或检测结果';
+                count?count+' 个候选点':''].filter(Boolean).join(' · ');
+            el('fusionActions').hidden=!map.hasEvidence();
             el('locateFusion').disabled=!map.hasEvidence();
             el('nextCandidate').disabled=!count;
         }
@@ -338,6 +352,7 @@
         }
         el('capture').onclick=event=>{
             if(event.isTrusted && recorder && !el('capture').hidden) {
+                if(!drawer.hidden)open(false);
                 if(!recorder.active){
                     if(o.style==='natural')set('style','clear',false);
                     if(!survey().options.map)set('map',true,true);
@@ -372,7 +387,7 @@
             el('record').hidden=name!=='replay';
             el('playback').hidden=name!=='replay';
             el('objectsPanel').hidden=name!=='demo';
-            el('datum').textContent=name==='demo'?'模拟测线 · 点击金色异常点判读':name==='replay'?'首个有效定位高度为 0 m · 记录回放':'起飞点为海面 0 m · 非实测海图';
+            el('datum').textContent=name==='demo'?'模拟测线':name==='replay'?'相对首个定位点':'起飞点 0 m · 非实测海图';
             el('tools').hidden=el('mini').hidden=false;
             changeSurvey();
         }
@@ -396,7 +411,7 @@
             lastInfo=now;
             lastSource=state.source;
             if(!state.demo&&!api.player())el('datum').textContent=state.source==='PROBE'?
-                '首个定位点为 0 m':'起飞点为海面 0 m · 非实测海图';
+                '首个定位点为 0 m':'起飞点 0 m · 非实测海图';
             el('source').hidden=!['DEMO','REPLAY','PROBE'].includes(state.source);
             el('source').textContent=el('source').hidden?'':state.source==='PROBE'?'独立探头':state.source;
             el('recenter').disabled=!state.subject && (!p || p.x===undefined);
@@ -404,8 +419,9 @@
             el('locate').disabled=!located;
             el('pin').disabled=stale;
             const quality=stale?(p?'断流':'等待采样'):!located?'无有效定位':p.recorded===false?'未记录':!p.mapped?'超出底图':'同帧定位';
-            el('quality').textContent=quality+' · '+s.stats.received+' 帧 · 跳号 '+s.stats.skipped+
-                ' · 时钟回退 '+s.stats.clockJumps+' · 原始时间 '+(p?.sensorTime??'—');
+            el('quality').textContent=quality+' · '+s.stats.received+' 帧'+
+                (s.stats.skipped?' · 跳号 '+s.stats.skipped:'')+(s.stats.clockJumps?' · 时钟回退 '+s.stats.clockJumps:'');
+            el('quality').title=p?.sensorTime??'';
             el('legend').hidden=!o.legend || o.style==='natural';
             const axes=el('vectorReading');
             axes.hidden=stale || !p?.axes;
@@ -424,7 +440,7 @@
                 for(const [id,n] of [['low',-1],['mid',0],['high',1]])el(id).textContent=(s.mid+s.range*n).toFixed(2);
             }
             const player=api.player();
-            if(player)el('quality').textContent+=' · 跳过 '+player.skipped+' 行';
+            if(player?.skipped)el('quality').textContent+=' · 跳过 '+player.skipped+' 行';
             if(player){
                 el('pause').textContent=player.playing?'暂停':'播放';
                 el('seek').max=player.duration;
@@ -435,7 +451,7 @@
             const span=n>1?p.ms-s.history.at(-n).ms:0;
             const rate=span>0?(n-1)*1000/span:null;
             console.log('MAGTWIN_HUD:'+JSON.stringify({...state.frame,source:state.source,
-                panelOpen:!drawer.hidden || !el('review').hidden,rate:stale?null:rate,mag:stale?quality:(p.vector?'VEC':'S1/S2'),valid:!!state.subject}));
+                reviewOpen:!el('review').hidden,panelOpen:!drawer.hidden || !el('review').hidden,rate:stale?null:rate,mag:stale?quality:(p.vector?'VEC':'S1/S2'),valid:!!state.subject}));
             el('stats').hidden=!o.stats;
             if(now-started>=1000) {
                 if(o.stats&&interval.length) {

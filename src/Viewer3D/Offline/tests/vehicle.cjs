@@ -66,7 +66,7 @@ const ctx = vm.createContext({
     cancelAnimationFrame() {}, addEventListener: surface.addEventListener, removeEventListener() {},
 });
 ctx.window = ctx;
-for (const file of ['MagTwinModels.js', 'QuadPlane3000.js', 'MagTwinUAVData.js', 'MagTwinSceneData.js', 'MagTwinCharts.js', 'MagTwinSurvey.js', 'MagTwinMarine.js', 'OceanRenderer.js', 'MagTwinReplay.js', 'SubmarineData.js', 'MagTwinReview.js', 'MagTwinMap.js', 'MagTwinScene.js']) vm.runInContext(read(file), ctx);
+for (const file of ['MagTwinModels.js', 'QuadPlane3000.js', 'MagTwinUAVData.js', 'MagTwinSceneData.js', 'MagTwinCharts.js', 'MagTwinSurvey.js', 'MagTwinMarine.js', 'OceanRenderer.js', 'MagTwinReplay.js', 'SubmarineData.js', 'MagTwinNed.js', 'MagTwinTargets.js', 'MagTwinPreview.js', 'MagTwinReview.js', 'MagTwinMap.js', 'MagTwinScene.js']) vm.runInContext(read(file), ctx);
 vm.runInContext(read('index.html').split('<script>')[1].split('</script>')[0], ctx);
 
 const api = ctx.maglabOffline;
@@ -77,6 +77,25 @@ function send(fields) { api.setTelemetry({ ...v, ...fields }); frame(); }
 function close(a, b, tolerance = 1e-6) { assert(Math.abs(a - b) < tolerance, a + ' != ' + b); }
 const vector = (x, y, z) => new T.Vector3(x, y, z);
 assert.equal(api, ctx.maglabAmap);
+{
+    const drawer=element('drawer');
+    drawer.hidden=true;
+    element('layers').click();
+    assert(!drawer.hidden);
+    for(const active of ['scene','replay','mag']){
+        drawer.scrollTop=180;
+        element(active+'Tab').click();
+        assert.equal(drawer.scrollTop,0);
+        for(const name of ['mag','scene','replay']){
+            assert.equal(element(name+'Layers').hidden,name!==active);
+            assert.equal(element(name+'Tab').getAttribute('aria-pressed'),String(name===active));
+        }
+    }
+    element('close').click();
+    assert(drawer.hidden);
+    assert.equal(element('layers').getAttribute('aria-expanded'),'false');
+    console.log('PASS: layer panel, exclusive tab selection, scrolling and close');
+}
 assert.doesNotMatch(read('index.html'),/terrain\.js|maglabTerrain|sentinel\.jpg|qd01\.jpg/);
 api.setActive(false);
 const paused=renders;
@@ -372,6 +391,15 @@ assert(ship.geometry.index.array.some(i => i > 65535));
 assert.equal(ship.geometry.index.count, 420900);
 close(underwater.position.z, .12);
 assert.equal(element('source').textContent, 'DEMO');
+{
+    const demoAircraft=scene.getObjectByName('Marine_DEMO').getObjectByName('UAV_Upright');
+    const start=demoAircraft.position.clone();
+    frame(150);
+    const travel=demoAircraft.position.clone().sub(start).setZ(0).normalize();
+    const nose=vector(0,-1,0).applyQuaternion(demoAircraft.getObjectByName('UAV_Upright_Visual')
+        .getWorldQuaternion(new T.Quaternion())).setZ(0).normalize();
+    close(travel.dot(nose),1);
+}
 assert(scene.getObjectByName('DemoSurvey').children[0].children.length);
 for (const tile of scene.getObjectByName('DemoSurvey').children[0].children) close(tile.position.z,.08);
 api.setCameraMode('target');
@@ -448,6 +476,67 @@ assert(!sub.parent);
 assert(!hull.parent);
 assert.equal(hullFreed,1);
 console.log('PASS: unknown point, depth validation, moment, ship heading, camera framing, replacement and disposal');
+// The four exported vessels use local +Y for the bow. Depth is referenced to
+// the keel of floating ships or the lowest fragment of the wreck.
+{
+    const models=[
+        ['trawler','Fishing_Trawler',31064,26.06,2.45],
+        ['destroyer','Destroyer',23036,148.05,5.67],
+        ['container','Container_Ship',77704,228.22,10],
+        ['wreck','Shipwreck',21484,67.66,0]
+    ];
+    for(const [kind,file,faces,length,draft] of models){
+        vm.runInContext(read(file+'.js'),ctx);
+        api.setCameraMode('target');
+        frame(600);
+        pickPoint(underwater.position.clone().project(camera));
+        assert.equal(element('review').hidden,false);
+        const search=element('targetSearch');
+        search.value=file.toLowerCase().replace('_',' ');
+        search.input();
+        assert.equal(element('kind-'+kind).hidden,false);
+        assert.equal(element('kind-box').hidden,true);
+        if(kind==='wreck'){
+            submit(kind,'','');
+            frame(200);
+            assert.equal(scene.getObjectByName('ManualInterpretations').children.length,0);
+            pickPoint(underwater.position.clone().project(camera));
+        }
+        element('estimateYaw').value='90';
+        submit(kind,kind==='wreck'?'40':'','145');
+        frame(250);
+        const mesh=scene.getObjectByName('Interpreted_'+file);
+        assert(mesh);
+        const {geometry:g}=mesh;
+        assert.equal(g.index.count,faces*3);
+        assert.equal(g.index.array.BYTES_PER_ELEMENT,kind==='container'?4:2);
+        close(g.boundingBox.getSize(vector()).y,length,.02);
+        close(g.boundingBox.min.z+mesh.position.z,kind==='wreck'?-40:-draft,.005);
+        close(vector(0,1,0).applyQuaternion(mesh.quaternion).x,1);
+        const mid=g.boundingBox.getCenter(vector()).applyMatrix4(mesh.matrixWorld);
+        for(let i=0;i<g.attributes.position.count;i++){
+            const p=vector().fromBufferAttribute(g.attributes.position,i).applyMatrix4(mesh.matrixWorld).project(camera);
+            assert(Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))<1,file+' out of frame');
+        }
+        let freed=0;
+        g.addEventListener('dispose',()=>++freed);
+        pickPoint(mid.clone().project(camera));
+        assert.equal(element('kind-'+kind).getAttribute('aria-pressed'),'true');
+        element('kind-sphere').click();
+        assert.equal(freed,0);
+        if(kind!=='wreck'){
+            submit(kind,'15','');
+            frame(200);
+            const updated=scene.getObjectByName('Interpreted_'+file);
+            close(updated.position.z+updated.geometry.boundingBox.min.z,-15);
+            assert.equal(updated.geometry,g);
+            pickPoint(g.boundingBox.getCenter(vector()).applyMatrix4(updated.matrixWorld).project(camera));
+        }
+        element('undoReview').click();
+        assert.equal(freed,1);
+    }
+    console.log('PASS: four vessel exports, search, unknown wreck depth, heading, draft, per-vertex camera fit, sharing and undo');
+}
 let shipFreed = 0;
 ship.geometry.addEventListener('dispose', () => ++shipFreed);
 change('sceneMode','marine');
@@ -466,9 +555,10 @@ frame(550);
 const model = scene.getObjectByName('UAV_Upright');
 const pose = model.parent;
 close(pose.position.clone().project(camera).y,-.28);
-const rotors = model.children.slice(1);
+const visual = model.getObjectByName('UAV_Upright_Visual');
+const rotors = visual.children.slice(1);
 assert.equal(rotors.length, 4);
-assert.equal(model.children.reduce((sum, m) => sum + m.geometry.index.count / 3, 0), 154674);
+assert.equal(visual.children.reduce((sum, m) => sum + m.geometry.index.count / 3, 0), 154674);
 const fov = pose.children.find(m => m.renderOrder === 18);
 assert(fov.visible);
 assert.equal(fov.geometry.index.count,12);
@@ -510,7 +600,15 @@ for (const [heading, x, y] of [[0,0,1], [90,1,0], [180,0,-1], [270,-1,0]]) {
     send({ relative: null });
     assert(!pose.visible);
     send({ heading });
-    const nose = vector(0, 1, 0).applyQuaternion(model.getWorldQuaternion(new T.Quaternion()));
+    // Use the actual exported nose axis so a reversed mesh cannot pass by
+    // checking only the vehicle telemetry frame.
+    const nose = vector(0, -1, 0).applyQuaternion(visual.getWorldQuaternion(new T.Quaternion()));
+    close(nose.distanceTo(vector(0,1,0).applyQuaternion(pose.quaternion)),0);
+    for(const rotor of rotors){
+        const [px,py,pz]=ctx.MagTwinUAVData[rotor.name].pivot;
+        const hub=pose.localToWorld(vector(-px,-py,pz));
+        close(hub.distanceTo(rotor.getWorldPosition(vector())),0);
+    }
     close(nose.distanceTo(vector(x, y, 0)), 0);
     close(camera.getWorldDirection(vector()).setZ(0).normalize().dot(nose), 1);
 }
@@ -519,6 +617,8 @@ send({ pitch: 20, roll: 15, lon: 120.001, lat: 35.951 });
 assert(vector(0, 1, 0).applyQuaternion(pose.quaternion).z > 0);
 assert(vector(1, 0, 0).applyQuaternion(pose.quaternion).z < 0);
 close(fov.getWorldQuaternion(new T.Quaternion()).angleTo(pose.quaternion), 0);
+close(vector(0,-1,0).applyQuaternion(visual.getWorldQuaternion(new T.Quaternion()))
+    .distanceTo(vector(0,1,0).applyQuaternion(pose.quaternion)),0);
 checkFootprint();
 close(pose.position.x, 90.22, 0.1);
 close(pose.position.y, 110.96, 0.1);
@@ -533,6 +633,31 @@ api.setCameraMode('top');
 frame(550);
 assert(camera.getWorldDirection(vector()).z < -0.9999);
 assert(vector(0, 1, 0).applyQuaternion(camera.quaternion).y > 0.9999);
+{
+    const globe=element('ned');
+    globe.getBoundingClientRect=()=>({width:132,height:132,left:0,top:0});
+    globe.setPointerCapture=()=>{};
+    const point=(x,y)=>({button:0,pointerId:3,clientX:x,clientY:y,type:'pointerup'});
+    const click=(x,y)=>{globe.pointerdown(point(x,y));globe.pointerup(point(x,y));frame();};
+    const radius=camera.position.distanceTo(pose.position);
+    click(66,22); // top view: X north at the top, orbit to the north side
+    close(camera.getWorldDirection(vector()).y,-1);
+    click(22,66); // positive Y east is now screen-left
+    close(camera.getWorldDirection(vector()).x,-1);
+    click(66,110); // positive Z down is at the bottom
+    close(camera.getWorldDirection(vector()).z,1);
+    globe.pointerdown(point(55,45));
+    globe.pointermove(point(71,66));
+    globe.pointerup(point(71,66));
+    frame();
+    assert(camera.getWorldDirection(vector()).z<.99);
+    close(camera.position.distanceTo(pose.position),radius);
+    globe.keydown({key:'Home',preventDefault(){}});
+    frame();
+    close(camera.getWorldDirection(vector()).z,-1);
+    close(vector(0,1,0).applyQuaternion(camera.quaternion).y,1);
+    console.log('PASS: NED X north, Y east, Z down, axis alignment, polar drag and range preservation');
+}
 events.pointerdown({ clientX: 0, clientY: 0, button: 2 });
 const beforePan = camera.position.clone();
 events.pointermove({ clientX: 100, clientY: 0 });
@@ -559,8 +684,8 @@ api.setCameraMode('follow');
 frame();
 assert(model.visible);
 let disposed = 0;
-for (const mesh of model.children) mesh.geometry.addEventListener('dispose', () => ++disposed);
-model.children[0].material.addEventListener('dispose', () => ++disposed);
+for (const mesh of visual.children) mesh.geometry.addEventListener('dispose', () => ++disposed);
+visual.children[0].material.addEventListener('dispose', () => ++disposed);
 send({ session: 2, id: 2, heading: 180 });
 assert.equal(disposed, 6);
 assert.equal(model.parent, null);
@@ -680,6 +805,9 @@ if (process.argv[2]) {
     assert.equal(player.survey.history.length,1);
     assert.equal(player.survey.latest.d,500);
     assert(player.aircraft.visible);
+    const replayVisual=player.aircraft.getObjectByName('UAV_Upright_Visual');
+    close(vector(0,-1,0).applyQuaternion(replayVisual.getWorldQuaternion(new T.Quaternion())).x,1);
+    console.log('PASS: corrected multirotor nose in demo, replay, four live headings and combined pitch/roll');
     player.dispose();
     assert.equal(root.children.length,0);
     console.log('PASS: host sync, gaps, rollover, malformed rows, reverse seek without future samples');
@@ -766,6 +894,7 @@ console.log('PASS: 8 viewport projections, 20 demo cycles and six modes');
     delete ctx.visualViewport;
     frame(300);
     assert(element('fusionSummary').textContent.includes('1 个'));
+    assert.equal(element('fusionActions').hidden,false);
     assert.equal(interpretation.children.length,0);
     element('nextCandidate').click();
     assert.match(element('observation').textContent,/YOLO.*#01/);
@@ -781,6 +910,8 @@ console.log('PASS: 8 viewport projections, 20 demo cycles and six modes');
     frame(300);
     assert.equal(interpretation.children.length,1);
     api.setEvidence({});
+    assert.equal(element('fusionActions').hidden,true);
+    assert.equal(element('fusionSummary').textContent,'');
     frame(300);
     assert.equal(interpretation.children.length,0);
     console.log('PASS: source badge, mini pan/resize/reset, YOLO candidate, manual approval and cleanup');

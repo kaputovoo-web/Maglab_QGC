@@ -29,7 +29,7 @@
     </nav>
     <div id="actions"><button id="capture" hidden title="同步绘制磁图与保存航磁数据">开始绘图并记录</button>
     <button id="detectRun" hidden>YOLO 检测</button>
-    <button id="layers" aria-expanded="false" title="场景与航磁图层">
+    <button id="layers" aria-controls="drawer" aria-expanded="false" title="场景与航磁图层">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m2 7 10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg> 图层
     </button></div>
     <div id="runChoice" hidden>
@@ -37,55 +37,107 @@
     </div>
     <div id="context"><b id="source" hidden></b><span id="datum"></span></div>
 </div>
+<canvas id="ned" width="264" height="264" tabindex="0" role="group" aria-label="NED 视角球，X 北、Y 东、Z 下。拖动或用方向键旋转，Home 回到俯视。" title="拖动旋转 · 点轴对齐 · X 北 / Y 东 / Z 下"></canvas>
 <div id="status">正在加载离线场景…</div>
-<aside id="drawer" hidden>
-    <header>场景与图层 <button id="close" title="关闭图层">×</button></header>
-    <details open><summary>任务融合</summary>
-        <div id="fusionOptions"></div>
-        <small id="fusionSummary">暂无叠加图或检测结果</small>
-        <footer><button id="locateFusion" disabled>定位测区</button><button id="nextCandidate" disabled>下一候选点</button></footer>
-    </details>
-    <details><summary>飞行与测量</summary><div id="flightOptions"></div></details>
-    <details open><summary>航磁 · 实时磁图</summary>
-        <div id="magOptions"></div>
-        <label><span id="channelMode">通道</span><select id="channel"></select></label>
-        <small id="vectorReading" hidden></small>
-        <label id="priorRow" hidden>上次磁图 · 参考<input type="checkbox" id="priorVisible" checked></label>
-        <label>时间窗<select id="window"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="-1">连续段</option><option value="0">缓存全段</option></select></label>
-        <label>色标<select id="palette"></select></label>
-        <label>量程<select id="scale"><option value="fixed">固定</option><option value="auto">自动</option><option value="p95">P95</option></select></label>
-        <div id="magRanges"></div>
-        <footer><button id="pin">当前值设为基线</button><button id="locate">定位</button><button id="clear">清空</button></footer>
+<aside id="drawer" hidden aria-label="图层">
+    <header>
+        <nav aria-label="图层分类">
+            <button id="magTab" aria-controls="magLayers" aria-pressed="true">
+                <svg viewBox="0 0 20 20"><path d="M2 10h3l2-6 5 12 2-6h4"/></svg>航磁
+            </button>
+            <button id="sceneTab" aria-controls="sceneLayers" aria-pressed="false">
+                <svg viewBox="0 0 20 20"><path d="M10 2 2 6v8l8 4 8-4V6zM2 6l8 4 8-4M10 10v8"/></svg>场景
+            </button>
+            <button id="replayTab" aria-controls="replayLayers" aria-pressed="false">
+                <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="m8 6 6 4-6 4z"/></svg>回放
+            </button>
+        </nav>
+        <button id="close" aria-label="关闭图层"><svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+    </header>
+    <section id="magLayers">
+        <div class="layerGroup">
+            <label><span id="channelMode">通道</span><select id="channel"></select></label>
+            <small id="vectorReading" hidden></small>
+            <div id="magOptions"></div>
+            <label id="priorRow" hidden>上次磁图<input type="checkbox" id="priorVisible" checked></label>
+            <footer><button id="pin">设为基线</button><button id="locate">定位</button><button id="clear">清空</button></footer>
+        </div>
+        <div class="layerGroup">
+            <div id="fusionOptions"></div>
+            <small id="fusionSummary"></small>
+            <footer id="fusionActions" hidden><button id="locateFusion" disabled>定位测区</button><button id="nextCandidate" disabled>下一候选点</button></footer>
+        </div>
+        <details>
+            <summary>磁图参数</summary>
+            <label>时间窗<select id="window"><option value="10">10 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="-1">连续段</option><option value="0">缓存全段</option></select></label>
+            <label>色标<select id="palette"></select></label>
+            <label>量程<select id="scale"><option value="fixed">固定</option><option value="auto">自动</option><option value="p95">P95</option></select></label>
+            <div id="paletteOptions"></div><div id="magRanges"></div>
+        </details>
         <small id="quality"></small>
-    </details>
-    <details><summary>海面与测区边界</summary>
-        <div id="seaOptions"></div><div id="seaRanges"></div>
-        <label>图形质量<select id="qualityLevel"><option value="0">低</option><option value="1" selected>中</option><option value="2">高</option></select></label>
-        <label class="upload">导入 WGS84 边界 · GeoJSON<input id="geojson" type="file" accept=".geojson,.json"></label>
-        <small>示意海底 −120 m</small>
-    </details>
-    <details id="objectsPanel"><summary>演示对象</summary>
-        <div id="demoOptions"></div><div id="demoRanges"></div>
-        <footer><button data-mode="ship">观察船只</button><button data-mode="target">查看异常点</button></footer>
-    </details>
-    <details><summary>本地回放与诊断</summary>
-        <label>记录时间<select id="clockType"><option value="clock">HHMMSS.ms</option><option value="seconds">累计秒</option></select></label>
-        <label class="upload" id="import">导入原始记录 / AMC / ITL-ACNN<input id="file" type="file" accept=".csv,.txt"></label>
-        <small>仅离线时可回放。连接载具或接收航磁数据将退出演示与文件回放。</small>
-        <div id="diagnostics"></div>
-    </details>
+    </section>
+    <section id="sceneLayers" hidden>
+        <div id="flightOptions" class="layerGroup"></div>
+        <div class="layerGroup">
+            <div id="seaOptions"></div>
+            <label>画质<select id="qualityLevel"><option value="0">低</option><option value="1" selected>中</option><option value="2">高</option></select></label>
+            <div id="seaRanges"></div>
+            <label class="upload" title="WGS84 · GeoJSON">导入测区边界<input id="geojson" type="file" accept=".geojson,.json"></label>
+        </div>
+        <details id="objectsPanel"><summary>演示对象</summary>
+            <div id="demoOptions"></div><div id="demoRanges"></div>
+            <footer><button data-mode="ship">观察船只</button><button data-mode="target">查看异常点</button></footer>
+        </details>
+    </section>
+    <section id="replayLayers" hidden>
+        <div class="layerGroup">
+            <label>记录时间<select id="clockType"><option value="clock">HHMMSS.ms</option><option value="seconds">累计秒</option></select></label>
+            <label class="upload" id="import" title="原始记录 / AMC / ITL-ACNN · CSV / TXT">导入航磁记录<input id="file" type="file" accept=".csv,.txt"></label>
+        </div>
+        <div id="diagnostics" class="layerGroup"></div>
+    </section>
 </aside>
-<aside id="review" hidden aria-label="磁异常判读">
-    <header>磁异常判读 <button id="reviewClose" aria-label="关闭">×</button></header>
+<aside id="review" hidden role="dialog" aria-label="磁异常判读">
+    <header><span><i></i>磁异常判读</span><button type="button" id="reviewClose" aria-label="关闭">×</button></header>
     <div id="observation"></div>
     <form id="reviewForm">
-        <fieldset id="kind"><legend>目标类型</legend>
-            <div id="kindChoices"></div>
-        </fieldset>
-        <label><span id="depthTitle">估计深度 · m</span><input type="number" min="0.001" max="10000" step="any" placeholder="未知" id="estimateDepth"></label>
-        <label>磁矩模长 · A·m²<input type="number" min="0" step="any" placeholder="未知" id="moment"></label>
-        <label>模型方位 · °<input type="number" min="0" max="359.999" step="any" placeholder="正北 0°" id="estimateYaw"></label>
-        <small>人工判断仅作标注。船体默认浮于海面，潜艇深度按艇体中心计算。</small>
+        <div id="targetBrowser">
+            <div id="catalog">
+                <label id="searchRow">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                    <input id="targetSearch" type="search" aria-label="搜索模型" placeholder="名称或文件名" autocomplete="off">
+                </label>
+                <div id="kindChoices"></div>
+                <div id="noTargets" hidden>没有匹配的模型</div>
+            </div>
+            <section id="modelPane">
+                <canvas id="modelPreview" hidden tabindex="0" aria-label="模型预览，拖动旋转，滚轮缩放，双击复位"></canvas>
+                <div id="unknownTarget" aria-hidden="true">
+                    <svg viewBox="0 0 156 156" width="100%" height="100%" fill="none" stroke="currentColor">
+                        <circle cx="78" cy="78" r="68" stroke-dasharray="2 5"/>
+                        <circle cx="78" cy="78" r="50" stroke-opacity=".38"/>
+                        <path d="M78 0v42m0 72v42M0 78h42m72 0h42" stroke-opacity=".65"/>
+                        <circle cx="78" cy="78" r="25" stroke="#d8870d"/>
+                        <circle cx="78" cy="78" r="9" stroke="none" fill="#e28a0b"/>
+                    </svg>
+                </div>
+                <div id="modelName"></div>
+                <div id="modelInfo"></div>
+                <div id="modelState" role="status"></div>
+                <nav id="previewTools" hidden>
+                    <button type="button" id="previewOut" aria-label="缩小模型">−</button>
+                    <button type="button" id="previewIn" aria-label="放大模型">+</button>
+                    <button type="button" id="previewReset" title="复位视角" aria-label="复位视角">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg>
+                    </button>
+                </nav>
+            </section>
+        </div>
+        <div id="estimate">
+            <label><span id="depthTitle">估计深度 · m</span><input type="number" min="0.001" max="10000" step="any" placeholder="未知" id="estimateDepth"></label>
+            <label>磁矩模长 · A·m²<input type="number" min="0" step="any" placeholder="未知" id="moment"></label>
+            <label>模型方位 · °<input type="number" min="0" max="359.999" step="any" placeholder="正北 0°" id="estimateYaw"></label>
+        </div>
         <small role="alert" id="reviewMessage"></small>
         <footer><button type="button" id="undoReview">撤销标注</button><button type="button" id="inspect">近看</button><button id="applyReview" type="submit">应用判断</button></footer>
     </form>
@@ -117,6 +169,9 @@
 <script src="OceanRenderer.js"></script>
 <script src="MagTwinReplay.js"></script>
 <script src="SubmarineData.js"></script>
+<script src="MagTwinTargets.js"></script>
+<script src="MagTwinPreview.js"></script>
+<script src="MagTwinNed.js"></script>
 <script src="MagTwinReview.js"></script>
 <script src="MagTwinMap.js"></script>
 <script src="MagTwinScene.js"></script>
@@ -237,7 +292,8 @@
         const horizontal=cameraDistance*Math.cos(cameraPitch);
         camera.position.set(target.x+Math.sin(cameraYaw)*horizontal,
             target.y-Math.cos(cameraYaw)*horizontal,target.z+cameraDistance*Math.sin(cameraPitch));
-        if(cameraPitch===Math.PI/2)camera.up.set(-Math.sin(cameraYaw),Math.cos(cameraYaw),0);
+        if(Math.abs(cameraPitch)===Math.PI/2)
+            camera.up.set(-Math.sin(cameraYaw),Math.cos(cameraYaw),0).multiplyScalar(Math.sign(cameraPitch));
         else camera.up.set(0,0,1);
         camera.lookAt(target);
     }
@@ -280,12 +336,12 @@
         clicked=false;
         if(pan){
             const u=2*cameraDistance*Math.tan(camera.fov*radians/2)/innerHeight;
-            const y=dy/Math.max(.15,Math.sin(cameraPitch));
+            const y=dy/(Math.max(.15,Math.abs(Math.sin(cameraPitch)))*(cameraPitch<0?-1:1));
             target.x-=u*(dx*Math.cos(cameraYaw)+y*Math.sin(cameraYaw));
             target.y+=u*(y*Math.cos(cameraYaw)-dx*Math.sin(cameraYaw));
         }else{
             cameraYaw-=dx*.005;
-            cameraPitch=THREE.MathUtils.clamp(cameraPitch+dy*.004,.04,Math.PI/2);
+            cameraPitch=THREE.MathUtils.clamp(cameraPitch+dy*.004,-Math.PI/2,Math.PI/2);
         }
         [dragX,dragY]=pointer(e);
         cameraUpdate();
@@ -805,13 +861,15 @@
         ()=>latestVehicle?.airframe !== 'Q3000');
     const currentSurvey=()=>marine?marine.survey:player?player.survey:live;
     const ui=window.MagTwinScene.create(THREE,scene,renderer,{
-        inspect(p,ship=false){
+        inspect(p,ship=false,radius=0){
             setCameraMode('free');
             target.copy(p);
-            cameraDistance=ship?Math.max(42,46/camera.aspect):1.65;
+            const halfFov=camera.fov*radians/2;
+            cameraDistance=radius?radius/Math.sin(Math.atan(Math.tan(halfFov)*Math.min(.78,camera.aspect*.85))):
+                ship?Math.max(42,46/camera.aspect):1.65;
             cameraPitch=ship ? .36 : .28;
             cameraYaw=ship?-.85:-.26;
-            shift=desiredShift=.14;
+            shift=desiredShift=radius ? .035 : .14;
             frameSubject();
             cameraUpdate();
         },
@@ -836,6 +894,14 @@
     let generation=0, source='OFFLINE', hasVehicle=false, latestVehicle=null, request=0;
     let pending=[], home=null, firstView=true;
     const el=id=>document.getElementById(id);
+    function orientCamera(yaw,pitch) {
+        if(viewMode!=='free')setCameraMode('free');
+        cameraYaw=yaw;
+        cameraPitch=THREE.MathUtils.clamp(pitch,-Math.PI/2,Math.PI/2);
+        cameraUpdate();
+    }
+    const ned=window.MagTwinNed.create(THREE,el('ned'),
+        (dyaw,dpitch)=>orientCamera(cameraYaw+dyaw,cameraPitch+dpitch),orientCamera);
     let prior=null;
     function clearReference() {
         if(prior)releaseGroup(prior);
@@ -1010,6 +1076,7 @@
             }
         }
         blendCamera(now);
+        ned.draw(camera);
         ocean.update(camera,dt,o);
         const survey=currentSurvey();
         survey.tick(ms);
@@ -1020,6 +1087,7 @@
         ui.map.syncVisibility(o);
         const plane=subject();
         updateFov(plane);
+        ui.map.renderPreview(renderer);
         renderer.render(scene,camera);
         let fields={};
         if(plane){

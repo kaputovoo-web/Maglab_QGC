@@ -1,61 +1,118 @@
 // Session-local interpretation layer. A sample location is not a measured target depth.
 (function (global) {
     'use strict';
-    const names={'':'未知 · 仅标点',ship:'船体',submarine:'潜艇', sphere:'球体', cylinder:'圆柱体', box:'箱体', original:'450 mm 参考体'};
+    const {catalog,isSurface}=global.MagTwinTargets;
     function create(T,scene,el,inspect) {
         const panel=el('review'), form=el('reviewForm'), choices=el('kindChoices'), depth=el('estimateDepth');
         const moment=el('moment'), yaw=el('estimateYaw'), message=el('reviewMessage');
-        const records=new Map(), candidates=[];
-        let latestState=null;
-        let editing=null, epoch=0, asset, selectedKind='';
-        let hull=null, submarine=null;
+        const records=new Map(), candidates=[], pool=global.MagTwinTargets.create(T);
+        const preview=global.MagTwinPreview.create(T,el,pool);
+        let latestState=null, editing=null, epoch=0, selectedKind='';
         function centerOf(mesh){
-            if(!mesh.userData.hull)return mesh.position;
-            const center=mesh.position.clone();
-            center.z+=5;
-            return center;
+            const kind=mesh.userData.kind;
+            if(catalog[kind].vessel)return mesh.geometry.boundingBox.getCenter(new T.Vector3())
+                .applyQuaternion(mesh.quaternion).add(mesh.position);
+            if(kind==='ship'){
+                const center=mesh.position.clone();
+                center.z+=5;
+                return center;
+            }
+            return mesh.position;
         }
         function focus(mesh){
-            inspect(centerOf(mesh),!!(mesh.userData.hull||mesh.userData.submarine));
+            const kind=mesh.userData.kind;
+            inspect(centerOf(mesh),isSurface(kind)||kind==='submarine'||kind==='wreck',
+                catalog[kind].vessel?mesh.geometry.boundingBox.getSize(new T.Vector3()).length()/2:0);
         }
-        // Inline controls avoid native popups escaping Qt WebEngine's focus area.
-        const buttons=new Map();
-        function selectKind(kind){
-            if((selectedKind==='ship')!==(kind==='ship'))depth.value='';
+        const buttons=new Map(), folders=new Map(), search=el('targetSearch');
+        const apply=el('applyReview');
+        async function selectKind(kind){
+            const token=++epoch, info=catalog[kind];
+            const datum=k=>isSurface(k)?'船底深度':k==='wreck'?'残骸底深':k==='submarine'?'艇心深度':'估计深度';
+            if(datum(selectedKind)!==datum(kind))depth.value='';
             selectedKind=kind;
-            el('depthTitle').textContent=kind==='ship'?'船底深度 · m':'估计深度 · m';
-            depth.placeholder=kind==='ship'?'水面示意 · 2.15':'未知';
+            el('depthTitle').textContent=datum(kind)+' · m';
+            depth.placeholder=isSurface(kind)?'默认浮于水面':'未知';
             for(const [key,button] of buttons)button.setAttribute('aria-pressed',String(key===kind));
             message.textContent='';
+            preview.clear();
+            el('unknownTarget').hidden=!!kind;
+            el('modelName').textContent=info.title;
+            const state=el('modelState');
+            state.textContent=kind?'加载中…':'';
+            apply.disabled=!!kind;
+            if(!kind)return;
+            try{
+                const loading=global.MagTwinTargets.load(kind);
+                if(loading)await loading;
+                if(epoch!==token)return;
+                preview.show(kind);
+                state.textContent='';
+                apply.disabled=false;
+            }catch(error){
+                if(epoch===token){
+                    preview.clear();
+                    state.textContent='加载失败 · 重新选择以重试';
+                    console.warn(error.message);
+                }
+            }
         }
-        for(const [key,title] of Object.entries(names)){
+        // A collapsible file list within the WebEngine surface avoids native popup focus issues.
+        for(const [key,info] of Object.entries(catalog)){
             const button=document.createElement('button');
             button.type='button';
             button.id='kind-'+(key||'unknown');
-            button.textContent=title;
+            button.textContent=info.title;
+            button.title=info.file?info.file+'.blend':info.title;
             button.onclick=()=>selectKind(key);
-            choices.appendChild(button);
+            if(info.folder && !folders.has(info.folder)){
+                const folder=document.createElement('details'), title=document.createElement('summary');
+                title.textContent=info.folder;
+                folder.open=info.folder!=='参考模型';
+                folder.appendChild(title);
+                choices.appendChild(folder);
+                folders.set(info.folder,folder);
+            }
+            (folders.get(info.folder)||choices).appendChild(button);
             buttons.set(key,button);
         }
+        function filter(){
+            const normalize=s=>s.toLowerCase().replace(/[ ._-]/g,'');
+            const query=normalize(search.value);
+            for(const folder of folders.values())folder.hidden=true;
+            let count=0;
+            for(const [key,button] of buttons){
+                const info=catalog[key], folder=folders.get(info.folder);
+                button.hidden=!normalize([info.title,button.title,info.folder].join(' ')).includes(query);
+                if(!button.hidden){
+                    count++;
+                    if(folder){
+                        folder.hidden=false;
+                        if(query||key===selectedKind)folder.open=true;
+                    }
+                }
+            }
+            el('noTargets').hidden=!!count;
+        }
+        search.addEventListener('input',filter);
+        search.addEventListener('keydown',event=>{
+            if(event.key!=='Enter'||event.isComposing)return;
+            event.preventDefault();
+            const first=[...buttons.values()].find(button=>!button.hidden);
+            first?.click();
+        });
         const group=new T.Group();
         group.name='ManualInterpretations';
         scene.add(group);
         function remove(key) {
             const mesh=records.get(key)?.mesh;
-            if(mesh) {
-                mesh.removeFromParent();
-                if(!group.children.some(m=>m.geometry===mesh.geometry)){
-                    mesh.geometry.dispose();
-                    mesh.material.dispose();
-                    if(mesh.userData.hull)hull=null;
-                    if(mesh.userData.submarine)submarine=null;
-                }
-            }
+            pool.release(mesh);
             records.delete(key);
         }
         function close(){
             ++epoch;
             editing=null;
+            preview.clear();
             panel.hidden=true;
             el('applyReview').disabled=false;
         }
@@ -77,7 +134,7 @@
         function candidate(d){
             return {key:d,x:d.x,y:d.y,location:d,candidate:true,
                 text:'YOLO · '+d.label+'  '+(Number.isFinite(d.confidence)?(100*d.confidence).toFixed(1)+'%':'')+
-                     '\n'+(d.data||'')+' · 待人工判读'};
+                     (d.data?'  ·  '+d.data.split(/[\\/]/).pop():'')};
         }
         // Compare only samples from this survey inside the reported geographic
         // box. Keep the proposed location and the measured position separate.
@@ -106,8 +163,11 @@
             editing=item;
             const record=records.get(item.key);
             const {lon,lat}=item.location;
+            el('observation').title=item.key.data||item.file||'';
             el('observation').textContent=item.text+'\n纬度 '+lat.toFixed(6)+'°  ·  经度 '+lon.toFixed(6)+'°';
             selectKind(record?.kind??'');
+            search.value='';
+            filter();
             depth.value=record?.depth??'';
             moment.value=record?.moment??'';
             yaw.value=record?.yaw??'';
@@ -115,91 +175,33 @@
             el('inspect').disabled=!record?.mesh;
             el('undoReview').disabled=!record;
             panel.hidden=false;
+            panel.scrollTop=0;
+            choices.scrollTop=0;
+            buttons.get(selectedKind).scrollIntoView?.({block:'nearest'});
         }
-        // Generated in Blender, +Y forward, Z up. Decode only on first interpretation.
-        function submarineMesh(){
-            const [raw,faces]=global.MagTwinSubmarine.map(s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
-            const view=new DataView(raw.buffer), count=raw.length/12;
-            const pos=new Float32Array(3*count), normal=new Int8Array(3*count), color=new Uint8Array(3*count);
-            for(let i=0;i<count;i++)for(let axis=0;axis<3;axis++){
-                pos[3*i+axis]=view.getInt16(12*i+axis*2,true)/1000;
-                normal[3*i+axis]=view.getInt8(12*i+6+axis);
-                color[3*i+axis]=raw[12*i+9+axis];
-            }
-            const geometry=new T.BufferGeometry();
-            geometry.setAttribute('position',new T.BufferAttribute(pos,3));
-            geometry.setAttribute('normal',new T.BufferAttribute(normal,3,true));
-            geometry.setAttribute('color',new T.BufferAttribute(color,3,true));
-            geometry.setIndex(new T.BufferAttribute(new Uint16Array(faces.buffer),1));
-            geometry.computeBoundingSphere();
-            const mesh=new T.Mesh(geometry,new T.MeshPhongMaterial({vertexColors:true,shininess:28,side:T.DoubleSide}));
-            mesh.name='Interpreted_Submarine';
-            mesh.userData.submarine=true;
-            return mesh;
-        }
-        function make(kind) {
-            if(kind==='submarine'){
-                if(!submarine)submarine=submarineMesh();
-                return submarine.clone();
-            }
-            if(kind==='ship'){
-                // One local hull buffer shared by all manual ship annotations.
-                if(!hull)hull=global.MagTwinModels.createDemoMesh(T,'S');
-                const mesh=hull.clone();
-                mesh.name='Interpreted_Workboat';
-                mesh.userData.hull=true;
-                return mesh;
-            }
-            if(kind==='original')return global.MagTwinModels.createDemoMesh(T,'X');
-            const geometry=kind==='sphere'?new T.SphereGeometry(.22,24,16):
-                kind==='cylinder'?new T.CylinderGeometry(.13,.13,.66,24):new T.BoxGeometry(.4,.54,.28);
-            return new T.Mesh(geometry,new T.MeshPhongMaterial({color:0xf6b64a,shininess:30}));
-        }
-        function loadReference() {
-            if(!asset)asset=new Promise((resolve,reject)=>{
-                const script=document.createElement('script');
-                script.src='MagTwinSceneData.js';
-                script.onload=resolve;
-                script.onerror=()=>{asset=null;reject(Error('本地参考模型加载失败'));};
-                document.head.appendChild(script);
-            });
-            return asset;
-        }
-        form.onsubmit=async event=>{
+        form.onsubmit=event=>{
             event.preventDefault();
-            if(!editing)return;
+            if(!editing||apply.disabled)return;
             const kind=selectedKind, z=depth.value===''?null:Number(depth.value);
             const m=moment.value===''?null:Number(moment.value), heading=yaw.value===''?null:Number(yaw.value);
-            if((kind && !Object.hasOwn(names,kind)) || (z!==null && !(z>0 && z<=10000)) ||
+            if((kind && !Object.hasOwn(catalog,kind)) || (z!==null && !(z>0 && z<=10000)) ||
                (m!==null && !(Number.isFinite(m)&&m>=0)) || (heading!==null && !(heading>=0&&heading<360))){
                 message.textContent='请检查深度、磁矩和方向的数值范围';
                 return;
             }
-            const key=editing.key, token=epoch;
+            const key=editing.key;
             if(!records.has(key) && records.size>=32){message.textContent='最多保留 32 条标注，请先撤销旧标注';return;}
-            el('applyReview').disabled=true;
-            try {
-                if((kind==='ship' || (kind==='original' && z!==null)) && !global.MagTwinSceneData)await loadReference();
-                if(epoch!==token)return;
-                const mesh=kind && (kind==='ship'||z!==null)?make(kind):null;
-                if(mesh){
-                    mesh.position.set(editing.x,editing.y,-(z??2.15));
-                    // The exported workboat bow points along +X. Headings are clockwise from north.
-                    mesh.rotation.z=((kind==='ship'?90:0)-(heading??0))*Math.PI/180;
-                    mesh.userData.interpretation=true;
-                    group.add(mesh);
-                }
-                remove(key);
-                if(kind||m!==null||z!==null||heading!==null)
-                    records.set(key,{mesh,kind,depth:z,moment:m,yaw:heading,item:editing});
-                archive(editing,records.has(key)?'confirm':'remove',records.get(key));
-                close();
-                if(mesh)focus(mesh);
-            } catch(e) {
-                if(epoch===token)message.textContent=e.message;
-            } finally {
-                if(epoch===token)el('applyReview').disabled=false;
+            const mesh=kind && (isSurface(kind)||z!==null)?pool.acquire(kind):null;
+            if(mesh){
+                global.MagTwinTargets.position(mesh,editing,z,heading);
+                group.add(mesh);
             }
+            remove(key);
+            if(kind||m!==null||z!==null||heading!==null)
+                records.set(key,{mesh,kind,depth:z,moment:m,yaw:heading,item:editing});
+            archive(editing,records.has(key)?'confirm':'remove',records.get(key));
+            close();
+            if(mesh)focus(mesh);
         };
         el('inspect').onclick=()=>{const q=records.get(editing?.key)?.mesh;if(q){close();focus(q);}};
         el('undoReview').onclick=()=>{if(editing){archive(editing,'remove');remove(editing.key);}close();};
@@ -226,6 +228,10 @@
         }
         function draw(state,project,c,peaks) {
             const {survey,demo,settings:o}=state;
+            function isClose(mesh){
+                const range=Math.max(mesh.geometry.boundingSphere.radius*5,2.5);
+                return state.distance<range && centerOf(mesh).distanceTo(state.center)<.4;
+            }
             function add(item,record,automatic=false) {
                 if(editing && editing.key!==item.key)return;
                 const pos=record?.mesh?centerOf(record.mesh):{x:item.x,y:item.y,z:.12};
@@ -237,11 +243,11 @@
                 const label=!nearby(146,28);
                 candidates.push({point,item});
                 const detail=record?.depth!=null?'  −'+record.depth+' m':
-                    record?.kind==='ship'?' · 水面示意':' · 深度未知';
-                const title=record?.kind?'人工 · '+names[record.kind]+detail:item.candidate?item.key.label+' · 待判读':'磁异常点 · 待判读';
+                    record?.kind && isSurface(record.kind)?' · 水面示意':' · 深度未知';
+                const title=record?.kind?'人工 · '+catalog[record.kind].title+detail:item.candidate?item.key.label+' · 待判读':'磁异常点 · 待判读';
                 const color=record?.kind?'#73fff1':'#ffcc6c';
                 const inspecting=record?.mesh && state.camera.position.distanceTo(pos)<3;
-                const hullView=(record?.mesh?.userData.hull||record?.mesh?.userData.submarine) && state.distance<85 && pos.distanceTo(state.center)<.4;
+                const hullView=record?.mesh && isClose(record.mesh);
                 c.strokeStyle=c.fillStyle=color;
                 c.beginPath();c.arc(x,y,inspecting?22:10,0,2*Math.PI);c.stroke();
                 if(!record?.mesh){c.beginPath();c.arc(x,y,4,0,2*Math.PI);c.fill();}
@@ -261,11 +267,10 @@
             }
             if(demo && o.target) {
                 const q=demo.target.position;
-                add({key:demo,demo:true,x:q.x,y:q.y,location:demo.coordinates(q),text:'DEMO · 模拟异常点，深度未知'},records.get(demo));
+                add({key:demo,demo:true,x:q.x,y:q.y,location:demo.coordinates(q),text:'DEMO · 模拟异常点'},records.get(demo));
             }
             if(editing && editing.key!==demo && !records.has(editing.key))add(editing);
-            const inspectingModel=group.children.some(mesh=>mesh.visible &&
-                state.distance<(mesh.userData.hull?85:2.5) && centerOf(mesh).distanceTo(state.center)<.4);
+            const inspectingModel=group.children.some(mesh=>mesh.visible && isClose(mesh));
             if(!inspectingModel && !editing)
                 for(const {point:q} of peaks)if(!records.has(q))add(sample(state,q),null,true);
         }
@@ -284,7 +289,18 @@
             if(hit && editing?.key!==hit.key)open(hit);
             return !!hit;
         }
-        return {begin,draw,reset,resetDemo,candidate:d=>open(candidate(d)),syncVisibility,close,pick,review:(state,q)=>open(sample(state,q))};
+        function renderPreview(renderer){
+            try{
+                preview.render(renderer);
+            }catch(error){
+                // A failed preview must never interrupt the main flight scene.
+                preview.clear();
+                el('modelState').textContent='预览失败 · 重新选择以重试';
+                apply.disabled=true;
+                console.warn(error.message);
+            }
+        }
+        return {begin,draw,reset,resetDemo,renderPreview,candidate:d=>open(candidate(d)),syncVisibility,close,pick,review:(state,q)=>open(sample(state,q))};
     }
     global.MagTwinReview={create};
 })(window);

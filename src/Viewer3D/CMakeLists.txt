@@ -81,6 +81,11 @@ if(QGC_ENABLE_CESIUM_3D)
     set_source_files_properties(Offline/MagTwinMarine.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinMarine.js")
     set_source_files_properties(Offline/MagTwin.css PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwin.css")
     set_source_files_properties(Offline/SubmarineData.js PROPERTIES QT_RESOURCE_ALIAS "offline/SubmarineData.js")
+    set(_maglab_offline_assets)
+    foreach(_asset IN ITEMS MagTwinTargets MagTwinPreview MagTwinNed Fishing_Trawler Container_Ship Destroyer Shipwreck)
+        set_source_files_properties(Offline/${_asset}.js PROPERTIES QT_RESOURCE_ALIAS "offline/${_asset}.js")
+        list(APPEND _maglab_offline_assets "${CMAKE_CURRENT_SOURCE_DIR}/Offline/${_asset}.js")
+    endforeach()
     set_source_files_properties(Offline/MagTwinReview.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinReview.js")
     set_source_files_properties(Offline/MagTwinMap.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinMap.js")
     set_source_files_properties(Offline/MagTwinCharts.js PROPERTIES QT_RESOURCE_ALIAS "offline/MagTwinCharts.js")
@@ -171,6 +176,7 @@ if(QGC_ENABLE_CESIUM_3D)
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinMarine.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwin.css"
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/SubmarineData.js"
+        ${_maglab_offline_assets}
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinReview.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinMap.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/Offline/MagTwinCharts.js"
