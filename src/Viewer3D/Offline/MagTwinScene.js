@@ -2,7 +2,7 @@
 (function (global) {
     'use strict';
     const defaults={quality:1,style:'clear',water:true,reflection:true,grid:true,floor:true,fog:1,wave:.15,opacity:1,
-        aircraft:true,track:true,route:true,waypoints:true,home:true,projection:true,sensors:false,
+        attitude:true,aircraft:true,track:true,route:true,waypoints:true,home:true,projection:true,sensors:false,
         chart:true,centerMap:true,photoLayer:true,candidateLayer:true,peaks:true,legend:true,objects:true,ship:true,target:true,stats:false,
         threshold:10,draft:2.15,shipSpeed:.12,shipHeading:110,shipLon:120.40030,shipLat:35.79982,
         targetLon:120.399867,targetLat:35.799928};
@@ -25,6 +25,7 @@
             list.replaceChildren();
         }
         function sync() {
+            if(anchor && !anchor.getClientRects().length)close();
             for(const [input,button] of triggers) {
                 button.textContent=input.selectedOptions[0]?.textContent||'—';
                 button.disabled=input.disabled;
@@ -148,6 +149,8 @@
                 'rgb('+table.slice(3*i,3*i+3).join(',')+') '+(100*i/n)+'% '+(100*(i+1)/n)+'%');
             el('gradient').style.background='linear-gradient(90deg,'+stops.join(',')+')';
             syncMenus();
+            el('currentScene').textContent=el('sceneMode').selectedOptions?.[0]?.textContent||'';
+            el('currentStyle').textContent=el('style').selectedOptions?.[0]?.textContent||'';
         }
         function syncChannels(s) {
             if(channelList===s.channels)return;
@@ -204,7 +207,7 @@
                 bind(input,key,mag,true,output);
             }
         }
-        checks('flightOptions',{aircraft:'机体',track:'实际航迹',route:'规划航线',waypoints:'航点',home:'返航点',sensors:'探头中心',
+        checks('flightOptions',{attitude:'姿态仪',aircraft:'机体',track:'实际航迹',route:'规划航线',waypoints:'航点',home:'返航点',sensors:'探头中心',
             projection:'投影线',centerMap:'局部图跟随'});
         checks('magOptions',{reading:'实时标注',profile:'磁场曲线',curtain:'三维幕帘',surface:'海面测线',map:'磁图',contours:'等值线',
             zero:'去基线',fill:'线间插值'},true);
@@ -247,12 +250,43 @@
         }
         for(const name of tabs)el(name+'Tab').onclick=()=>switchTab(name);
         switchTab('mag');
+        const modePanel=el('modePanel'), modeToggle=el('modeToggle');
+        function showModes(show){
+            if(modePanel.hidden === !show)return;
+            modePanel.hidden=!show;
+            modeToggle.setAttribute('aria-expanded',String(show));
+            if(!show && modePanel.contains?.(document.activeElement))modeToggle.focus({preventScroll:true});
+        }
+        // Only the expanded menu can cross the native instruments. Express its
+        // bounds in the same unzoomed coordinates as the Qt overlay.
+        function modeBounds(){
+            if(modePanel.hidden)return;
+            const origin=el('stage').getBoundingClientRect(), scale=global.visualViewport?.scale||1;
+            const box=modePanel.getBoundingClientRect();
+            const list=document.querySelector?.('.choiceMenu:not([hidden])')?.getBoundingClientRect();
+            return {left:(box.left-origin.left)*scale,top:(box.top-origin.top)*scale,
+                right:(Math.max(box.right,list?.right??0)-origin.left)*scale,
+                bottom:(Math.max(box.bottom,list?.bottom??0)-origin.top)*scale};
+        }
         function open(show){
+            showModes(false);
             map.close();
             if(show)el('runChoice').hidden=true;
             drawer.hidden=!show;
             el('layers').setAttribute('aria-expanded',String(show));
         }
+        modeToggle.onclick=()=>{
+            const show=modePanel.hidden;
+            if(show){
+                open(false);
+                el('runChoice').hidden=true;
+            }
+            showModes(show);
+        };
+        // Choice lists live on the stage, outside the expanding mode panel.
+        document.addEventListener?.('pointerdown',event=>{
+            if(!modePanel.hidden && !event.target.closest('#modeHub,.choiceMenu'))showModes(false);
+        },true);
         el('layers').onclick=()=>open(drawer.hidden);
         el('close').onclick=()=>open(false);
         el('sceneMode').onchange=e=>api.switchTo(e.target.value);
@@ -271,7 +305,7 @@
         };
         el('zoomIn').onclick=()=>map.zoom(.5);
         el('zoomOut').onclick=()=>map.zoom(2);
-        el('recenter').onclick=api.recenter;
+        el('recenter').onclick=()=>{showModes(false);api.recenter();};
         el('mapHome').onclick=()=>set('centerMap',true,false);
         el('locateFusion').onclick=()=>{
             if(o.style==='natural')set('style','clear',false);
@@ -352,6 +386,7 @@
         }
         el('capture').onclick=event=>{
             if(event.isTrusted && recorder && !el('capture').hidden) {
+                showModes(false);
                 if(!drawer.hidden)open(false);
                 if(!recorder.active){
                     if(o.style==='natural')set('style','clear',false);
@@ -380,6 +415,7 @@
             refresh();
         }
         function mode(name,connected) {
+            showModes(false);
             el('sceneMode').value=name;
             refreshRecorder();
             el('demo').disabled=connected;
@@ -451,6 +487,7 @@
             const span=n>1?p.ms-s.history.at(-n).ms:0;
             const rate=span>0?(n-1)*1000/span:null;
             console.log('MAGTWIN_HUD:'+JSON.stringify({...state.frame,source:state.source,
+                attitudeVisible:o.attitude,modeBounds:modeBounds(),
                 reviewOpen:!el('review').hidden,panelOpen:!drawer.hidden || !el('review').hidden,rate:stale?null:rate,mag:stale?quality:(p.vector?'VEC':'S1/S2'),valid:!!state.subject}));
             el('stats').hidden=!o.stats;
             if(now-started>=1000) {

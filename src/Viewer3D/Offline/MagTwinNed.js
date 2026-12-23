@@ -34,17 +34,10 @@
             ends.sort((a,b)=>a.z-b.z);
             ctx.setTransform(2,0,0,2,132,132);
             ctx.clearRect(-66,-66,132,132);
-            const active=drag||hover;
-            circle(0,0,64,active?'#061f31da':'#052738ad',active?'#b2f9f4b8':'#b2f9f46b',1);
             ctx.lineCap='round';
-            for(let n=0;n<36;n++){
-                const angle=n*Math.PI/18,x=Math.sin(angle),y=Math.cos(angle);
-                const r=n%9?60:57;
-                line(x*r,y*r,x*61,y*61,n%9?'#c9eafa4d':'#e2fafac4',1);
-            }
             for(const {x,y,axis,sign} of ends){
                 if(sign===1)line(0,0,x,y,axis.color,3.5);
-                else line(0,0,x,y,axis.color+'54',1.5);
+                else line(0,0,x,y,axis.color+'a6',1.5);
             }
             circle(0,0,3.5,'#e9ffff','#07283a',1);
             ctx.font='bold 15px system-ui,sans-serif';

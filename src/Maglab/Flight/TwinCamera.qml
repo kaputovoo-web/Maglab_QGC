@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import QGC
 import QGroundControl
@@ -34,10 +35,10 @@ Rectangle {
     readonly property string still: unlocatedPhoto || evidence.overlay || evidence.photo || ""
     signal openModule(int tab, string photo, string data)
     implicitWidth: 282
-    implicitHeight: stack.implicitHeight + 14
-    color: "#d5092838"
-    radius: 12
-    border.color: "#525dcbd6"
+    implicitHeight: stack.implicitHeight + 10
+    color: "#b308273a"
+    radius: 10
+    border.color: "#46bcf2ff"
 
     onStillChanged: if (!still) showPhoto = false
     function capture() { snapshot.capture() }
@@ -112,24 +113,30 @@ Rectangle {
         onTriggered: root.durationSeconds = Math.max(0, Math.floor((Date.now() - root.firstFrame) / 1000))
     }
     Timer { id: expiry; interval: 5500; onTriggered: root.notice = "" }
-    component Tool: Button {
+    component Tool: Basic.Button {
         id: tool
         property bool highlight: false
+        property color tint: highlight ? "#83eee0" : "#e2f2f7"
+        readonly property int iconSize: root.compact ? 14 : 16
         Layout.fillWidth: true
-        implicitHeight: root.compact ? 26 : 28
-        leftPadding: 5
-        rightPadding: 5
-        opacity: enabled ? 1 : 0.48
+        implicitHeight: root.compact ? 28 : 30
+        padding: 3
+        spacing: root.compact ? 4 : 6
+        font.pixelSize: root.compact ? 11 : 12
+        font.weight: Font.Medium
+        icon.width: iconSize
+        icon.height: iconSize
+        icon.color: tint
+        palette.buttonText: tint
+        opacity: enabled ? 1 : 0.56
+        hoverEnabled: true
+        ToolTip.visible: hovered && display === AbstractButton.IconOnly
+        ToolTip.delay: 500
+        ToolTip.text: text
         background: Rectangle {
             radius: 6
-            color: tool.highlight ? "#207675" : tool.down || tool.hovered ? "#35596d" : "#263f5264"
-        }
-        contentItem: Text {
-            text: tool.text
-            font.pixelSize: root.compact ? 11 : 12
-            color: "#edfafa"
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+            color: tool.down ? "#456be3d2" : tool.hovered || tool.visualFocus ? "#25ddf4ff" :
+                   tool.highlight ? "#2551dfca" : "transparent"
         }
     }
     ColumnLayout {
@@ -137,18 +144,26 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 7
-        spacing: 4
+        anchors.margins: 5
+        spacing: 3
         RowLayout {
             Layout.fillWidth: true
+            spacing: 3
             Item {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 26
-                Text {
-                    anchors.centerIn: parent
-                    text: "⤡"
-                    font.pixelSize: 17
-                    color: grip.containsMouse || grip.pressed ? "#42e8d1" : "#c0f5f0"
+                Repeater {
+                    model: 2
+                    Rectangle {
+                        required property int index
+                        width: 8 + index * 6
+                        height: 1.5
+                        x: 4
+                        y: 8 + index * 3
+                        radius: 1
+                        rotation: -45
+                        color: grip.containsMouse || grip.pressed ? "#42e8d1" : "#a5c8d6"
+                    }
                 }
                 MouseArea {
                     id: grip
@@ -176,19 +191,41 @@ Rectangle {
                     ToolTip.text: qsTr("拖动调整大小，双击还原")
                 }
             }
+            Rectangle {
+                implicitWidth: 6
+                implicitHeight: 6
+                radius: 3
+                color: root.video.recording ? "#ff766e" : root.video.decoding ? "#59e3ce" : "#9fbecb"
+            }
             Text {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 54
-                color: root.video.recording ? "#ff9486" : "#6ae6d4"
-                font.pixelSize: root.compact ? 11 : 13
-                font.bold: true
+                Layout.leftMargin: 3
+                elide: Text.ElideRight
+                color: root.video.recording ? "#ffaca3" : root.video.decoding ? "#dcf7f6" : "#bad5e0"
+                font.pixelSize: root.compact ? 11 : 12
+                font.weight: Font.Medium
                 text: root.finalizing ? qsTr("保存中") : root.starting ? qsTr("启动中") :
-                      root.video.recording ? (root.firstFrame ? "● " + root.elapsed : qsTr("等关键帧")) :
-                      root.video.decoding && root.videoSettings.videoSource.rawValue === root.videoSettings.rtspVideoSource
+                      root.video.recording ? (root.firstFrame ? root.elapsed : qsTr("等关键帧")) :
+                      root.showPhoto ? qsTr("回看") : !root.video.decoding ? qsTr("等待视频流") :
+                      root.videoSettings.videoSource.rawValue === root.videoSettings.rtspVideoSource
                       ? "RTSP" : qsTr("相机")
             }
-            Tool { text: qsTr("相机控制"); highlight: root.cameraSettings; onClicked: root.cameraSettings = !root.cameraSettings }
-            Tool { text: root.expanded ? "−" : "+"; Layout.maximumWidth: 28; onClicked: root.expanded = !root.expanded }
+            Tool {
+                Layout.maximumWidth: 30
+                text: qsTr("相机控制")
+                display: AbstractButton.IconOnly
+                icon.source: "qrc:/maglab/Images/Adjust.svg"
+                highlight: root.cameraSettings
+                onClicked: root.cameraSettings = !root.cameraSettings
+            }
+            Tool {
+                Layout.maximumWidth: 30
+                text: root.expanded ? qsTr("收起相机") : qsTr("展开相机")
+                display: AbstractButton.IconOnly
+                icon.source: "qrc:/res/chevron-down.svg"
+                rotation: root.expanded ? 0 : 180
+                onClicked: root.expanded = !root.expanded
+            }
         }
         Rectangle {
             id: picture
@@ -214,23 +251,54 @@ Rectangle {
                 color: "#d6ecf4"
             }
         }
-        RowLayout {
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: controls.implicitHeight + 4
+            radius: 7
+            color: "#30031623"
             visible: root.expanded || root.video.recording
-            Tool { text: root.pending ? qsTr("保存中") : qsTr("拍照"); enabled: root.video.decoding && !root.pending; onClicked: root.capture() }
-            Tool {
-                text: root.video.recording ? qsTr("停止录像") : qsTr("录像")
-                enabled: !root.starting && !root.finalizing && (root.video.recording || root.video.decoding)
-                highlight: root.video.recording
-                onClicked: root.toggleRecording()
+            RowLayout {
+                id: controls
+                anchors.fill: parent
+                anchors.margins: 2
+                spacing: 2
+                Tool {
+                    text: root.pending ? qsTr("保存中") : qsTr("拍照")
+                    icon.source: "qrc:/maglab/Images/Capture.svg"
+                    enabled: root.video.decoding && !root.pending
+                    onClicked: root.capture()
+                }
+                Tool {
+                    text: root.video.recording ? qsTr("停止录像") : qsTr("录像")
+                    icon.source: "qrc:/InstrumentValueIcons/video-camera.svg"
+                    enabled: !root.starting && !root.finalizing && (root.video.recording || root.video.decoding)
+                    tint: root.video.recording ? "#ffaaa1" : "#e2f2f7"
+                    onClicked: root.toggleRecording()
+                }
+                Tool {
+                    text: root.showPhoto ? qsTr("实时") : qsTr("回看")
+                    icon.source: "qrc:/InstrumentValueIcons/photo.svg"
+                    highlight: root.showPhoto
+                    enabled: !!root.still
+                    onClicked: root.showPhoto = !root.showPhoto
+                }
             }
-            Tool { text: root.showPhoto ? qsTr("实时") : qsTr("回看"); enabled: !!root.still; onClicked: root.showPhoto = !root.showPhoto }
         }
         RowLayout {
+            Layout.fillWidth: true
             visible: root.expanded
-            Tool { text: qsTr("磁补偿"); onClicked: root.openModule(1, "", "") }
+            spacing: 3
+            Tool {
+                text: qsTr("磁补偿")
+                icon.source: "qrc:/maglab/Images/Pulse.svg"
+                tint: "#bce5eb"
+                onClicked: root.openModule(1, "", "")
+            }
+            Rectangle { implicitWidth: 1; implicitHeight: 14; color: "#42b8e0ed" }
             Tool {
                 text: qsTr("照片叠加 / 检测")
-                highlight: true
+                icon.source: "qrc:/InstrumentValueIcons/layers.svg"
+                tint: "#97e7dc"
                 onClicked: root.openModule(4, root.unlocatedPhoto || root.evidence.photo || "", root.unlocatedPhoto ? "" : root.twinData)
             }
         }
@@ -240,7 +308,7 @@ Rectangle {
             color: "#c6e1ed"
             font.pixelSize: 11
             wrapMode: Text.WrapAnywhere
-            text: MagTwinSession.errorString || root.notice || (!root.video.decoding ? qsTr("等待视频流") : "")
+            text: MagTwinSession.errorString || root.notice
         }
     }
 }

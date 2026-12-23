@@ -10,6 +10,7 @@ Item {
     anchors.fill: parent
     property real externalAgl: NaN
     property var bridge: null
+    property var missionProgress: null
     readonly property var frame: bridge ? bridge.displayFrame : ({})
     readonly property var vehicle: QGroundControl.multiVehicleManager.activeVehicle
     readonly property bool recorded: frame.source === "DEMO" || frame.source === "REPLAY"
@@ -35,6 +36,13 @@ Item {
     MagTwinTheme { id: theme }
     function num(v, places = 1) { return theme.number(v, places) }
     function wrap(a) { return (a % 360 + 360) % 360 }
+    function underModeMenu(item) {
+        const bounds = frame.modeBounds
+        if (!bounds) return false
+        const w = item.width * item.scale / 2, h = item.height * item.scale / 2
+        const cx = item.x + item.width / 2, cy = item.y + item.height / 2
+        return bounds.left < cx + w && bounds.right > cx - w && bounds.top < cy + h && bounds.bottom > cy - h
+    }
     function textAt(c, value, x, y) {
         c.lineWidth = 3
         c.strokeStyle = "#83091624"
@@ -49,15 +57,16 @@ Item {
         c.lineTo(x2,y2)
         c.stroke()
     }
-    onPitchChanged: horizon.requestPaint()
-    onRollChanged: horizon.requestPaint()
+    onPitchChanged: if (horizon.visible) horizon.requestPaint()
+    onRollChanged: if (horizon.visible) horizon.requestPaint()
     onHeadingChanged: tape.requestPaint()
     onBearingChanged: tape.requestPaint()
     onHomeChanged: tape.requestPaint()
 
     Canvas {
         id: horizon
-        visible: !hud.frame.reviewOpen
+        visible: hud.frame.attitudeVisible !== false && !hud.frame.reviewOpen && !hud.underModeMenu(horizon)
+        onVisibleChanged: if (visible) requestPaint()
         objectName: "magTwinHorizon"
         anchors.centerIn: parent
         anchors.alignWhenCentered: false
@@ -119,41 +128,121 @@ Item {
             c.restore()
         }
     }
-    Rectangle {
+    // Reuse the toolbar's reserved progress row. Keep the lower edge fixed so
+    // the scene controls and heading tape never compete for space on small screens.
+    Item {
+        id: navigation
+        objectName: "magTwinNavigation"
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.max(52,hud.bridge ? hud.bridge.toolbarInset + 3 : 52)
-        width: Math.min(parent.width*.46,570)
-        height: 42
-        radius: theme.radius
-        color: theme.base
+        y: Math.max(52, (hud.bridge?.toolbarInset ?? 0) + 3) - (mission.visible ? 21 : 0)
+        width: Math.min(parent.width * (parent.width < 900 ? 0.62 : 0.46), 570)
+        height: mission.visible ? 63 : 42
         Canvas {
             id: tape
-            anchors.fill: parent
+            width: parent.width
+            height: 42
+            onWidthChanged: requestPaint()
             onPaint: {
-                const c = getContext("2d"), h = hud.heading, mid=width/2
-                c.clearRect(0,0,width,height)
-                c.textAlign="center"
-                c.fillStyle="#ebfaff"
-                c.font="bold 11px sans-serif"
+                const c = getContext("2d"), h = hud.heading, mid = width / 2
+                c.clearRect(0, 0, width, height)
+                c.textAlign = "center"
+                c.lineJoin = "round"
+                c.fillStyle = "#f1fbff"
+                c.font = "bold 11px sans-serif"
                 if (Number.isFinite(h)) {
-                    for (let a=Math.floor((h-50)/5)*5; a<h+50; a+=5) {
-                        const x=mid+(a-h)*width/98, v=hud.wrap(a)
-                        if (Math.abs(mid-x)<33) continue
-                        hud.line(c,x,39,x,v%10?34:28,"#d8f5ff",1)
-                        if (v%45===0) c.fillText(["N","NE","E","SE","S","SW","W","NW"][v/45],x,19)
-                        else if (v%30===0) c.fillText(v,x,19)
+                    const cardinal = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+                    for (let a = Math.floor((h - 50) / 5) * 5; a < h + 50; a += 5) {
+                        const x = mid + (a - h) * width / 98, v = hud.wrap(a)
+                        if (x < 1 || x > width - 1 || Math.abs(mid - x) < 33) continue
+                        const y = v % 10 ? 35 : 30
+                        hud.line(c, x, 41, x, y, "#90072237", 3)
+                        hud.line(c, x, 40, x, y, "#e1f7ff", 1.3)
+                        if (x < 13 || x > width - 13 || Math.abs(mid - x) < 41) continue
+                        if (v % 45 === 0) hud.textAt(c, cardinal[v / 45], x, 25)
+                        else if (v % 30 === 0) hud.textAt(c, v, x, 25)
                     }
-                    for (const a of [hud.home,hud.bearing]) {
-                        if (!Number.isFinite(a)) continue
-                        const x=mid+(hud.wrap(a-h+180)-180)*width/98
-                        c.fillStyle=a===hud.home?"#ffb340":"#42e8d1"
-                        c.fillText(a===hud.home?"H":"▼",Math.min(width-7,Math.max(7,x)),10)
+                    // Use a separate lane above the labels for home and the next waypoint.
+                    const marker = a => Math.max(7, Math.min(width - 7, mid + (hud.wrap(a - h + 180) - 180) * width / 98))
+                    const homeX = marker(hud.home)
+                    if (Number.isFinite(hud.home)) {
+                        c.fillStyle = "#ffca72"
+                        hud.textAt(c, "H", homeX, 10)
+                    }
+                    if (Number.isFinite(hud.bearing)) {
+                        const x = marker(hud.bearing)
+                        c.fillStyle = "#64f5da"
+                        if (Math.abs(homeX - x) < 13) {
+                            // Preserve the true marker position when home and waypoint coincide.
+                            hud.line(c, x, 12, x, 15, "#64f5da", 3)
+                        } else {
+                            hud.textAt(c, "▼", x, 10)
+                        }
                     }
                 }
-                c.fillStyle="#42e8d1"
-                c.font="bold 19px sans-serif"
-                c.fillText(Number.isFinite(h) ? String(hud.wrap(Math.round(h))).padStart(3,"0")+"°" : "—",mid,28)
-                hud.line(c,mid,34,mid,42,"#42e8d1",2)
+                c.fillStyle = "#72ffe5"
+                c.font = "bold 20px sans-serif"
+                hud.textAt(c, Number.isFinite(h) ? String(hud.wrap(Math.round(h))).padStart(3, "0") + "°" : "—", mid, 30)
+                hud.line(c, mid, 42, mid, 33, "#99062637", 4)
+                hud.line(c, mid, 41, mid, 34, "#72ffe5", 2)
+            }
+        }
+        RowLayout {
+            id: mission
+            objectName: "magTwinMission"
+            visible: !!hud.missionProgress
+            anchors.top: tape.bottom
+            anchors.bottom: parent.bottom
+            width: parent.width
+            spacing: 10
+            readonly property real percent: hud.missionProgress?.progressValue ?? 0
+            readonly property color tint: hud.missionProgress?.statusColor ?? theme.accent
+            Text {
+                color: theme.ink
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                style: Text.Outline
+                styleColor: "#ad042134"
+                text: {
+                    const progress = hud.missionProgress
+                    if (!progress) return ""
+                    if (progress.failed) return progress.statusText === "cancelled" ? qsTr("已取消") : qsTr("执行失败")
+                    if (progress.paused) return qsTr("已暂停")
+                    if (progress.complete) return qsTr("已完成")
+                    const duration = progress.record?.duration
+                    if (duration && duration !== "--:--:--") return qsTr("已执行 %1").arg(duration)
+                    return progress.active ? qsTr("执行中") : qsTr("任务")
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 3
+                radius: 1.5
+                color: "#79032236"
+                Rectangle {
+                    height: parent.height
+                    width: parent.width * mission.percent / 100
+                    radius: parent.radius
+                    color: mission.tint
+                    Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: parent.width - width / 2
+                        width: 7
+                        height: 7
+                        radius: 4
+                        color: "#f2fffd"
+                        border.color: "#0b5264"
+                    }
+                }
+            }
+            Text {
+                text: Math.round(mission.percent) + "%"
+                color: theme.ink
+                font.family: theme.digits
+                font.bold: true
+                font.pixelSize: 12
+                style: Text.Outline
+                styleColor: "#ad042134"
             }
         }
     }
@@ -275,38 +364,71 @@ Item {
             }
         }
     }
-    Strip { leftSide: true; visible: !hud.frame.reviewOpen }
+    Strip {
+        id: speedTape
+        leftSide: true
+        visible: !hud.frame.reviewOpen && !hud.underModeMenu(speedTape)
+    }
     Strip { leftSide: false; visible: !hud.frame.panelOpen }
     Rectangle {
+        id: footer
         anchors.bottom: parent.bottom
         width: parent.width
         height: 38
         color: "#a2082234"
+        readonly property int valueSize: hud.width > 1350 ? 13 : 12
+        // Keep the delegates in place as telemetry updates.
+        readonly property var values: ({
+            LAT: hud.num(hud.frame.lat, 6),
+            LON: hud.num(hud.frame.lon, 6),
+            ALT: hud.num(hud.altitude) + " m",
+            DIST: hud.num(hud.fresh ? hud.vehicle.flightDistance.rawValue : NaN, 0) + " m",
+            HOME: hud.num(hud.fresh ? hud.vehicle.distanceToHome.rawValue : NaN, 0) + " m",
+            TIME: hud.live && hud.bridge ? hud.bridge.flightTimeText || "—" : "—",
+            MAG: hud.frame.mag || "—",
+            RATE: hud.num(hud.frame.rate) + " Hz",
+            DATA: hud.recorded ? hud.frame.source : SimpleTest.saveFlag ? "REC" : "IDLE"
+        })
+        readonly property color statusColor: hud.recorded ? "#ffda9f" :
+                                              SimpleTest.saveFlag ? "#ffa699" : theme.muted
         RowLayout {
             anchors.fill: parent
             anchors.margins: 5
             spacing: 6
             Repeater {
-                model: [
-                    ["LAT",hud.num(hud.frame.lat,6)],["LON",hud.num(hud.frame.lon,6)],
-                    ["ALT",hud.num(hud.altitude)+" m"],
-                    ["DIST",hud.num(hud.fresh?hud.vehicle.flightDistance.rawValue:NaN,0)+" m"],
-                    ["HOME",hud.num(hud.fresh?hud.vehicle.distanceToHome.rawValue:NaN,0)+" m"],
-                    ["TIME",hud.live && hud.bridge ? hud.bridge.flightTimeText || "—" : "—"],
-                    ["MAG",hud.frame.mag || "—"],["RATE",hud.num(hud.frame.rate)+" Hz"],
-                    ["DATA",hud.recorded ? hud.frame.source : SimpleTest.saveFlag ? "REC" : "IDLE"]
-                ]
-                delegate: Text {
-                    required property var modelData
+                model: ["LAT", "LON", "ALT", "DIST", "HOME", "TIME", "MAG", "RATE", "DATA"]
+                delegate: Item {
+                    id: field
+                    required property string modelData
                     required property int index
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
+                    implicitWidth: pair.implicitWidth
+                    implicitHeight: pair.implicitHeight
                     visible: hud.width>=1230 || ![3,4,5].includes(index) && (hud.width>=850 || ![2,7].includes(index))
-                    font.family: theme.digits
-                    font.pixelSize: hud.width>1350 ? 13 : 12
-                    font.weight: Font.Medium
-                    text: modelData[0]+" "+modelData[1]
-                    color: index>=6 ? theme.accent : theme.ink
+                    Row {
+                        id: pair
+                        anchors.centerIn: parent
+                        spacing: hud.width < 850 ? 4 : 6
+                        Text {
+                            anchors.baseline: reading.baseline
+                            text: field.modelData
+                            color: "#a7cbd9"
+                            font.family: theme.digits
+                            font.pixelSize: footer.valueSize - 1
+                            font.letterSpacing: 0.5
+                            font.weight: Font.Medium
+                        }
+                        Text {
+                            id: reading
+                            text: footer.values[field.modelData] ?? "—"
+                            color: field.modelData === "DATA" ? footer.statusColor :
+                                   field.modelData === "MAG" || field.modelData === "RATE" ? "#95e5dc" : "#e5f3f8"
+                            font.family: theme.digits
+                            font.pixelSize: footer.valueSize
+                            font.weight: Font.Medium
+                            font.features: { "tnum": 1 }
+                        }
+                    }
                 }
             }
         }

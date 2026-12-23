@@ -19,6 +19,9 @@ Item {
     property bool   _communicationLost: _activeVehicle ? _activeVehicle.vehicleLinkManager.communicationLost : false
     property color  _mainStatusBGColor: qgcPal.brandingPurple
     readonly property bool _maglabModules: QGroundControl.corePlugin.maglabModulesEnabled
+    // The offline HUD shares this instance so both views use the same mission state.
+    property bool progressInHud: false
+    readonly property var missionProgress: _maglabModules && _activeVehicle?.armed ? maglabProgressLine.item : null
     property real   _leftRightMargin:   ScreenTools.defaultFontPixelWidth * 0.75
     property var    _guidedController:  globals.guidedControllerFlyView
 
@@ -195,7 +198,7 @@ Item {
         height: 26
         active: control._maglabModules
         source: active ? "qrc:/maglab/MissionProgressLine.qml" : ""
-        visible: active && control._activeVehicle && control._activeVehicle.armed
+        visible: !control.progressInHud && !!control.missionProgress
         onLoaded: {
             item.missionController = Qt.binding(function() {
                 return globals.planMasterControllerFlyView.missionController

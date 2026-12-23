@@ -42,6 +42,8 @@ function element(id) {
     }
     return elements.get(id);
 }
+const modeButtons=Array.from(read('index.html').matchAll(/<button data-mode="([^"]+)"[^>]*>([^<]+)<\/button>/g),
+    ([,mode,textContent])=>Object.assign(element('camera-'+mode),{dataset:{mode},textContent}));
 class Renderer {
     domElement = surface;
     setPixelRatio() {}
@@ -60,7 +62,8 @@ const ctx = vm.createContext({
     THREE: { ...T, WebGLRenderer: Renderer }, atob, URLSearchParams,
     // Obsolete URL settings must have no influence on geometry or the height datum.
     location: { search: '?terrainMode=2&heightScale=1.5' },
-    devicePixelRatio:1, document: { documentElement:element('html'),getElementById: element, querySelectorAll: () => [], createElement: () => element(Symbol()) },
+    devicePixelRatio:1, document: { documentElement:element('html'),getElementById: element,
+        querySelectorAll: selector => selector==='[data-mode]' ? modeButtons : [], createElement: () => element(Symbol()) },
     Image: class {}, URL: class {}, innerWidth: 1200, innerHeight: 800,
     Date: { now: () => now }, performance: { now: () => now }, requestAnimationFrame(fn) { animate = fn; },
     cancelAnimationFrame() {}, addEventListener: surface.addEventListener, removeEventListener() {},
@@ -95,6 +98,46 @@ assert.equal(api, ctx.maglabAmap);
     assert(drawer.hidden);
     assert.equal(element('layers').getAttribute('aria-expanded'),'false');
     console.log('PASS: layer panel, exclusive tab selection, scrolling and close');
+}
+{
+    let hud, saved;
+    const originalConsole=vm.runInContext('console',ctx);
+    ctx.console={log(msg){if(msg.startsWith('MAGTWIN_HUD:'))hud=JSON.parse(msg.slice(12));}};
+    ctx.localStorage={setItem(key,value){if(key==='maglab.twin.display.v3')saved=JSON.parse(value);}};
+    const panel=element('modePanel'), toggle=element('modeToggle');
+    element('stage').getBoundingClientRect=()=>({left:0,top:0});
+    panel.getBoundingClientRect=()=>({left:78,top:180,right:310,bottom:302});
+    frame();
+    assert(hud.attitudeVisible && panel.hidden);
+    assert.equal(element('currentCamera').textContent,'跟飞');
+    change('view-attitude',false);
+    frame();
+    assert.equal(hud.attitudeVisible,false);
+    assert.equal(saved.attitude,false);
+    toggle.click();
+    frame();
+    assert.equal(toggle.getAttribute('aria-expanded'),'true');
+    assert.equal(hud.modeBounds.right,310);
+    element('camera-top').click();
+    frame();
+    assert.equal(hud.modeBounds,undefined);
+    assert.equal(element('currentCamera').textContent,'俯视');
+    assert.equal(element('camera-top').getAttribute('aria-pressed'),'true');
+    assert.equal(hud.attitudeVisible,false);
+    toggle.click();
+    element('layers').click();
+    assert(panel.hidden && !element('drawer').hidden);
+    toggle.click();
+    assert(!panel.hidden && element('drawer').hidden);
+    events.keydown({key:'Escape'});
+    assert(panel.hidden);
+    api.setCameraMode('follow');
+    change('view-attitude',true);
+    frame();
+    assert(hud.attitudeVisible && saved.attitude);
+    delete ctx.localStorage;
+    ctx.console=originalConsole;
+    console.log('PASS: attitude layer, persisted preference, HUD bounds, view selection and exclusive panels');
 }
 assert.doesNotMatch(read('index.html'),/terrain\.js|maglabTerrain|sentinel\.jpg|qd01\.jpg/);
 api.setActive(false);

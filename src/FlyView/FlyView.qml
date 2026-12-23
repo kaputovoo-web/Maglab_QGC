@@ -190,6 +190,12 @@ Item {
                 when: _root._offlineTwin && !!viewer3DHudLoader.item
                 value: viewer3DLoader.item ? viewer3DLoader.item._terrainMapView : null
             }
+            Binding {
+                target: toolbar.progressInHud ? viewer3DHudLoader.item : null
+                property: "missionProgress"
+                when: !!target
+                value: toolbar.visible ? toolbar.missionProgress : null
+            }
             onLoaded: if (item) item.externalAgl = Qt.binding(function() {
                 return viewer3DLoader.item ? viewer3DLoader.item.vehicleAgl : NaN
             })
@@ -214,6 +220,7 @@ Item {
 
     FlyViewToolBar {
         id:                 toolbar
+        progressInHud:      _root._offlineTwin && viewer3DHudLoader.status === Loader.Ready
         guidedValueSlider:  _guidedValueSlider
         visible:            !QGroundControl.videoManager.fullScreen
     }
