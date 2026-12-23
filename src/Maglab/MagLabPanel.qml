@@ -42,24 +42,33 @@ Popup {
     }
 
     property bool twinMode: false
-    onTwinModeChanged: applyModule()
+    property var _pendingCapture: null
+
     function openFromTwin(tab, photo, data) {
         twinMode = true
+        _pendingCapture = tab === 4 ? {photo: photo, data: data} : null
         currentTab = tab
         open()
-        if (tab === 4 && pageLoader.item) pageLoader.item.selectTwinCapture(photo, data)
+        applyCapture()
     }
 
-    function applyModule() {
-        const page = pageLoader.item
-        if (!page) return
-        if (page.twinMode !== undefined) page.twinMode = root.twinMode
-        if (root.currentTab === 2) page.module = 1
-        else if (root.currentTab === 3) page.module = 2
-        if (page.scrollOffset !== undefined) page.scrollOffset = 0
+    function applyCapture() {
+        if (!_pendingCapture || !photoPage.item || currentTab !== 4) return
+        const capture = _pendingCapture
+        _pendingCapture = null
+        photoPage.item.selectTwinCapture(capture.photo, capture.data)
     }
 
-    onCurrentTabChanged: Qt.callLater(root.applyModule)
+    // One instance per visited module, scoped to this panel. Closing the popup
+    // hides plots without deleting their data, controllers or clear markers.
+    component PlotPage: Loader {
+        required property bool selected
+        anchors.fill: parent
+        visible: root.visible && selected
+        active: false
+        onVisibleChanged: if (visible) active = true
+    }
+
     background: Rectangle { color: root._bg }
 
     component DockButton: MagUi.Action {
@@ -175,23 +184,51 @@ Popup {
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#E1E9EF" }
 
-            Loader {
-                id: pageLoader
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
                 Layout.topMargin: 10
                 Layout.bottomMargin: 12
-                source: {
-                    if (root.currentTab === 0) return "qrc:/maglab/RealtimePage.qml"
-                    if (root.currentTab === 1) return "qrc:/maglab/CompensationPage.qml"
-                    if (root.currentTab === 4) return "qrc:/maglab/PhotoOverlayPage.qml"
-                    return "qrc:/maglab/CollectionPage.qml"
+
+                PlotPage {
+                    selected: root.currentTab === 0
+                    source: "qrc:/maglab/RealtimePage.qml"
                 }
-                onLoaded: {
-                    root.applyModule()
-                    if (item) item.visible = true
+                PlotPage {
+                    id: compensationPage
+                    selected: root.currentTab === 1
+                    source: "qrc:/maglab/CompensationPage.qml"
+                    Binding {
+                        target: compensationPage.item
+                        property: "twinMode"
+                        value: root.twinMode
+                        when: !!compensationPage.item
+                    }
+                }
+                PlotPage {
+                    id: collectionPage
+                    selected: root.currentTab === 2 || root.currentTab === 3
+                    source: "qrc:/maglab/CollectionPage.qml"
+                    Binding {
+                        target: collectionPage.item
+                        property: "module"
+                        value: root.currentTab === 3 ? 2 : 1
+                        when: !!collectionPage.item && collectionPage.selected
+                        restoreMode: Binding.RestoreNone
+                    }
+                }
+                // Release the photo and inference resources when leaving their page.
+                Loader {
+                    id: photoPage
+                    anchors.fill: parent
+                    active: root.visible && root.currentTab === 4
+                    source: "qrc:/maglab/PhotoOverlayPage.qml"
+                    onLoaded: {
+                        item.twinMode = root.twinMode
+                        root.applyCapture()
+                    }
                 }
             }
 

@@ -28,6 +28,18 @@ endif()
 # ----------------------------------------------------------------------------
 # Windows Executable Configuration
 # ----------------------------------------------------------------------------
+if(NOT EXISTS "${QGC_WINDOWS_ICON_PATH}")
+    message(FATAL_ERROR "QGC: Windows application icon missing: ${QGC_WINDOWS_ICON_PATH}")
+endif()
+
+# The executable's native ICON resource is used by Explorer and shortcuts.
+# Give Qt windows the same multi-resolution icon before creating the first window.
+set_source_files_properties("${QGC_WINDOWS_ICON_PATH}" PROPERTIES QT_RESOURCE_ALIAS "application.ico")
+qt_add_resources(${CMAKE_PROJECT_NAME} windows_application_icon
+    PREFIX "/windows"
+    FILES "${QGC_WINDOWS_ICON_PATH}"
+)
+
 if(COMMAND _qt_internal_generate_win32_rc_file)
     set_target_properties(${CMAKE_PROJECT_NAME}
         PROPERTIES
@@ -43,15 +55,23 @@ if(COMMAND _qt_internal_generate_win32_rc_file)
             QT_TARGET_RC_ICONS "${QGC_WINDOWS_ICON_PATH}"
     )
     _qt_internal_generate_win32_rc_file(${CMAKE_PROJECT_NAME})
-elseif(EXISTS "${QGC_WINDOWS_RESOURCE_FILE_PATH}")
+elseif(EXISTS "${QGC_WINDOWS_RESOURCE_FILE_PATH}" AND
+       NOT "${QGC_WINDOWS_RESOURCE_FILE_PATH}" STREQUAL "${CMAKE_SOURCE_DIR}/deploy/windows/QGroundControl.rc")
+    # The upstream static .rc hardcodes WindowsQGC.ico. Only use explicit
+    # custom resource files here, otherwise configure the icon-aware template.
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE "${QGC_WINDOWS_RESOURCE_FILE_PATH}")
     set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES QT_TARGET_WINDOWS_RC_FILE "${QGC_WINDOWS_RESOURCE_FILE_PATH}")
 elseif(EXISTS "${CMAKE_SOURCE_DIR}/deploy/windows/QGroundControl.rc.in")
-    configure_file(
-        "${CMAKE_SOURCE_DIR}/deploy/windows/QGroundControl.rc.in"
-        "${CMAKE_BINARY_DIR}/QGroundControl.rc"
-        @ONLY
-    )
+    block()
+        if(NOT CMAKE_PROJECT_VERSION_TWEAK)
+            set(CMAKE_PROJECT_VERSION_TWEAK 0)
+        endif()
+        configure_file(
+            "${CMAKE_SOURCE_DIR}/deploy/windows/QGroundControl.rc.in"
+            "${CMAKE_BINARY_DIR}/QGroundControl.rc"
+            @ONLY
+        )
+    endblock()
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE "${CMAKE_BINARY_DIR}/QGroundControl.rc")
 else()
     message(WARNING "QGC: No Windows resource file found")

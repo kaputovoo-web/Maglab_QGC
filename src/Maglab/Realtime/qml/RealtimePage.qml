@@ -36,7 +36,12 @@ Item {
     readonly property var colorsZ: colorsX
 
 
+    property double _lastDrawnSample: -1
     Component.onCompleted: refreshSeries()
+    onVisibleChanged: {
+        if (!visible) refreshTimer.stop()
+        else if (_lastDrawnSample !== sensor.sampleCount) refreshSeries()
+    }
 
     Connections {
         target: root.sensor
@@ -55,6 +60,7 @@ Item {
 
     function refreshSeries() {
         if (!root.liveFollow) return
+        _lastDrawnSample = sensor.sampleCount
         // The scalar layout also needs the raw fluxgate XYZ row, while the
         // vector layout uses the same cached series for its three panels.
         root._scalarSeries = root.sensor.magSeries(root.windowSeconds, root.removeMean, root.clearThrough)
@@ -63,6 +69,7 @@ Item {
 
     function clearPlots() {
         clearThrough = sensor.sampleCount
+        _lastDrawnSample = clearThrough
         refreshTimer.stop()
         _scalarSeries = ({})
         _vectorSeries = ({})

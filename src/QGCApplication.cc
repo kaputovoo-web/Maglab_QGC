@@ -40,6 +40,9 @@
 #include "SettingsManager.h"
 #include "Vehicle.h"
 #include "VideoManager.h"
+#if defined(Q_OS_WIN) && defined(QGC_ENABLE_CESIUM_3D)
+#include "Viewer3DSettings.h"
+#endif
 #include "qgc_version.h"
 
 #ifndef QGC_NO_SERIAL_LINK
@@ -97,6 +100,9 @@ QGCApplication::QGCApplication(int& argc, char* argv[], const QGCCommandLinePars
     setOrganizationName(QGC_ORG_NAME);
     setOrganizationDomain(QGC_ORG_DOMAIN);
     setApplicationVersion(QString(QGC_APP_VERSION_STR));
+#ifdef Q_OS_WIN
+    setWindowIcon(QIcon(QStringLiteral(":/windows/application.ico")));
+#endif
 
     // Set settings format
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -228,6 +234,19 @@ QGCApplication::~QGCApplication() {}
 void QGCApplication::init()
 {
     SettingsManager::instance()->init();
+#if defined(Q_OS_WIN) && defined(QGC_ENABLE_CESIUM_3D)
+    // WebEngine's shared texture, the HUD and video are presented in one Quick
+    // window. Select its render loop before the first window is constructed.
+    // Keep the GPU backend and respect an explicit diagnostic override.
+    constexpr uint kOfflineThreeJs = 3;
+    auto* const viewer = SettingsManager::instance()->viewer3DSettings();
+    if (!qEnvironmentVariableIsSet("QSG_RENDER_LOOP") && viewer && viewer->enabled()->rawValue().toBool()
+        && viewer->map3DMode()->rawValue().toUInt() == kOfflineThreeJs) {
+        if (qputenv("QSG_RENDER_LOOP", "basic")) {
+            qCInfo(QGCApplicationLog) << "Offline 3D: using basic Qt Quick render loop on Windows";
+        }
+    }
+#endif
     if (_systemId > 0) {
         qCDebug(QGCApplicationLog) << "Setting MAVLink System ID to:" << _systemId;
         SettingsManager::instance()->mavlinkSettings()->gcsMavlinkSystemID()->setRawValue(_systemId);

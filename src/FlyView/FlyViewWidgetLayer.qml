@@ -210,6 +210,7 @@ Item {
         onDisplayMaglab: {
             maglabPanelLoader.active = true
             if (maglabPanelLoader.item) {
+                maglabPanelLoader.item.twinMode = _root.offlineTwin
                 maglabPanelLoader.item.open()
             }
         }
@@ -362,8 +363,8 @@ Item {
         active: false
         source: "qrc:/maglab/MagLabPanel.qml"
         onLoaded: {
-            item.twinMode = _root.offlineTwin
-            item.closed.connect(function() { maglabPanelLoader.active = false })
+            // Keep the panel's visited plot pages for the lifetime of this Fly View.
+            item.magneticCurveEnabled = _root.magneticCurveVisible
             item.magneticCurveVisibilityRequested.connect(function(isVisible) {
                 magneticCurveLoader.active = true
                 magneticCurveVisible = isVisible
@@ -371,7 +372,6 @@ Item {
                     magneticCurveLoader.item.visible = isVisible
                 }
             })
-            item.open()
         }
     }
 

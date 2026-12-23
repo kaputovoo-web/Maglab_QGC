@@ -123,7 +123,7 @@ Rectangle {
 
     Timer {
         interval: 1000
-        running: true
+        running: root.visible
         repeat: true
         onTriggered: {
             root._nowMs = Date.now()
@@ -148,7 +148,7 @@ Rectangle {
     Connections {
         target: root.sensor
         function onDataUpdated() {
-            if (root.visible && root.liveFollow && !chartRefreshTimer.running) {
+            if (root.visible && root.module === 0 && root.liveFollow && !chartRefreshTimer.running) {
                 chartRefreshTimer.start()
             }
         }
@@ -206,9 +206,7 @@ Rectangle {
     }
 
     function importPath(path) {
-        var clean = String(path)
-        try { clean = decodeURIComponent(clean) } catch (e) { }
-        clean = clean.replace(/^file:\/\//, "")
+        const clean = String(path).startsWith("file:") ? QGCFileDialogController.urlToLocalFile(path) : String(path)
         if (!/\.(csv|txt)$/i.test(clean)) {
             root.importError = qsTr("请选择 .csv 或 .txt 测量数据文件")
             return
@@ -1231,7 +1229,7 @@ Rectangle {
                         cache: false
                         sourceSize.width: 1024
                         sourceSize.height: 1024
-                        source: generator.magmapFilePath !== "" ? ("file://" + generator.magmapFilePath) : ""
+                        source: QGCFileDialogController.localFileToUrl(generator.magmapFilePath)
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.CrossCursor

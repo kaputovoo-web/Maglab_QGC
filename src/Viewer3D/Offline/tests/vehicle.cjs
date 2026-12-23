@@ -44,10 +44,18 @@ function element(id) {
 }
 const modeButtons=Array.from(read('index.html').matchAll(/<button data-mode="([^"]+)"[^>]*>([^<]+)<\/button>/g),
     ([,mode,textContent])=>Object.assign(element('camera-'+mode),{dataset:{mode},textContent}));
+const winHost=process.env.MAGLAB_TEST_WINDOWS==='1';
+const buffers=[];
 class Renderer {
     domElement = surface;
-    setPixelRatio() {}
-    setSize() {}
+    constructor(options) {
+        assert.equal(options.alpha,false);
+        assert.equal(options.preserveDrawingBuffer,winHost);
+    }
+    setDrawingBufferSize(w,h,ratio) {
+        assert(w>0 && h>0 && ratio>0);
+        buffers.push({w,h,ratio});
+    }
     render(s, c) {
         ++renders;
         scene = s;
@@ -61,7 +69,7 @@ const ctx = vm.createContext({
     ImageData: class { constructor(data){this.data=data;} },
     THREE: { ...T, WebGLRenderer: Renderer }, atob, URLSearchParams,
     // Obsolete URL settings must have no influence on geometry or the height datum.
-    location: { search: '?terrainMode=2&heightScale=1.5' },
+    location: { search: '?terrainMode=2&heightScale=1.5'+(winHost?'&win=1':'') },
     devicePixelRatio:1, document: { documentElement:element('html'),getElementById: element,
         querySelectorAll: selector => selector==='[data-mode]' ? modeButtons : [], createElement: () => element(Symbol()) },
     Image: class {}, URL: class {}, innerWidth: 1200, innerHeight: 800,
@@ -148,6 +156,40 @@ api.setActive(true);
 api.setActive(true);
 frame();
 assert.equal(renders,paused+1);
+{
+    assert.equal(buffers.length,1); // No reallocation on resume.
+    const previous=renders;
+    ctx.innerWidth=0;
+    events.resize();frame();
+    assert.equal(renders,previous);
+    ctx.innerWidth=3200;
+    events.resize();
+    ctx.innerWidth=3840;ctx.innerHeight=2160;ctx.devicePixelRatio=2;
+    events.resize();events.resize();
+    assert.equal(buffers.length,1);
+    frame();
+    assert.equal(buffers.length,2);
+    close(buffers.at(-1).ratio,winHost?2/3:1.5);
+    events.resize();frame();
+    assert.equal(buffers.length,2);
+    let recover=false;
+    events.webglcontextlost({preventDefault(){recover=true;}});
+    frame();
+    assert(recover);
+    assert.equal(renders,previous+2);
+    events.webglcontextrestored();
+    frame();
+    assert.equal(renders,previous+3);
+    assert.equal(buffers.length,3);
+    ctx.innerWidth=1200;ctx.innerHeight=800;ctx.devicePixelRatio=1;
+    events.resize();frame();
+    assert.deepEqual(buffers.at(-1),{w:1200,h:800,ratio:1});
+    const start=renders;
+    for(let tick=0;tick<144;tick++)frame(1000/144);
+    assert(Math.abs(renders-start-(winHost?60:144))<=1);
+    assert.equal(buffers.length,4);
+    console.log('PASS: resize bursts, high DPI, 144 Hz pacing, hidden/resumed views and WebGL recovery');
+}
 assert.equal(api.setDroneModel('https://invalid.example/model'), false);
 send({ id: null });
 assert(!scene.getObjectByName('UAV_Upright'));
@@ -617,6 +659,21 @@ function checkFootprint() {
     }
 }
 checkFootprint();
+{
+    const count=buffers.length;
+    api.setCameraFov({visible:false,horizontal:60,vertical:45,opacity:.35});
+    frame();
+    assert(!fov.visible);
+    api.setCameraFov({visible:true,horizontal:60,vertical:45,opacity:.35});
+    frame();
+    close(fov.scale.x,80*Math.tan(Math.PI/6));
+    close(fov.material.uniforms.alpha.value,.35);
+    checkFootprint();
+    assert.equal(buffers.length,count);
+    api.setCameraFov({visible:true,horizontal:45,vertical:71,opacity:.22});
+    frame();
+    console.log('PASS: live camera FOV updates retain the scene and footprint');
+}
 close(pose.position.z, 80);
 const pivots = rotors.map(r => r.position.clone());
 for (const r of rotors) {

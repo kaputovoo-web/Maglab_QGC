@@ -124,7 +124,6 @@
         function save() {
             try { localStorage.setItem('maglab.twin.display.v3',JSON.stringify({...o,magColors:1,survey:prefs})); } catch (_) {}
         }
-        renderer.setPixelRatio(Math.min(devicePixelRatio||1,[1,1.5,2][o.quality]));
         const syncMenus=installMenus();
         const bindings=[];
         function set(key,value,mag) {
@@ -136,7 +135,6 @@
                 if(key==='style'||key==='target')map.close();
                 if(key==='targetLon'||key==='targetLat')map.resetDemo();
                 o[key]=value;
-                if(key==='quality') renderer.setPixelRatio(Math.min(devicePixelRatio||1,[1,1.5,2][value]));
             }
             save();
             refresh();

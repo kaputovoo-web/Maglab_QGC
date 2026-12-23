@@ -221,21 +221,24 @@
         return localPoint(lon,lat,alt-(reference??probeStart));
     }
 
+    const windowsHost = params.get('win') === '1';
     var scene = new THREE.Scene();
     scene.background = new THREE.Color(0x8ec9e8);
     scene.fog = new THREE.Fog(0x8ec9e8, 18000, 70000);
-    var camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 5, 120000);
+    var camera = new THREE.PerspectiveCamera(60, Math.max(1,innerWidth) / Math.max(1,innerHeight), 5, 120000);
     camera.up.set(0, 0, 1);
     var renderer;
     try {
-        renderer = new THREE.WebGLRenderer({ antialias: true });
+        // Keep the last completed Windows frame available between WebEngine
+        // composites. The scene is opaque and still uses hardware WebGL.
+        renderer = new THREE.WebGLRenderer({
+            alpha: false, antialias: true, preserveDrawingBuffer: windowsHost
+        });
     } catch (error) {
         status.textContent = 'WebGL 不可用，请切回二维地图';
         document.getElementById('tools').hidden = true;
         return;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setSize(window.innerWidth, window.innerHeight);
     document.getElementById('view').appendChild(renderer.domElement);
     scene.add(new THREE.AmbientLight(0xffffff, 0.72));
     var sun = new THREE.DirectionalLight(0xdff5ff, 1.0);
@@ -275,8 +278,15 @@
     const previewCamera = new THREE.Group();
     scene.add(previewCamera);
     const cornerRay = new THREE.Vector3();
-    const halfWidth = Math.tan(fovHorizontal * Math.PI / 360);
-    const halfHeight = Math.tan(fovVertical * Math.PI / 360);
+    let halfWidth = Math.tan(fovHorizontal * Math.PI / 360);
+    let halfHeight = Math.tan(fovVertical * Math.PI / 360);
+    function setCameraFov(settings) {
+        fovVisible = settings.visible;
+        halfWidth = Math.tan(THREE.MathUtils.clamp(settings.horizontal,1,170)*radians/2);
+        halfHeight = Math.tan(THREE.MathUtils.clamp(settings.vertical,1,170)*radians/2);
+        fovOpacity = THREE.MathUtils.clamp(settings.opacity,0,1);
+        if(fovMesh) fovMesh.material.uniforms.alpha.value=fovOpacity;
+    }
     var routeGroup = null;
     var routeLinePoints = [];
     var routeTubeGroup = null;
@@ -676,8 +686,8 @@
     }
 
     function updateFov(plane) {
-        if (!fovVisible || fovOpacity <= 0) return;
         if (fovMesh) fovMesh.visible = false;
+        if (!fovVisible || fovOpacity <= 0) return;
         if (!plane || !ui.o.projection || !ui.o.aircraft || !(plane.position.z > 0)) return;
         if (!fovMesh) fovMesh = createFov();
         const parent = plane === vehicleGroup ? vehicleGroup : previewCamera;
@@ -1012,7 +1022,7 @@
         },
         setDetection:ui.setDetection,resetSurvey,appendSamples,setRouteWgs84,setCurrentWaypoint,setMagneticPointsWgs84,
         setVehicleWgs84,setTelemetry,setCameraMode,setDroneModel,setQuadPlaneDisplay,centerVehicle,setFollowVehicle,
-        viewport:ui.viewport,
+        viewport:ui.viewport,setCameraFov,
         setEvidence(packet) {
             alignViewport();
             ui.setEvidence(packet);
@@ -1025,7 +1035,7 @@
             if(!enabled)cancelAnimationFrame(frame);
             else {
                 previousFrame=performance.now();
-                resize();
+                nextFrame=0;
                 frame=requestAnimationFrame(animate);
             }
         }
@@ -1047,20 +1057,53 @@
         if((e.ctrlKey || e.metaKey) && ['+','=','-','0'].includes(e.key))e.preventDefault();
     });
     alignViewport();
-    function resize() {
-        alignViewport();
-        camera.aspect=Math.max(1,innerWidth)/Math.max(1,innerHeight);
-        frameSubject();
-        renderer.setSize(innerWidth,innerHeight);
-        if(viewMode==='overview')fitOverview();
+    // r142 setSize/setPixelRatio both reset the canvas even at the same
+    // dimensions. Resize once, immediately before drawing a replacement frame.
+    let bufferWidth=0,bufferHeight=0,bufferRatio=0,contextLost=false;
+    const dpiLimit=[1,1.5,2], winPixelBudget=[1920*1080,2560*1440,3840*2160];
+    function syncBuffer() {
+        const w=innerWidth,h=innerHeight;
+        if(contextLost || w<=0 || h<=0)return false;
+        const quality=ui.o.quality;
+        let ratio=Math.min(window.devicePixelRatio||1,dpiLimit[quality]);
+        if(windowsHost)ratio=Math.min(ratio,Math.sqrt(winPixelBudget[quality]/(w*h)));
+        if(w!==bufferWidth || h!==bufferHeight || ratio!==bufferRatio) {
+            bufferWidth=w;bufferHeight=h;bufferRatio=ratio;
+            renderer.setDrawingBufferSize(w,h,ratio);
+            camera.aspect=w/h;
+            frameSubject();
+            if(viewMode==='overview')fitOverview();
+        }
+        return true;
     }
-    window.addEventListener('resize',resize);
+    window.addEventListener('resize',alignViewport);
+    surface.addEventListener('webglcontextlost',event=>{
+        event.preventDefault();
+        contextLost=true;
+        console.warn('Offline 3D: WebGL context lost');
+    });
+    surface.addEventListener('webglcontextrestored',()=>{
+        contextLost=false;
+        bufferRatio=0;
+        previousFrame=performance.now();
+        nextFrame=0;
+        console.log('Offline 3D: WebGL context restored');
+    });
     let running=true,lastScaleReport=0,previousFrame=performance.now(),frame;
+    let nextFrame=0;
     const orientation=new THREE.Euler();
-    function animate(){
+    function animate(timestamp){
         if(!running)return;
         frame=requestAnimationFrame(animate);
-        const now=performance.now();
+        // Bound GPU submissions on high-refresh Windows displays, independently
+        // of the survey sample queue. Carry the fractional deadline across ticks.
+        const now=Number.isFinite(timestamp)?timestamp:performance.now();
+        if(windowsHost && now+.5<nextFrame)return;
+        if(!syncBuffer())return;
+        if(windowsHost) {
+            const period=1000/60;
+            nextFrame=(now-nextFrame>=period ? now : nextFrame)+period;
+        }
         const dt=Math.max(0,Math.min(.1,(now-previousFrame)/1000));
         previousFrame=now;
         let ms=Date.now();
@@ -1129,7 +1172,7 @@
         ++request;
         running=false;
         cancelAnimationFrame(frame);
-        window.removeEventListener('resize',resize);
+        window.removeEventListener('resize',alignViewport);
         window.visualViewport?.removeEventListener('resize',alignViewport);
         window.visualViewport?.removeEventListener('scroll',alignViewport);
         if(aircraft)aircraft.dispose();

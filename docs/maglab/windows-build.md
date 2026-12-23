@@ -80,3 +80,44 @@ Get-ChildItem build\windows-maglab-x64 -Filter '*installer*.exe'
 ```
 
 本轮在 macOS 核对了 Windows SDK 压缩包、CMake 资源复制逻辑、从 Git 权重导出及 CPU 前向推理。Windows MSVC 完整编译、NSIS 安装包及实机运行尚待 Windows 环境验收。
+
+## 6. VS 2026 x64 构建 NSIS 安装包
+
+在 x64 Native Tools Command Prompt for VS 2026 中执行。以下示例沿用现有 VS 生成器目录 `build\windows-maglab`。Ninja 继续使用 `build\windows-maglab-x64`。更新前先确认工作区已保存，且 `origin` 指向 `kaputovoo-web/Maglab_QGC`。
+
+```bat
+cd /d D:\XXJIALE\QGC\Maglab_QGC
+git status --short --branch
+git remote -v
+git switch maglab/qgc-5.1.5 && git pull --ff-only origin maglab/qgc-5.1.5
+git submodule update --init --recursive
+git log -1 --oneline
+```
+
+如果缺少 NSIS 或 GStreamer，先运行下方命令，完成后重新打开同一类终端。
+
+```bat
+cd /d D:\XXJIALE\QGC\Maglab_QGC
+"E:\PYTHON\312\python.exe" tools\setup\install_dependencies --platform windows --nsis
+```
+
+关闭正在运行的 Maglab。确认拉取成功后，在仓库根目录执行以下命令。
+
+```bat
+cd /d D:\XXJIALE\QGC\Maglab_QGC
+set "PATH=E:\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%PATH%"
+set "QT_ROOT=E:\QT\6.11.1\msvc2022_64"
+if not exist .venv\Scripts\python.exe "E:\PYTHON\312\python.exe" -m venv .venv
+.venv\Scripts\python.exe tools\setup\install_python.py scripts
+.venv\Scripts\python.exe tools\maglab\build_windows.py --vs2026 --qt "%QT_ROOT%" --yolo --voice --jobs 4 --installer
+```
+
+成功时脚本会打印新生成的 `build\windows-maglab\Maglab-installer-*.exe` 的完整路径。移除 `--installer` 可仅编译，已经编译成功的同一版本也能直接运行 `cmake --install build\windows-maglab --config Release` 重新打包。图标来自 `maglab/res/maglab.ico`，程序、任务栏和 NSIS 共享同一资源。安装后旧快捷方式仍显示旧图标时，先从任务栏取消固定，再从开始菜单重新固定。
+
+### Windows 3D View 回归检查
+
+在应用设置中开启三维视图，并在地图设置中选择 Three.js Offline 3D，完全退出后再启动一次。启用该后端时 Windows 默认使用 Qt Quick 的 `basic` 渲染循环。设置在创建窗口之前生效，影响本次进程的所有 Qt Quick 窗口。已有的 `QSG_RENDER_LOOP` 环境变量优先。GPU 加速保持开启。
+
+- 在海域演示中观察场景、左下局部图和中间姿态盘，连续切换视角、缩放窗口、最小化和恢复。再分别在有无视频流时重复。
+- 若闪屏仍在，关闭程序，在同一个 CMD 窗口用 `set "QSG_RENDER_LOOP=threaded"` 启动同一程序进行对比。结束后执行 `set "QSG_RENDER_LOOP="` 恢复默认策略。测试时可设置 `set "QSG_INFO=1"` 查看图形后端。
+- 打开 MagLab，选择数据并完成一次补偿或磁图绘制，切页、关闭面板再打开。检查结果、文件选择以及手动清屏状态是否保留。缓存的范围是当前 FlyView 实例，退出软件前请保存需要归档的结果。

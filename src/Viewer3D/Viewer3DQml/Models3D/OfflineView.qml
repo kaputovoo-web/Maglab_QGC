@@ -29,15 +29,19 @@ Item {
     property string statusText: qsTr("离线 3D 未启动")
     readonly property var visualItems: planController ? planController.missionController.visualItems : null
 
-    readonly property string pageUrl: {
-        var url = "qrc:///amap/offline/index.html"
-        var videoSettings = QGroundControl.settingsManager.videoSettings
-        url += "?fovVisible=" + encodeURIComponent(videoSettings.cameraFovVisible.rawValue)
-        url += "&fovVertical=" + encodeURIComponent(videoSettings.cameraFovVertical.rawValue)
-        url += "&fovHorizontal=" + encodeURIComponent(videoSettings.cameraFovHorizontal.rawValue)
-        url += "&fovOpacity=" + encodeURIComponent(videoSettings.cameraFovOpacity.rawValue)
-        return url
+    // Camera settings must never navigate WebEngine or discard the live survey.
+    readonly property string pageUrl: "qrc:///amap/offline/index.html" + (Qt.platform.os === "windows" ? "?win=1" : "")
+    readonly property var cameraFov: {
+        const settings = QGroundControl.settingsManager.videoSettings
+        return {visible: settings.cameraFovVisible.rawValue, vertical: settings.cameraFovVertical.rawValue,
+                horizontal: settings.cameraFovHorizontal.rawValue, opacity: settings.cameraFovOpacity.rawValue}
     }
+    function _sendCameraFov() {
+        if (_ready && webLoader.item) {
+            webLoader.item.runJavaScript("window.maglabOffline.setCameraFov(" + JSON.stringify(cameraFov) + ")")
+        }
+    }
+    onCameraFovChanged: Qt.callLater(root._sendCameraFov)
 
     function _sendViewport() {
         if (presenting && _ready && webLoader.item) {
@@ -421,6 +425,7 @@ Item {
         sourceComponent: WebEngineView {
             anchors.fill: parent
             url: root.pageUrl
+            backgroundColor: "#071923"
             settings.webGLEnabled: true
             // Scene zoom belongs to the Three.js camera only.
             onZoomFactorChanged: if (Math.abs(zoomFactor - 1) > 0.001) zoomFactor = 1
@@ -437,6 +442,7 @@ Item {
                             return
                         }
                         root._ready = true
+                        root._sendCameraFov()
                         root._sendViewport()
                         root.statusText = qsTr("离线 Three.js 3D")
                         runJavaScript(root._surveyResetScript())

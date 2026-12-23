@@ -16,7 +16,7 @@ html,body,#stage,#view,#overlay {width:100%;height:100%;margin:0;overflow:hidden
 body {background:#071923;user-select:none;overscroll-behavior:none;touch-action:pan-y}
 #stage {position:absolute;inset:0;overflow:clip;transform-origin:0 0}
 [hidden],#status:empty {display:none!important}
-#view canvas {display:block;touch-action:none}
+#view canvas {display:block;width:100%;height:100%;touch-action:none}
 #overlay,#reading,#tools,#mini,#drawer,#review,#status,#legend,#playback,#stats {position:absolute}
 #overlay {inset:0;pointer-events:none}
 #reading {top:0;left:0;white-space:pre;font-size:11px;line-height:1.7;text-shadow:0 1px 3px #03131f,0 0 3px #03131f;font-weight:600;padding:0 6px;background:linear-gradient(90deg,#031d2b96,transparent);border-left:2px solid var(--accent)}
