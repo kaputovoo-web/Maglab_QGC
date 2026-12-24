@@ -27,7 +27,9 @@ Item {
     readonly property real metersPerPixel: _terrainMapView ? _terrainMapView.metersPerPixel : NaN
 
     function setFollowVehicle(enabled) {
-        if (_terrainMapView) {
+        if (_offlineEnabled && _terrainMapView) {
+            _terrainMapView._setFollowVehicle(enabled)
+        } else if (_terrainMapView) {
             _terrainMapView.followVehicle = enabled
         }
     }

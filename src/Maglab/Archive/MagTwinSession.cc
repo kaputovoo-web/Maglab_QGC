@@ -15,6 +15,38 @@
 MagTwinSession::MagTwinSession(QObject* parent)
     : QObject(parent)
 {
+    connect(MagLabPaths::instance(), &MagLabPaths::fileTrashed, this, [this](const QString& path) {
+        bool changed = false;
+        if (_evidence.value("data").toString() == path) _evidence.remove("detections");
+        if (_evidence.value("overlay").toString() == path) {
+            _evidence.remove("image");
+            _evidence.remove("corners");
+        }
+        for (const auto& key : {"raw", "data", "photoData", "original", "corrected", "photo", "map", "overlay"}) {
+            if (_evidence.value(key).toString() != path) continue;
+            _evidence.remove(key);
+            changed = true;
+        }
+        if (changed) {
+            _append("trash", {{"path", path}});
+            emit evidenceChanged();
+        }
+    });
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyFileRenamed, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        bool changed = false;
+        for (const auto& key : {"raw", "data", "photoData", "original", "corrected"}) {
+            if (_evidence.value(key).toString() == oldPath) {
+                _evidence.insert(key, newPath);
+                changed = true;
+            }
+        }
+        if (changed) {
+            // Preserve the event log and make path changes traceable.
+            _append("rename", {{"from", oldPath}, {"to", newPath}});
+            emit evidenceChanged();
+        }
+    });
 }
 
 void MagTwinSession::beginSurvey(const QString& path)

@@ -5,23 +5,24 @@ Canvas {
     id: plot
     property var series: []
     property var times: []
+    // Optional source sample positions for min/max decimated history.
+    property var indices: []
+    onIndicesChanged: if (visible) requestPaint()
     property bool epochMs: false
     property string emptyText: ""
     property bool cleared: false
-    onSeriesChanged: requestPaint()
-    onTimesChanged: requestPaint()
-    onWidthChanged: requestPaint()
-    onHeightChanged: requestPaint()
-    onClearedChanged: requestPaint()
-    onEmptyTextChanged: requestPaint()
+    onSeriesChanged: if (visible) requestPaint()
+    onTimesChanged: if (visible) requestPaint()
+    onWidthChanged: if (visible) requestPaint()
+    onHeightChanged: if (visible) requestPaint()
+    onClearedChanged: if (visible) requestPaint()
+    onEmptyTextChanged: if (visible) requestPaint()
     onVisibleChanged: if (visible) requestPaint()
 
     function clockSeconds(raw) {
         if (raw === undefined || raw === null) return NaN
-        if (epochMs) {
-            const date = new Date(Number(raw))
-            return date.getHours()*3600 + date.getMinutes()*60 + date.getSeconds() + date.getMilliseconds()/1000
-        }
+        // Plot epoch samples numerically. Only the handful of visible ticks need local time.
+        if (epochMs) return Number(raw) / 1000
         const text = String(raw).trim()
         const clock = text.match(/^(?:\d{4}[-/]\d\d[-/]\d\d[ T])?(\d{1,2}):(\d\d):(\d\d(?:\.\d+)?)$/)
         if (!clock && !/^\d{1,6}(?:\.\d+)?$/.test(text)) return NaN
@@ -33,12 +34,18 @@ Canvas {
     }
 
     function label(seconds) {
+        if (epochMs) {
+            const date = new Date(Math.round(seconds * 1000))
+            return [date.getHours(), date.getMinutes(), date.getSeconds()]
+                .map(v => String(v).padStart(2,"0")).join("")
+        }
         const sec = Math.floor(seconds) % 86400
         return [Math.floor(sec/3600), Math.floor(sec/60)%60, sec%60]
             .map(v => String(v).padStart(2,"0")).join("")
     }
 
     onPaint: {
+        if (!visible) return
         const ctx = getContext("2d")
         const w = width, h = height
         ctx.clearRect(0,0,w,h)
@@ -56,7 +63,9 @@ Canvas {
             }
         }
         const valid = count > 1 && Number.isFinite(lo)
-        const margin = Math.max(.1,(hi-lo)*.1)
+        const indexed = valid && indices.length === count && indices[count-1] > 0
+        const precision = indexed && hi > lo ? Math.min(7, Math.max(2, 1 - Math.floor(Math.log10(hi-lo)))) : 2
+        const margin = Math.max(Math.pow(10, 1-precision),(hi-lo)*.1)
         hi += margin
         lo -= margin
         ctx.lineWidth = 1
@@ -69,7 +78,7 @@ Canvas {
             const y = top + ph*i/ny
             ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(left+pw,y); ctx.stroke()
             const value = hi-(hi-lo)*i/ny
-            if (valid) ctx.fillText((Math.abs(value)<.005 ? 0 : value).toFixed(2),left-9,y+4)
+            if (valid) ctx.fillText((Math.abs(value)<0.5*Math.pow(10,-precision) ? 0 : value).toFixed(precision),left-9,y+4)
         }
 
         // Unwrap midnight. Repeated coarse timestamps retain the sample spacing.
@@ -77,18 +86,24 @@ Canvas {
         let day = 0, ordered = valid && times.length === count
         for (let i=0; i<count; ++i) {
             let t = clockSeconds(times[i]) + day
-            if (i && t < seconds[i-1]-43200) { day += 86400; t += 86400 }
+            if (!epochMs && i && t < seconds[i-1]-43200) { day += 86400; t += 86400 }
             if (!Number.isFinite(t) || (i && t <= seconds[i-1])) ordered = false
             seconds.push(t)
         }
         const span = seconds[count-1]-seconds[0]
+        const lastIndex = indexed ? indices[count-1] : count-1
+        let sample = 0
         const nx = Math.max(1, Math.min(6, Math.floor(pw/82)))
         ctx.textAlign = "center"
         let previous = ""
         for (let i=0; i<=nx; ++i) {
             const x = left + pw*i/nx
             ctx.beginPath(); ctx.moveTo(x,top); ctx.lineTo(x,top+ph); ctx.stroke()
-            const t = ordered ? seconds[0]+span*i/nx : seconds[Math.round((count-1)*i/nx)]
+            const tick = lastIndex*i/nx
+            if (indexed) {
+                while (sample < count-1 && indices[sample+1] <= tick) ++sample
+            }
+            const t = indexed ? seconds[sample] : ordered ? seconds[0]+span*i/nx : seconds[Math.round(tick)]
             if (!valid || !Number.isFinite(t)) continue
             const stamp = label(t)
             if (stamp !== previous) ctx.fillText(stamp,x,h-6)
@@ -110,7 +125,7 @@ Canvas {
             for (let i=0; i<line.values.length; ++i) {
                 const v = line.values[i]
                 if (!Number.isFinite(v)) { connected=false; continue }
-                const x = left + pw*(ordered ? (seconds[i]-seconds[0])/span : i/(count-1))
+                const x = left + pw*(indexed ? indices[i]/lastIndex : ordered ? (seconds[i]-seconds[0])/span : i/(count-1))
                 const y = top + ph*(hi-v)/(hi-lo)
                 if (connected) ctx.lineTo(x,y)
                 else ctx.moveTo(x,y)

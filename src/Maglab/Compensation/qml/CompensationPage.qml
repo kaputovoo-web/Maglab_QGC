@@ -14,9 +14,10 @@ Item {
     property bool twinMode: false
     Connections {
         target: root.activeController
-        function onOutputPathChanged() {
+        function onFinished(success) {
             const controller = root.activeController
-            if (root.twinMode && controller.outputPath) {
+            if (success) Qt.callLater(root.refreshFiles)
+            if (success && root.twinMode && controller.outputPath) {
                 MagTwinSession.publish("compensation", {corrected: controller.outputPath,
                     original: controller.targetPath || controller.trainingPath,
                     algorithm: root.compensationMode === 1 ? "ITL-ACNN" : "AMC"})
@@ -43,12 +44,10 @@ Item {
         target: root.activeController
         function onSeriesChanged() { root.hideResult = false }
     }
-    property var scalarFiles: []
-    property var vectorFiles: []
     property var savedFiles: []
     property string historyPath: ""
     property var historyData: ({})
-    property int historyColumn: 1
+    property int historyColumn: -1
     property bool historyRemoveMean: false
     property int compTrainingIndex: 0
     property int compTargetIndex: 0
@@ -65,29 +64,45 @@ Item {
     }
     function firstFile(files, index) {
         if (!files || files.length === 0) return ""
-        return files[Math.min(Math.max(0, index), files.length - 1)].path
+        // A just-exported (or older invalid) correction must not become the default training input.
+        const raw = files.find(file => file.kind === "raw")
+        return raw?.path || files[Math.min(Math.max(0, index), files.length - 1)].path
+    }
+    property bool reloadHistory: true
+    MagLabFileQuery {
+        id: fileQuery
+        onReady: result => {
+            if (result.mode !== root.compensationMode) return
+            root.savedFiles = result.surveys
+            const files = root.savedFiles
+            const controller = root.activeController
+            const vector = root.compensationMode === 1
+            if (!root.pathInFiles(files, controller.trainingPath))
+                controller.trainingPath = root.firstFile(files, vector ? root.itlTrainingIndex : root.compTrainingIndex)
+            if (!root.pathInFiles(files, controller.targetPath))
+                controller.targetPath = root.firstFile(files, vector ? root.itlTargetIndex : root.compTargetIndex)
+            const path = root.pathInFiles(files, root.historyPath) ? root.historyPath : root.firstFile(files, 0)
+            if (path !== root.historyPath || root.reloadHistory) {
+                if (root.historyPath !== path) root.historyColumn = -1
+                root.historyPath = path
+                root.loadHistory()
+            }
+        }
+    }
+    MagLabFileQuery {
+        id: historyQuery
+        onReady: result => {
+            root.historyData = result
+            root.historyColumn = result.column ?? -1
+            historyChannel.currentIndex = root.historyColumn - 1
+        }
     }
     function refreshFiles() {
-        scalarFiles = MagLabPaths.surveyFilesForMode(0)
-        vectorFiles = MagLabPaths.surveyFilesForMode(1)
-        savedFiles = compensationMode === 1 ? vectorFiles : scalarFiles
-        if (!pathInFiles(savedFiles, historyPath))
-            historyPath = firstFile(savedFiles, 0)
-        if (compensationMode === 0) {
-            if (!pathInFiles(scalarFiles, compensation.trainingPath))
-                compensation.trainingPath = firstFile(scalarFiles, compTrainingIndex)
-            if (!pathInFiles(scalarFiles, compensation.targetPath))
-                compensation.targetPath = firstFile(scalarFiles, compTargetIndex)
-        } else {
-            if (!pathInFiles(vectorFiles, itlacnn.trainingPath))
-                itlacnn.trainingPath = firstFile(vectorFiles, itlTrainingIndex)
-            if (!pathInFiles(vectorFiles, itlacnn.targetPath))
-                itlacnn.targetPath = firstFile(vectorFiles, itlTargetIndex)
-        }
+        fileQuery.refresh("", compensationMode)
     }
     function resetMode() {
         hideResult = true
-        historyColumn = 1
+        historyColumn = -1
         compTrainingIndex = 0
         compTargetIndex = 0
         itlTrainingIndex = 0
@@ -97,15 +112,37 @@ Item {
         compensation.targetPath = ""
         itlacnn.trainingPath = ""
         itlacnn.targetPath = ""
+        historyQuery.cancel()
+        historyData = ({})
+        savedFiles = []
+        reloadHistory = true
         refreshFiles()
-        loadHistory()
     }
     function loadHistory() {
-        if (historyPath !== "") historyData = sensor.surveyFileSeries(historyPath, historyColumn, historyRemoveMean)
-        else historyData = ({})
+        reloadHistory = false
         hideHistory = false
+        historyData = ({})
+        if (historyPath) historyQuery.loadHistory(historyPath, historyColumn, historyRemoveMean)
+        else historyQuery.cancel()
     }
-    Component.onCompleted: { refreshFiles(); loadHistory() }
+    Component.onCompleted: refreshFiles()
+    Connections {
+        target: MagLabPaths
+        function onFileRestored(path) {
+            if (path.includes("/survey/")) Qt.callLater(root.refreshFiles)
+        }
+        function onSurveyPathChanged(oldPath, newPath) {
+            if (!newPath && root.historyPath === oldPath) {
+                historyQuery.cancel()
+                root.historyData = ({})
+            }
+            if (root.historyPath === oldPath) {
+                root.historyPath = newPath
+                if (historyQuery.busy) root.loadHistory()
+            }
+            Qt.callLater(root.refreshFiles)
+        }
+    }
     Connections {
         target: MagSurveySettings
         function onModeChanged() { Qt.callLater(root.resetMode) }
@@ -387,6 +424,7 @@ Item {
                             currentIndex: root.savedFiles.findIndex(file => file.path === root.historyPath)
                             onActivated: (index) => {
                                 if (index >= 0 && index < root.savedFiles.length) {
+                                    root.historyColumn = -1
                                     root.historyPath = root.savedFiles[index].path
                                     root.loadHistory()
                                 }
@@ -394,10 +432,10 @@ Item {
                         }
                         Text { text: qsTr("Y 轴"); color: root._muted; font.family: "Times New Roman"; font.pixelSize: 14 }
                         MagUi.Choice {
+                            id: historyChannel
                             Layout.preferredWidth: root.width < 600 ? 90 : 160
                             // Column zero is already the time axis.
                             model: (root.historyData.headers || []).slice(1)
-                            currentIndex: root.historyColumn - 1
                             displayText: root.historyData.headers?.[root.historyColumn] || ""
                             font.family: "Times New Roman"
                             onActivated: (index) => { root.historyColumn = index + 1; root.loadHistory() }
@@ -410,19 +448,20 @@ Item {
                         MagUi.Action {
                             text: qsTr("刷新")
                             onClicked: {
+                                root.reloadHistory = true
                                 root.refreshFiles()
-                                root.loadHistory()
                                 root.hideResult = false
                             }
                         }
                     }
                     MagPlot {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(176, (root.height - 280) / 2)
+                        Layout.preferredHeight: Math.max(176, (root.height - 314) / 2)
                         series: [{values: root.historyData.values || [], color: "#296EC7"}]
                         times: root.historyData.time || []
+                        indices: root.historyData.indices || []
                         cleared: root.hideHistory
-                        emptyText: root.historyData.error || qsTr("请选择数据文件")
+                        emptyText: historyQuery.busy || fileQuery.busy ? qsTr("读取中…") : root.historyData.error || qsTr("请选择数据文件")
                     }
                     Text {
                         Layout.fillWidth: true
@@ -452,9 +491,16 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         visible: text.length > 0
-                        text: root.activeController.errorString || root.activeController.outputPath
+                        readonly property string output: root.activeController.outputPath
+                        readonly property int skipped: root.activeController.metrics.skippedRows ?? 0
+                        text: root.activeController.errorString || (output ? output.split("/").pop()
+                              + (skipped ? qsTr("  ·  跳过 %1 行").arg(skipped) : "") : "")
+                        textFormat: Text.PlainText
                         color: root.activeController.errorString ? "#C53030" : root._muted
-                        wrapMode: Text.WrapAnywhere
+                        elide: Text.ElideMiddle
+                        HoverHandler { id: pathHover }
+                        ToolTip.visible: pathHover.hovered
+                        ToolTip.text: root.activeController.errorString || output
                         font.pixelSize: 13
                     }
                     Text {
@@ -472,7 +518,7 @@ Item {
                     }
                     MagPlot {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(176, (root.height - 280) / 2)
+                        Layout.preferredHeight: Math.max(176, (root.height - 314) / 2)
                         series: [{values: root.activeController.rawSeries, color: "#296EC7"},
                                  {values: root.activeController.correctedSeries, color: "#00877C"}]
                         times: root.activeController.timeSeries

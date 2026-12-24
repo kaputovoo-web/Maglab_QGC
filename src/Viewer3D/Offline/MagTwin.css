@@ -51,6 +51,14 @@ body {background:#071923;user-select:none;overscroll-behavior:none;touch-action:
     #modePanel:not([hidden]) {animation:revealModes .15s ease-out}
 }
 @keyframes revealModes {from {opacity:.8;transform:translateY(-5px)}}
+#yoloMenu {position:relative}
+#tools:has(#yoloMenu:hover),#tools:has(#yoloMenu:focus-within) {z-index:4}
+#yoloList {position:absolute;top:100%;right:-3px;padding:6px;max-height:min(36vh,310px);overflow:auto;
+    min-width:245px;background:#052638ee;border-radius:10px;box-shadow:0 8px 18px #041d302c;
+    visibility:hidden;opacity:0;transition:opacity .14s,visibility .14s}
+#yoloMenu:is(:hover,:focus-within) #yoloList {visibility:visible;opacity:1}
+#tools #yoloList button {display:block;width:100%;text-align:left;white-space:pre;color:#effcff;letter-spacing:.15px}
+#yoloList button::first-letter {color:#6eeee0}
 #actions #layers {background:transparent;border:0}
 #actions #layers:hover,#actions #layers[aria-expanded=true] {background:#326073;color:#bafff4}
 #capture::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
@@ -159,6 +167,33 @@ small:empty {display:none}
 #mini.small {width:auto}
 #mini.small #chart,#mini.small #zoomIn,#mini.small #zoomOut {display:none}
 #chart:active {cursor:grabbing}
+#signal {
+    position:absolute;left:50%;transform:translateX(-50%);bottom:50px;
+    width:clamp(178px,26vw,380px);padding:3px 9px 5px;
+    background:radial-gradient(ellipse at center,#00223445,transparent 73%);text-shadow:0 1px 3px #002338,0 0 4px #002338;
+    font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;
+}
+#signal.withLegend {bottom:116px}
+#signal:has(~ #playback:not([hidden])) {margin-bottom:48px}
+#signal header,#signal footer {display:flex;align-items:center;justify-content:space-between;gap:5px}
+#signal button {background:none;text-shadow:inherit;font-size:11px;padding:3px 2px;color:#acf7f1}
+#signal button:hover {color:white;text-decoration:underline;text-underline-offset:3px}
+#signalValue {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#signal footer {font-weight:500;color:#c0dce5;font-size:10px}
+#waveform {display:block;width:100%;height:clamp(32px,5vh,58px);margin:2px 0;pointer-events:none}
+#signal.small {width:auto;padding:0;background:none;opacity:.69}
+#signal.small:is(:focus-within,:hover) {opacity:1}
+#signalToggle svg {filter:drop-shadow(0 1px 2px #092635)}
+#signal.small #signalToggle {height:25px;width:42px}
+#signal.small #signalToggle svg {width:19px}
+#signal #waveform {pointer-events:auto;filter:drop-shadow(0 1px 2px #00263a)}
+#signal.small :is(#waveform,footer,#signalValue,#signalSeconds){display:none}
+@media(max-height:700px),(max-width:850px){
+    #signal footer {display:none}
+    #signal.withLegend {bottom:110px}
+    #waveform {height:29px}
+}
+@media(max-width:620px){#signal.withLegend {bottom:166px}}
 #legend {
     bottom:50px;width:clamp(248px,27vw,490px);color:#fff;
     font:600 12px/1.45 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
@@ -177,6 +212,7 @@ small:empty {display:none}
 #legend #lock:hover {text-decoration:underline;text-underline-offset:3px}
 #playback {bottom:118px;max-width:62vw;padding:3px 8px}
 #playback input {width:18vw}
+#replayHz {width:88px;padding:6px 8px;border:0;border-radius:6px;background:#215066;color:inherit;text-align:right}
 #stats {left:8vw;top:calc(var(--tools-y) + 80px);font:11px/1.5 Menlo,monospace;padding:8px;pointer-events:none}
 @media(max-width:1050px),(max-height:700px){
     :root{font-size:12px}
@@ -248,8 +284,9 @@ small:empty {display:none}
 #runChoice button {white-space:nowrap}
 
 /* Keep the native heading tape and the bottom telemetry bar clear of the dialog. */
-#review {
-    --room:calc(100vh - var(--top) - 106px);
+#review,#simulation {
+    position:absolute;
+    --room:calc(100% - var(--top) - 106px);
     --accent:#007b73;
     --edge:1px solid #2c647621;
     color-scheme:light;color:#143647;
@@ -258,6 +295,89 @@ small:empty {display:none}
     padding:14px 18px 16px;background:rgba(248,253,255,.88);
     backdrop-filter:blur(18px) saturate(115%);border:1px solid #ffffffdb;
     box-shadow:0 16px 50px #0b324639,0 0 0 100vmax #00182321;
+}
+#tools #setupSimulation {color:#89f2df;background:#124356}
+#simulation {
+    width:min(822px,100% - 144px);padding:16px 18px;z-index:8;
+    display:flex;flex-direction:column;overflow:hidden;background:rgba(245,251,253,.95);
+}
+#simForm {display:flex;flex-direction:column;min-height:0}
+#simParams input::-webkit-inner-spin-button {appearance:none}
+#simulation header {font-size:16px;flex:none}
+#simulation header strong {display:flex;align-items:center;gap:9px;white-space:nowrap}
+#simulation header strong::before {content:"";width:4px;height:16px;border-radius:3px;background:var(--accent)}
+#simulation button {font-size:12px;color:#285264;background:#ffffffb0;padding:7px 11px;white-space:nowrap}
+#simulation button:hover:not(:disabled){color:#035b5b;background:#cfefed}
+#simulation .segments {background:#dcebef;padding:3px;border-radius:9px}
+#simulation .segments button {flex:1;background:transparent;font-weight:600}
+#simulation .segments button:hover {background:#edf7f9}
+#simulation button[aria-pressed=true],#simulation #simRun {background:#007b73;color:white}
+#simulation #simCancel {font-size:21px;line-height:1;background:none;padding:5px 8px}
+#simulation #simRun {padding:8px 21px;font-weight:650}
+#simulation .simGrid {display:grid;grid-template-columns:minmax(0,1fr) 254px;gap:18px;
+    margin:12px 0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#simulation .simGrid>section {min-width:0;align-self:start}
+#simulation :is(#simPins,#simInk) {flex-wrap:wrap}
+#simulation #simInk {gap:6px;color:#285264;font-size:12px}
+#simInk strong {color:#915a08;margin-right:auto}
+#simInk label {display:flex;align-items:center;gap:3px;white-space:nowrap}
+#simInk input {accent-color:#007b73}
+#simInk #inkSpeed {width:62px;padding:5px;border:1px solid #cadfe4;border-radius:7px;background:white;color:#164456}
+#simulation #simInk button {padding:7px 9px}
+#simulation #simDraw {background:#fff0d2;color:#875207;font-weight:650}
+#simulation #inkDone {background:#007b73;color:white}
+#simulation [inert] {opacity:.58}
+#simBackground {margin-left:auto;color:#28645f;font-size:11px;white-space:nowrap}
+#simTargets {padding-top:9px;margin-top:9px;border-top:var(--edge)}
+#simList {position:relative;display:flex;gap:4px;overflow:auto;min-width:0;scrollbar-width:thin;margin-right:auto}
+#simulation #simList button {font-weight:650;padding-inline:9px}
+#simulation #simAdd {color:#00675f;background:#dcefed;font-weight:650}
+#simulation #simRemove {color:#ae4c42;padding-inline:8px}
+#simulation #simRemove:hover:not(:disabled) {background:#fae2dd}
+#simulation button:disabled {opacity:.42;cursor:default}
+#sourcePhysics {display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:10px;margin:0 0 9px}
+#sourcePhysics label {display:grid;gap:4px;min-width:0;color:#385767}
+#sourcePhysics input {max-width:100%;width:100%;min-width:0}
+#simInfo {margin-right:auto;color:#006e66;font-size:12px;font-weight:650}
+#simPins #simUndo {margin-left:auto}
+#simChart {display:block;width:100%;height:auto;aspect-ratio:800 / 570;margin:7px 0;touch-action:none;cursor:crosshair;border-radius:12px}
+#simParams {display:grid;gap:10px;padding:1px 2px}
+#simMounts {padding:0 1px 6px;border-bottom:var(--edge);font-weight:600;color:#365968}
+#simMounts output {float:right;color:#007a70}
+#simMounts .simPair {margin:7px 0 3px}
+#simAirframes button {display:flex;align-items:center;justify-content:center;gap:6px}
+#simParams .simPair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}
+#simParams input {width:100%;max-width:none;min-width:0;padding:7px 0 7px 8px;border:1px solid #c6dbe1;
+    border-radius:7px;background:#ffffffdf;color:#103d50;font:600 13px/1.4 system-ui;letter-spacing:.1px}
+#simParams input:focus,#simulation button:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+#simParams input:invalid {outline:1px solid #ba4654}
+#simParams label {display:grid;gap:3px;padding:0;color:#436371;font-size:12px}
+#simRows,#simSpiral {border-top:var(--edge);padding-top:9px}
+#simSpiral nav {margin-top:10px}
+#simulation #simModel {display:flex;align-items:center;gap:5px;background:#dcefed;color:#00675f;padding:10px;border-radius:8px}
+#simulation #simModel:hover {background:#c6e7e4}
+#simModel b {margin-left:auto;overflow:hidden;text-overflow:ellipsis}
+#simMessage {font-size:12px;color:#943b34}
+#simulation footer {flex:none;padding-top:12px;border-top:var(--edge)}
+#stage:has(#simulation:not([hidden])) :is(#ned,#tools,#mini,#legend,#signal,#reading,#stats) {visibility:hidden}
+#stage:has(#simulation:not([hidden])) #view {pointer-events:none}
+#stage:has(#review:not([hidden])) #simulation {visibility:hidden;pointer-events:none}
+#stage:has(#simulation:not([hidden])) #status {visibility:hidden}
+@media(max-width:940px),(max-height:740px) {
+    #simulation {width:min(772px,100% - 104px);padding:10px 12px}
+    #simulation .simGrid {gap:12px;margin:8px 0}
+    #simParams {gap:6px}
+    #simParams input {padding-block:5px}
+    #simulation button {padding:5px 8px}
+    #simulation footer {padding-top:8px}
+}
+@media(max-width:720px) {
+    #simulation {width:calc(100% - 84px);left:calc(50% + 32px)}
+    #simulation .simGrid {grid-template-columns:minmax(0,1fr);gap:10px}
+    #simBackground {display:none}
+    #simChart {max-height:38vh;width:auto;max-width:100%;margin-inline:auto}
+    #simulation header strong {display:none}
+    #simulation button {padding:5px 6px}
 }
 #review header {font-size:17px;letter-spacing:.4px}
 #review header span {display:flex;gap:9px;align-items:center}
@@ -308,7 +428,19 @@ small:empty {display:none}
 #previewTools {position:absolute;bottom:9px;right:9px;padding:2px;gap:1px;background:#ffffffd6;
     border:var(--edge);border-radius:9px;box-shadow:0 2px 6px #19384c0d}
 #previewTools button {width:28px;height:28px;font-size:17px;padding:0;background:transparent;color:#244758}
-#estimate {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:8px 0 10px}
+#estimate {display:grid;grid-template-columns:1fr 2.4fr 1fr;gap:12px;margin:8px 0 10px;align-items:end}
+#momentNed {min-width:0;color:#385767;padding:4px 0}
+#momentNed .components {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:5px}
+#estimate #momentNed label {position:relative;padding:0}
+#momentNed b {position:absolute;top:50%;left:6px;transform:translateY(-50%);font-size:10px;pointer-events:none;color:#b53550}
+#momentNed label:nth-child(2) b {color:#39712a}
+#momentNed label:nth-child(3) b {color:#1365a4}
+#review #momentNed input {padding-left:32px;padding-right:3px;appearance:textfield}
+#momentNed input::-webkit-inner-spin-button {appearance:none}
+@media(max-width:850px) {
+    #estimate {grid-template-columns:1fr 1fr}
+    #momentNed {grid-column:1/-1;grid-row:2}
+}
 #estimate label {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:5px;color:#385767}
 #review footer {border-top:var(--edge);gap:8px;justify-content:flex-end;padding-top:12px}
 #review footer button {padding:8px 18px;border-radius:8px;font-size:13px}
@@ -321,7 +453,7 @@ small:empty {display:none}
     height:auto;cursor:grab;touch-action:none;border-radius:50%;outline:none;
     filter:drop-shadow(0 1px 1.5px #03213699)}
 #ned:focus-visible {filter:drop-shadow(0 0 2px #fff) drop-shadow(0 1px 3px #032136)}
-#stage:has(#drawer:not([hidden]),#review:not([hidden]),#runChoice:not([hidden])) #ned {display:none}
+#stage:has(#drawer:not([hidden]),#review:not([hidden]),#runChoice:not([hidden]),#yoloMenu:hover,#yoloMenu:focus-within) #ned {display:none}
 @media(max-width:1190px) {
     #ned {right:10px}
 }
@@ -339,4 +471,40 @@ small:empty {display:none}
     #review footer button {padding:7px 9px}
     #ned {width:72px}
     #estimate label {font-size:10px}
+}
+
+/* Simulation-only controls share the existing instruments' spacing and colours. */
+#tools #simEnd {background:#843b46;color:#fff4ef}
+#tools #simSave {background:#106759;color:#effffa}
+#tools #simSave:disabled {background:transparent;color:#b4d5d9}
+#drawer .detectorRow {display:flex;align-items:center;justify-content:space-between;min-height:34px}
+#drawer #detectorMethod .choice {max-width:none}
+#tools #simSave.error {color:#ffd4bc}
+#drawer .detectorRow label {gap:12px;cursor:pointer}
+#recordOption {color:#365968;cursor:pointer;gap:7px;white-space:nowrap}
+#recordOption input {accent-color:#007b73;width:16px;height:16px;margin:0 6px 0 0}
+#review {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#targetBrowser:has(#response:not([hidden])) {
+    grid-template-rows:minmax(0,1fr) 82px;height:clamp(242px,calc(var(--room) - 308px),390px);row-gap:6px}
+#targetBrowser:has(#response:not([hidden])) #catalog {grid-row:span 2}
+#response {min-width:0;display:grid;grid-template-rows:26px 1fr;gap:2px;
+    background:#f9fdfeca;border:var(--edge);border-radius:11px;padding:3px 10px}
+#response header {justify-content:space-between;gap:6px;font-size:13px;color:#426271;white-space:nowrap}
+#response strong {color:#00796f;font-variant-numeric:tabular-nums}
+#responseCurve {width:100%;height:46px;display:block}
+#motionTypeField {display:grid;gap:4px;min-width:0;color:#385767}
+#review :is(#response,#motionTypeField) button {font-size:12px;padding:3px 8px;background:transparent;font-weight:600}
+#motionTypeField nav {padding:3px;background:#ffffffaf;border:1px solid #42738238;border-radius:7px;gap:1px}
+#review #motionTypeField button {flex:1;white-space:nowrap;padding:5px 1px}
+#review :is(#response,#motionTypeField) button[aria-pressed=true] {color:#006b64;background:#ceeae6}
+#sourcePhysics {grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}
+@media(max-width:830px) {
+    #tools #actions:has(#simAgain:not([hidden])) {flex-wrap:wrap;justify-content:flex-end;max-width:200px;align-self:flex-start}
+    #response header {gap:3px;font-size:12px}
+    #review #response button {padding-inline:5px}
+}
+@media(max-width:615px) {
+    #targetBrowser:has(#response:not([hidden])) {grid-template-rows:165px 82px;height:auto}
+    #targetBrowser:has(#response:not([hidden])) #catalog {grid-row:1}
+    #response {grid-column:1/-1}
 }

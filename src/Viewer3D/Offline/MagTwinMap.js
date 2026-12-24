@@ -29,6 +29,9 @@
         ring.renderOrder=6;
         group.add(ring);
         let radius=65, selected=null, lastMs=null, lastDraw=-Infinity, next=0;
+        let signalPeaks=[],hoverPeak=null;
+        const detector=global.MagTwinSignal.detector();
+        let peakIds=new WeakMap(), nextPeak=1;
         let picks=[], geography=[], chartCenter=null;
         let overlay=null, fixes=[], corners=[], evidence={}, cursor=0;
         function valid(lon,lat) {
@@ -57,23 +60,25 @@
                 overlay.frustumCulled=false;
                 group.add(overlay);
             }
-            if(previous.data!==packet.data || JSON.stringify(previous.detections)!==JSON.stringify(packet.detections)){
+            if(previous.replayToken!==packet.replayToken || previous.data!==packet.data || JSON.stringify(previous.detections)!==JSON.stringify(packet.detections)){
                 cursor=0;
-                fixes=(packet.detections||[]).filter(d=>valid(d.centerLon,d.centerLat)).map(d=>({
+                fixes=(packet.detections||[]).filter(d=>valid(d.centerLon,d.centerLat)).map((d,i)=>({
                     lon:d.centerLon,lat:d.centerLat,id:d.index,confidence:d.confidence,
                     bounds:valid(d.firstLon,d.firstLat) && valid(d.secondLon,d.secondLat)
                         ? [Math.min(d.firstLon,d.secondLon), Math.min(d.firstLat,d.secondLat),
                            Math.max(d.firstLon,d.secondLon), Math.max(d.firstLat,d.secondLat)] : null,
-                    label:'#'+String(d.index).padStart(2,'0'),data:packet.data
+                    label:'#'+String(d.index??i+1).padStart(2,'0'),data:packet.data
                 }));
             }
         }
         function projectEvidence(state) {
             const replay=api.player();
-            const enabled=!state.demo && (!replay || (replay.file && replay.file===evidence.data));
-            const project=replay?.project||api.project;
-            state.fixes=enabled?fixes:[];
-            state.matchSurvey=enabled && (replay || evidence.matchesSurvey);
+            const matches=replay?.token ? replay.token===evidence.replayToken : replay?.file && replay.file===evidence.data;
+            const enabled=state.demo ? state.demo.ended && state.demo.token===evidence.simToken :
+                !evidence.simToken && (!replay || matches);
+            const project=state.demo?.project||replay?.project||api.project;
+            state.fixes=enabled && (!replay || replay.ended)?fixes:[];
+            state.matchSurvey=enabled && (state.demo || replay || evidence.matchesSurvey);
             state.corners=enabled?corners.map(([lon,lat])=>project(lon,lat,.16)):[];
             for(const point of state.fixes) {
                 const p=project(point.lon,point.lat,.18);
@@ -89,13 +94,14 @@
             }
             attr.needsUpdate=true;
         }
-        function focusEvidence(single){
-            if(!current || current.demo)return false;
+        function focusEvidence(single,index){
+            if(!current || (current.demo && !current.demo.ended))return false;
             const points=[...current.corners,...current.fixes];
             if(!points.length)return false;
             if(single){
                 if(!current.fixes.length)return false;
-                const d=current.fixes[cursor++%current.fixes.length];
+                const d=current.fixes[index??(cursor++%current.fixes.length)];
+                if(!d)return false;
                 api.showArea(new T.Vector3(d.x,d.y,0),20);
                 review.candidate(d);
             }else{
@@ -146,12 +152,16 @@
         }
         function zoom(f){radius=Math.max(12,Math.min(50000,radius*f));lastDraw=-Infinity;}
         function reset(){
+            detector.reset();
+            signalPeaks=[];hoverPeak=null;
             review.reset();
             current=null;
             track.length=0;
             path.geometry.setDrawRange(0,0);
             selected=lastMs=chartCenter=null;
             next=0;
+            peakIds=new WeakMap();
+            nextPeak=1;
             picks=[];
             lastDraw=-Infinity;
             tag.hidden=true;
@@ -174,7 +184,21 @@
             track.push(q);
             if(track.length>16384) track.splice(0,1024);
         }
-        function mini(ctx,state) {
+        function homePin(ctx,x,y,scale,offset) {
+            ctx.save();
+            ctx.translate(x,y);ctx.scale(scale,scale);
+            const cx=offset?24:0, cy=offset?-31:-19;
+            ctx.strokeStyle='#ffcf79';ctx.lineWidth=1.8;
+            ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(cx,cy);ctx.stroke();
+            ctx.fillStyle='#ffcf79';
+            ctx.beginPath();ctx.arc(0,0,3,0,2*Math.PI);ctx.fill();
+            ctx.fillStyle='#0b293b';
+            ctx.beginPath();ctx.arc(cx,cy,11,0,2*Math.PI);ctx.fill();ctx.stroke();
+            ctx.fillStyle='#ffda91';ctx.textAlign='center';ctx.textBaseline='middle';
+            ctx.font='bold 14px sans-serif';ctx.fillText('H',cx,cy+.5);
+            ctx.restore();
+        }
+        function mini(ctx,state,peaks) {
             const {subject,survey,route,home,settings:o}=state;
             const w=chart.width,h=chart.height;
             ctx.fillStyle='#07344a';ctx.fillRect(0,0,w,h);
@@ -203,25 +227,31 @@
                 const [nw,,se]=state.corners;
                 if(overlay.material.map.image)ctx.drawImage(overlay.material.map.image,x(nw),y(nw),x(se)-x(nw),y(se)-y(nw));
             }
-            if(o.candidateLayer){
-                ctx.fillStyle='#ffc668';
+            if(o.peaks && peaks.length){
+                ctx.strokeStyle='#ffc674';ctx.lineWidth=2.5;
+                for(const {point:p} of peaks){
+                    ctx.beginPath();ctx.arc(x(p),y(p),6,0,Math.PI*2);ctx.stroke();
+                }
+            }
+            if(o.candidateLayer && o.style!=='natural'){
+                ctx.fillStyle='#95deff';
                 for(const d of state.fixes)ctx.fillRect(x(d)-4,y(d)-4,8,8);
             }
             if(o.route) {
                 line(route,'#45dbff',3);
                 ctx.fillStyle='#45dbff';
-                for(const p of route)ctx.fillRect(x(p)-4,y(p)-4,8,8);
+                for(const p of route)if(p.waypoint!==false)ctx.fillRect(x(p)-4,y(p)-4,8,8);
             }
             if(o.track) line(track,'#fff',2);
             ctx.font='bold 20px sans-serif';
-            if(state.demo) {
-                for(const [visible,obj,color] of [[o.ship,state.demo.ship,'#f5f3df'],[o.target,state.demo.target,'#ffb85f']]){
-                    if(!visible || (obj===state.demo.target && o.style==='natural'))continue;
-                    ctx.strokeStyle=color;ctx.lineWidth=3;ctx.beginPath();
-                    ctx.arc(x(obj.position),y(obj.position),7,0,Math.PI*2);ctx.stroke();
+            if(state.demo && o.target && o.style!=='natural'){
+                for(const pin of state.demo.targets){
+                    ctx.strokeStyle=global.MagTwinTargets.isSurface(pin.userData.entry.selection.kind)?'#e4eff9':'#ffb85f';
+                    ctx.lineWidth=3;
+                    ctx.beginPath();ctx.arc(x(pin.position),y(pin.position),7,0,Math.PI*2);ctx.stroke();
                 }
             }
-            if(home && o.home){ctx.fillStyle='#ffb547';ctx.fillText('H',x(home)-7,y(home)+6);}
+            if(home && o.home)homePin(ctx,x(home),y(home),1.28,true);
             if(subject) {
                 ctx.save();
                 ctx.translate(x(subject.position),y(subject.position));
@@ -257,7 +287,7 @@
             }
             if(performance.now()-lastDraw<65) return;
             lastDraw=performance.now();
-            if(!el('mini').hidden && !el('mini').classList.contains('small'))mini(chart.getContext('2d'),state);
+            const showMini=!el('mini').hidden && !el('mini').classList.contains('small');
             const w=innerWidth,h=innerHeight;
             if(canvas.width!==w||canvas.height!==h){canvas.width=w; canvas.height=h;}
             const c=canvas.getContext('2d');
@@ -278,13 +308,6 @@
                 if(label && y>145 && y<h-95 && x<w-165 && !(Math.abs(y-h*.5)<h*.145 && Math.abs(x-w/2)<w*.26))
                     c.fillText(label,x+10,y-9);
             }
-            if(demo&&o.objects) {
-                if(o.ship) {
-                    const ship=demo.coordinates(demo.ship.position);
-                    const title=mode==='ship'?ship.lat.toFixed(6)+'°  '+ship.lon.toFixed(6)+'°':'船只 · DEMO';
-                    mark(project(demo.ship.position,demo.ship.position.z+12),title,'#e3fff9');
-                }
-            }
             if(o.chart && !demo && state.source!=='REPLAY') {
                 c.strokeStyle='#98d9b9';c.beginPath();
                 for(const item of geography) {
@@ -298,43 +321,68 @@
                 }
                 c.stroke();
             }
-            if(state.home && o.home) mark(project(state.home),'HOME','#ffce87');
-            if(subject && o.sensors && subject.userData.airframe !== 'Q3000') {
-                for (const pt of global.MagTwinModels.probes(T,subject.position,subject.quaternion))
-                    mark(project(pt),'','#91f7f0',3);
+            if(state.home && o.home) {
+                const q=project(state.home);
+                // At close range the painted H already occupies the center of the deck.
+                if(q && !(o.pad && state.parked && state.distance<13)) {
+                    const u=subject && project(subject.position);
+                    homePin(c,...q,1,!!u && Math.hypot(q[0]-u[0],q[1]-u[1])<32);
+                }
+            }
+            if(subject && o.sensors) {
+                const wing=subject.userData.airframe==='Q3000';
+                // In live mode these are visual reference marks only. No telemetry geotag is changed.
+                const mounts=wing?(demo?.plan.wingMounts||global.MagTwinModels.wingMounts):null;
+                const origin=wing && !demo?subject.getObjectByName('Q3000')?.getWorldPosition(new T.Vector3()):null;
+                const points=global.MagTwinModels.probes(T,origin||subject.position,subject.quaternion,mounts);
+                points.forEach((pt,i)=>mark(project(pt),wing && state.distance<14?String(i+1):'','#91f7f0',3));
             }
             picks=[];
             review.begin(state);
-            if(!measuring){tag.hidden=true;return;}
+            if(!measuring){
+                if(showMini)mini(chart.getContext('2d'),state,[]);
+                tag.hidden=true;return;
+            }
             const samples=survey.history, stride=Math.max(1,Math.ceil(samples.length/3000));
             // One candidate per contiguous excursion. A threshold crossing only proposes
             // a measurement for review. Never infer an object or a depth from its amplitude.
-            const peaks=[];
-            let peak=null, amplitude=0;
+            const detecting=o.detectorEnabled && o.peaks, obf=o.detector==='obf';
+            signalPeaks=obf && detecting?detector.update(survey,o):[];
+            state.hoverPeak=hoverPeak;
+            const peaks=obf?signalPeaks:[];
+            let peak=null, amplitude=0, number=0;
             function finishPeak(){
                 if(!peak)return;
+                if(!number)number=nextPeak++;
+                peakIds.set(peak,number);
                 let i=0;
                 while(i<peaks.length && peaks[i].amplitude>=Math.abs(amplitude))i++;
                 if(i<16){
-                    peaks.splice(i,0,{point:peak,amplitude:Math.abs(amplitude)});
+                    peaks.splice(i,0,{point:peak,amplitude:Math.abs(amplitude),number});
                     if(peaks.length>16)peaks.pop();
                 }
                 peak=null;
+                number=0;
                 amplitude=0;
             }
             for(let i=0;i<samples.length;++i) {
                 const q=samples[i];
                 if(q.x===undefined){finishPeak();continue;}
                 if(i%stride===0){
-                    const point=project(q,mode==='top'||mode==='under' ? -5.88 : survey.height(q));
+                    const point=project(q,mode==='top'||mode==='under' ? .12 : survey.height(q));
                     if(point)picks.push({point,q});
                 }
-                if(!o.peaks)continue;
+                if(!detecting || obf)continue;
                 const d=survey.deviation(q);
                 if(q.gap || d*amplitude<0 || Math.abs(d)<=o.threshold)finishPeak();
-                if(Math.abs(d)>o.threshold && Math.abs(d)>Math.abs(amplitude)){peak=q;amplitude=d;}
+                if(Math.abs(d)>o.threshold){
+                    // Keep a contiguous event's number when a later sample becomes its peak.
+                    if(!number)number=peakIds.get(q)||0;
+                    if(Math.abs(d)>Math.abs(amplitude)){peak=q;amplitude=d;}
+                }
             }
             finishPeak();
+            if(showMini)mini(chart.getContext('2d'),state,peaks);
             review.draw(state,project,c,peaks);
             tag.hidden=true;
             if(!located||!o.reading) return;
@@ -342,7 +390,7 @@
             if(!point)return;
             const [x,y]=point;
             const room=w>1000?185:150;
-            const boat=demo&&o.ship?project(demo.ship.position):null;
+            const boat=demo?.target && o.target?project(demo.target.position):null;
             const left=x>w*.59 || (boat && boat[0]>x && boat[0]-x<w*.43 && x>room+w*.2);
             let tx=Math.max(68,Math.min(w-room-80,x+(left?-room-Math.max(52,w*.108):Math.max(52,w*.108))));
             let ty=Math.min(h-184,Math.max(152,y-15));
@@ -356,12 +404,15 @@
                 tx=Math.max(8,w-state.dockWidth-room-10);
             if(ty+90>h-48-el('mini').offsetHeight)
                 tx=Math.max(tx,el('mini').offsetWidth+20);
+            const scope=el('signal');
+            if(!scope.hidden && ty+76>scope.offsetTop && tx<(w+scope.offsetWidth)/2 && tx+room>(w-scope.offsetWidth)/2)
+                ty=Math.max(100,scope.offsetTop-78);
             const dx=tx<x?tx+room:tx;
             c.strokeStyle='#a2f9ff';c.beginPath();c.moveTo(x,y);c.lineTo(dx,ty+9);c.stroke();
             mark(point,'','#b7ffff',3);
             if(selected){
                 mark(project(p,survey.height(p)),'','#fff',7);
-                mark(project(p,-5.88),'','#fff',7);
+                mark(project(p,.12),'','#fff',7);
             }
             const value=survey.value(p), text=Math.abs(value-survey.mid)>survey.range?' ↑限幅':'';
             tag.hidden=false;
@@ -374,10 +425,20 @@
             tag.textContent=info+(compact?'':'\n'+detail)+(selected?'\n'+stamp+'\n'+(p.sensorTime??'')+'  '+p.alt.toFixed(1)+' m · FIX '+p.fix:'');
             tag.title=stamp+'\n'+detail+'\n'+(p.alignment||p.source||'')+(p.axes?'\nXYZ  '+p.axes.join('  '):'');
         }
-        return {draw,reset,track,renderPreview:review.renderPreview,close:review.close,syncVisibility:review.syncVisibility,
+        return {draw,reset,track,configureTarget:review.configureTarget,inspectTarget:review.inspectTarget,
+            renderPreview:review.renderPreview,close:review.close,syncVisibility:review.syncVisibility,
+            signalPeaks:()=>signalPeaks,editingKey:review.editingKey,
+            hoverPeak:point=>{hoverPeak=point;},
+            inspectPeak(peak){
+                if(!current || !signalPeaks.includes(peak) || !current.survey.history.includes(peak.point))return;
+                const q=peak.point;
+                selected=q;
+                api.showArea(new T.Vector3(q.x,q.y,0),20);
+                review.review(current,q,peak.number,peak);
+            },
             resetDemo(){review.resetDemo(current?.demo);},
             clearChart(){geography=[];},zoom,bindChart,setEvidence,focusEvidence,
-            hasEvidence:()=>!!overlay || fixes.length>0,count:()=>fixes.length,
+            candidates:()=>fixes,hasEvidence:()=>!!overlay || fixes.length>0,count:()=>fixes.length,
             pick(x,y){
                 if(review.pick(x,y))return null;
                 let best=16;
@@ -386,8 +447,8 @@
                     const d=Math.hypot(point[0]-x,point[1]-y);
                     if(d<best){selected=q;best=d;}
                 }
-                if(selected && current && Math.abs(current.survey.deviation(selected))>current.settings.threshold)
-                    review.review(current,selected);
+                if(selected && current?.settings.detectorEnabled && current.settings.peaks && current.settings.detector!=='obf' && Math.abs(current.survey.deviation(selected))>current.settings.threshold)
+                    review.review(current,selected,peakIds.get(selected));
                 return selected;
             },
             setChart(data,project) {

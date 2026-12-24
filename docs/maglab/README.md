@@ -58,7 +58,7 @@
 | Android Build Tools | 36.0.0 |
 | Android NDK | 27.2.12479018（r27c）|
 | Java | CI 使用 JDK 21 |
-| macOS 最低部署版本 | 13.0 |
+| macOS 最低部署版本 | Maglab 14.0（桌面 LibTorch），上游 QGC 13.0 |
 
 Android target Qt 与 host Qt 应使用匹配版本。不能将 Homebrew 的桌面 Qt 当成 Android Qt 使用。
 
@@ -92,11 +92,11 @@ PATH="$PWD/.venv/bin:$PATH" .venv/bin/python tools/setup/install_qt.py install \
   --outdir .cache/Qt --modules "$(python3 tools/setup/read_config.py --get qt.modules)"
 ```
 
-当前 macOS 6.11.1 构建配置还指定了：
+Maglab 的 macOS 构建使用 Qt 6.11.1。通过 `-DQGC_CUSTOM_DIR=maglab` 加载专用配置后，CMake 会把低于 14.0 的部署目标提升到 14.0，并保留更高的目标。SDK 路径会解析到实际版本目录。更新 Xcode 或命令行工具后，先重新配置同一构建目录，让 Ninja 识别 SDK 变化。
 
 ```sh
 -DCMAKE_PREFIX_PATH="$PWD/.cache/Qt/6.11.1/macos"
--DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
 -DGStreamer_ROOT_DIR="$PWD/.cache/CPM/gstreamer-mac-1.28.4/root"
 -DGStreamer_USE_FRAMEWORK=OFF
 -DPKG_CONFIG_EXECUTABLE=/opt/homebrew/bin/pkg-config

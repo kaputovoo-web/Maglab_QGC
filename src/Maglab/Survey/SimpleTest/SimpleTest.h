@@ -69,7 +69,7 @@ public:
     Q_PROPERTY(int heartbeatCount READ heartbeatCount NOTIFY heartbeatChanged)
     Q_PROPERTY(qint64 lastHeartbeatMs READ lastHeartbeatMs NOTIFY heartbeatChanged)
     Q_PROPERTY(int recordingElapsedSeconds READ recordingElapsedSeconds NOTIFY recordingElapsedChanged)
-    Q_PROPERTY(QString recordingFile READ recordingFile NOTIFY saveFlagChanged)
+    Q_PROPERTY(QString recordingFile READ recordingFile NOTIFY recordingFileChanged)
     Q_PROPERTY(QString recordingDirectory READ recordingDirectory NOTIFY saveFlagChanged)
     Q_PROPERTY(int surveyMode READ surveyMode NOTIFY surveyModeChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory NOTIFY surveyModeChanged)
@@ -169,6 +169,7 @@ signals:
     void scalar1_changed();
     void scalar2_changed();
     void saveFlagChanged();
+    void recordingFileChanged();
     void errorStringChanged();
     void udpStatusChanged();
     void dataUpdated();
@@ -259,6 +260,7 @@ private:
     double _scalar2 = qQNaN();    // 光泵2（标量磁场读数）
     QStringList paths;
     QString _recordingFile;
+    QString _recordingPrefix;
     bool _saveFlag = false;
 
     const int DECIMAL_PLACES = 7;

@@ -64,15 +64,27 @@ Rectangle {
     property var assets: []
     property int category: 0
     property var previewAsset: null
+    readonly property string assetCategory: module === 2 ? ["", "photos", "magmap", "photo-overlays"][category] : ""
+    MagLabFileQuery {
+        id: filesQuery
+        onReady: result => {
+            if (result.category !== root.assetCategory) return
+            root.savedFiles = result.surveys
+            if (result.category) root.assets = result.images
+            if (root.historyPath && !root.savedFiles.some(f => f.path === root.historyPath))
+                root.historyPath = ""
+        }
+    }
+    property string requestedCategory: "initial"
+    function ensureAssets() {
+        if (requestedCategory !== assetCategory) refreshAssets()
+    }
     function refreshAssets() {
-        if (!category) refreshSavedFiles()
-        else assets = MagLabPaths.imageFiles(["", "photos", "magmap", "photo-overlays"][category])
+        requestedCategory = assetCategory
+        filesQuery.refresh(assetCategory, -1)
     }
     property string importError: ""
     property string historyPath: ""
-    property var historyData: ({})
-    property int historyColumn: 1
-    property bool historyRemoveMean: false
 
     property real _nowMs: Date.now()
     readonly property bool sensorOnline: sensor.lastSampleMs > 0 && (_nowMs - sensor.lastSampleMs) < 3000
@@ -83,47 +95,43 @@ Rectangle {
     QGCPalette { id: qgcPal; colorGroupEnabled: true }
     Handle { id: generator }
 
-    Component.onCompleted: {
-        root.refreshSavedFiles()
-    }
+    Component.onCompleted: Qt.callLater(ensureAssets)
     onModuleChanged: {
         scroller.contentY = 0
-        if (root.module === 2) {
-            root.refreshSavedFiles()
-            if (root.category) root.refreshAssets()
-        }
+        Qt.callLater(ensureAssets)
     }
     Connections {
         target: root.sensor
-        function onSurveyModeChanged() { root.refreshSavedFiles() }
+        function onSurveyModeChanged() { Qt.callLater(root.refreshAssets) }
         function onSaveFlagChanged() {
-            if (!root.sensor.saveFlag) root.refreshSavedFiles()
+            if (!root.sensor.saveFlag) Qt.callLater(root.refreshAssets)
         }
     }
 
-    function loadHistory() {
-        if (root.historyPath === "") return
-        root.historyData = root.sensor.surveyFileSeries(root.historyPath,
-                                                        root.historyColumn,
-                                                        root.historyRemoveMean)
-        historyChart.requestPaint()
-    }
-    function openHistory(path) {
-        root.historyPath = path
-        root.historyColumn = 1
-        root.historyRemoveMean = false
-        root.loadHistory()
-        historyDialog.open()
-    }
-
-    function refreshSavedFiles() {
-        root.savedFiles = MagLabPaths.surveyFiles()
-        if (!root.savedFiles.some(f => f.path === root.historyPath)) root.historyPath = ""
+    Connections {
+        target: MagLabPaths
+        function onSurveySaved(path, prefix) {
+            if (root.module === 2) Qt.callLater(root.refreshAssets)
+        }
+        function onFileRestored(path) { Qt.callLater(root.refreshAssets) }
+        function onFileTrashed(path) {
+            if (preview.filePath === path) preview.close()
+            if (root.historyPath === path) root.historyPath = ""
+            if (root.previewAsset?.path === path) root.previewAsset = null
+            Qt.callLater(root.refreshAssets)
+        }
+        function onSurveyFileRenamed(oldPath, newPath) {
+            if (root.historyPath === oldPath) {
+                root.historyPath = newPath
+                preview.rename(oldPath, newPath)
+            }
+            Qt.callLater(root.refreshAssets)
+        }
     }
 
     Timer {
         interval: 1000
-        running: root.visible
+        running: root.visible && root.module === 0
         repeat: true
         onTriggered: {
             root._nowMs = Date.now()
@@ -428,7 +436,7 @@ Rectangle {
                         radius: width / 2
                         color: root.sensorOnline ? root._ok : root._warn
                         SequentialAnimation on opacity {
-                            running: root.sensorOnline
+                            running: root.visible && root.module === 0 && root.sensorOnline
                             loops: Animation.Infinite
                             NumberAnimation { from: 1; to: 0.38; duration: 850; easing.type: Easing.InOutSine }
                             NumberAnimation { from: 0.38; to: 1; duration: 850; easing.type: Easing.InOutSine }
@@ -959,6 +967,7 @@ Rectangle {
                             horizontalPadding: root.width < 520 ? 7 : 13
                             text: modelData
                             onClicked: {
+                                root.assets = []
                                 root.category = index
                                 root.refreshAssets()
                                 storage.reset(MagSurveySettings.mode)
@@ -967,47 +976,49 @@ Rectangle {
                     }
                     Item { Layout.fillWidth: true }
                     MagUi.Action { text: qsTr("刷新"); horizontalPadding: 8; onClicked: root.refreshAssets() }
+                    Button {
+                        id: recycle
+                        text: qsTr("回收站")
+                        display: root.width < 600 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                        implicitHeight: ScreenTools.isMobile ? 40 : 34
+                        horizontalPadding: 9
+                        spacing: 6
+                        hoverEnabled: true
+                        font.pixelSize: 14
+                        palette.buttonText: "#49697D"
+                        icon.source: "qrc:/res/TrashCan.svg"
+                        icon.color: "#537589"
+                        icon.width: 17
+                        icon.height: 17
+                        background: Rectangle {
+                            radius: 7
+                            color: recycle.down ? "#DAEEEF" : recycle.hovered ? "#E9F4F5" : "#F2F6F9"
+                            border.color: recycle.visualFocus ? "#459FD4" : "transparent"
+                        }
+                        ToolTip.visible: hovered && display === AbstractButton.IconOnly
+                        ToolTip.text: text
+                        onClicked: recycleBin.open()
+                    }
                 }
                 MagFileBrowser {
                     id: storage
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.max(310, root.height - 216)
-                    files: root.category ? root.assets : root.savedFiles
+                    files: root.module === 2 ? (root.category ? root.assets : root.savedFiles) : []
                     images: root.category !== 0
                     selectedPath: images ? root.previewAsset?.path || "" : root.historyPath
+                    allowTrash: true
+                    onTrashRequested: path => trash.ask(path)
                     onPicked: file => {
-                        if (!images) root.openHistory(file.path)
-                        else { root.previewAsset = file; imageViewer.open() }
+                        if (images) root.previewAsset = file
+                        else root.historyPath = file.path
+                        preview.showFile(file.path, images ? file.url : "")
                     }
                 }
                 MagUi.Caption {
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
                     text: storage.selectedPath || (root.category === 0 ? root.sensor.recordingDirectory : "")
-                }
-                Popup {
-                    id: imageViewer
-                    parent: Overlay.overlay
-                    anchors.centerIn: parent
-                    modal: true
-                    width: (parent?.width || 800) * 0.9
-                    height: (parent?.height || 600) * 0.88
-                    background: Rectangle { color: "white"; radius: 12 }
-                    contentItem: ColumnLayout {
-                        RowLayout {
-                            MagUi.Heading { text: root.previewAsset?.name || "" }
-                            MagUi.Action { text: qsTr("关闭"); onClicked: imageViewer.close() }
-                        }
-                        Image {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            asynchronous: true
-                            fillMode: Image.PreserveAspectFit
-                            sourceSize.width: 1920
-                            source: imageViewer.visible ? root.previewAsset?.url || "" : ""
-                        }
-                        MagUi.Caption { Layout.fillWidth: true; text: root.previewAsset?.path || ""; wrapMode: Text.WrapAnywhere }
-                    }
                 }
             }
 
@@ -1028,7 +1039,7 @@ Rectangle {
                             model: root.savedFiles
                             currentIndex: root.savedFiles.findIndex(f => f.path === generator.magmapPath)
                             allowImport: true
-                            onRefreshRequested: root.refreshSavedFiles()
+                            onRefreshRequested: root.refreshAssets()
                             onImportRequested: csvDialog.openForLoad()
                             onActivated: index => { root.importError = ""; generator.selectSource(root.savedFiles[index].path) }
                         }
@@ -1431,104 +1442,16 @@ Rectangle {
         onAccepted: root.sensor.saveStop()
         contentItem: QGCLabel {
             wrapMode: Text.WordWrap
-            text: qsTr("停止后当前 CSV 将完成写入并关闭。确认停止录制？")
+            text: qsTr("停止并保存当前记录？")
         }
     }
 
-    Dialog {
-        id: historyDialog
-        parent: Overlay.overlay
-        title: qsTr("历史数据曲线")
-        modal: true
-        width: Math.min(parent ? parent.width * 0.82 : 900, 980)
-
-        contentItem: ColumnLayout {
-            spacing: root._margin
-            RowLayout {
-                Layout.fillWidth: true
-                QGCLabel { text: qsTr("Y 轴") }
-                QGCComboBox {
-                    id: historyColumnCombo
-                    Layout.fillWidth: true
-                    model: root.historyData.headers || []
-                    currentIndex: root.historyColumn
-                    onActivated: (index) => {
-                        root.historyColumn = index
-                        root.loadHistory()
-                    }
-                }
-                QGCCheckBox {
-                    text: qsTr("去均值")
-                    checked: root.historyRemoveMean
-                    onClicked: {
-                        root.historyRemoveMean = checked
-                        root.loadHistory()
-                    }
-                }
-            }
-            Canvas {
-                id: historyChart
-                Layout.fillWidth: true
-                Layout.preferredHeight: 320
-                onPaint: {
-                    var ctx = getContext("2d")
-                    var w = width, h = height
-                    ctx.clearRect(0, 0, w, h)
-                    var values = (root.historyData.values || [])
-                    var times = (root.historyData.time || [])
-                    var left = 52, right = 12, top = 14, bottom = 28
-                    var pw = Math.max(1, w - left - right)
-                    var ph = Math.max(1, h - top - bottom)
-                    if (values.length < 2) {
-                        ctx.fillStyle = "#536D82"
-                        ctx.font = "bold 13px 'Times New Roman'"
-                        ctx.textAlign = "center"
-                        ctx.fillText(root.historyData.error || qsTr("无有效数据"), w / 2, h / 2)
-                        return
-                    }
-                    var minV = Infinity, maxV = -Infinity
-                    for (var i = 0; i < values.length; ++i) {
-                        minV = Math.min(minV, Number(values[i]))
-                        maxV = Math.max(maxV, Number(values[i]))
-                    }
-                    if (maxV - minV < 1e-9) { minV -= 0.5; maxV += 0.5 }
-                    var pad = (maxV - minV) * 0.08
-                    minV -= pad; maxV += pad
-                    ctx.strokeStyle = "#E1E8F0"; ctx.lineWidth = 1
-                    for (var g = 0; g <= 4; ++g) {
-                        var gy = top + ph * g / 4
-                        ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(left + pw, gy); ctx.stroke()
-                    }
-                    ctx.strokeStyle = "#087B7B"; ctx.lineWidth = 2
-                    ctx.lineJoin = "round"
-                    ctx.beginPath()
-                    for (var p = 0; p < values.length; ++p) {
-                        var px = left + pw * p / (values.length - 1)
-                        var v = Number(values[p])
-                        var py = top + ph * (1 - (v - minV) / (maxV - minV))
-                        if (p === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
-                    }
-                    ctx.stroke()
-                    ctx.fillStyle = "#334E68"; ctx.font = "bold 12px 'Times New Roman'"
-                    ctx.textAlign = "right"
-                    ctx.fillText(maxV.toFixed(2), left - 6, top + 12)
-                    ctx.fillText(minV.toFixed(2), left - 6, top + ph)
-                    ctx.textAlign = "left"
-                    ctx.fillText(times.length ? String(times[0]) : "--", left, h - 8)
-                    ctx.textAlign = "right"
-                    ctx.fillText(times.length ? String(times[times.length - 1]) : "--", left + pw, h - 8)
-                    ctx.textAlign = "center"
-                    ctx.fillText(qsTr("时间"), left + pw / 2, h - 8)
-                }
-            }
-            MagUi.FieldLabel {
-                Layout.fillWidth: true
-                text: qsTr("点数：%1    均值：%2").arg(root.historyData.count || 0).arg(root.historyData.mean || 0)
-                color: root._muted
-            }
-        }
-        onOpened: historyChart.requestPaint()
+    MagStoragePreview {
+        id: preview
+        onTrashRequested: path => trash.ask(path)
     }
+    MagTrashPopup { id: trash }
+    MagRecycleBin { id: recycleBin }
 
     QGCFileDialog {
         id: csvDialog

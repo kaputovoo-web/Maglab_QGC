@@ -14,6 +14,15 @@ Item {
     signal saved(string path, bool located, real agl)
     signal notify(string text)
 
+    Connections {
+        target: MagLabPaths
+        function onSurveyPathChanged(oldPath, newPath) {
+            if (!root.pending) return
+            if (root.pending.raw === oldPath) root.pending.raw = newPath
+            if (root.pending.data === oldPath) root.pending.data = newPath
+        }
+    }
+
     PhotoOverlayController { id: photos }
     function capture() {
         if (!video.decoding || pending) return

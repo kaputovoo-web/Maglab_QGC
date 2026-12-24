@@ -46,8 +46,13 @@
     const waterFragment = wave + `
         uniform vec3 sun;
         uniform float opacity,reflection,depth,mist;
+        uniform vec4 launchSite;
         varying vec3 vWorld;
         void main() {
+            // Keep the landing surface dry even when AMSL is close to zero.
+            // The displacement outside the chamfered deck is unchanged.
+            vec2 delta=abs(vWorld.xy-launchSite.xy);
+            if(max(delta.x,delta.y)<launchSite.z && delta.x+delta.y<launchSite.w)discard;
             vec3 v=cameraPosition-vWorld;
             float distanceToEye=max(.001,length(v));
             v/=distanceToEye;
@@ -91,6 +96,7 @@
         root.name = 'OceanReference';
         scene.add(root);
         const uniforms = {
+            launchSite:{value:new T.Vector4(0,0,0,0)},
             clock: { value: 0 }, quality: { value: 1 }, amplitude: { value: .16 },
             mist: { value: 1 }, reflection: { value: 1 }, opacity: { value: .43 }, depth: { value: 120 },
             sun: { value: new T.Vector3(-.45,.79,.41).normalize() }
@@ -170,7 +176,7 @@
         root.add(grid);
         const fog = new T.FogExp2(0xbfdce6,.00032);
         const below = new T.Color(0x041b34), haze = new T.Color(0xbfdce6);
-        function update(camera, dt, options) {
+        function update(camera, dt, options, pad) {
             setQuality(options.quality);
             const analysis = options.style === 'analysis';
             const natural = options.style === 'natural';
@@ -178,6 +184,11 @@
             const transparency = options.opacity;
             uniforms.clock.value += dt;
             uniforms.amplitude.value = analysis ? 0 : options.wave;
+            const site=uniforms.launchSite.value;
+            if(pad && pad.z<=uniforms.amplitude.value && camera.position.z>=pad.z) {
+                const {radius,bevel}=global.MagTwinHome;
+                site.set(pad.x,pad.y,radius,2*radius-bevel);
+            }else site.set(0,0,0,0);
             uniforms.reflection.value = options.reflection && quality ? (natural ? .96 : analysis ? 0 : .64) : 0;
             uniforms.opacity.value = (natural ? .97 : analysis ? .12 : .56)*transparency;
             water.visible = options.water;

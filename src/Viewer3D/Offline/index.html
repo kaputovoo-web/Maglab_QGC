@@ -27,7 +27,7 @@
             <div id="modes">
                 <select id="sceneMode" aria-label="场景">
                     <option value="marine">海洋测绘</option>
-                    <option id="demo" value="demo">海域演示</option>
+                    <option id="demo" value="demo">海域仿真</option>
                     <option id="record" value="replay" hidden>记录回放</option>
                 </select>
                 <select aria-label="海面显示" id="style"><option value="natural">写实</option><option value="clear" selected>探测</option><option value="analysis">分析</option></select>
@@ -39,8 +39,16 @@
         </div>
         <div id="context"><b id="source" hidden></b><span id="datum"></span></div>
     </div>
-    <div id="actions"><button id="capture" hidden title="同步绘制磁图与保存航磁数据">开始绘图并记录</button>
-    <button id="detectRun" hidden>YOLO 检测</button>
+    <div id="actions">
+    <button id="simEnd" hidden>结束仿真</button>
+    <button id="simSave" hidden>保存</button>
+    <button id="simAgain" hidden>再飞</button>
+    <button id="setupSimulation" hidden>仿真设置</button>
+    <button id="capture" hidden title="同步绘制磁图与保存航磁数据">开始绘图并记录</button>
+    <div id="yoloMenu" hidden>
+        <button id="detectRun" hidden aria-controls="yoloList">YOLO</button>
+        <div id="yoloList" hidden></div>
+    </div>
     <button id="layers" aria-controls="drawer" aria-expanded="false" title="场景与航磁图层">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m2 7 10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"/></svg> 图层
     </button></div>
@@ -74,6 +82,12 @@
             <footer><button id="pin">设为基线</button><button id="locate">定位</button><button id="clear">清空</button></footer>
         </div>
         <div class="layerGroup">
+            <div class="detectorRow">
+                <label>异常检测<input id="detectorEnabled" type="checkbox" role="switch" checked></label>
+                <span id="detectorMethod"><select id="detector" aria-label="检测算法"><option value="threshold">阈值</option><option value="obf">一维 OBF</option></select></span>
+            </div>
+            <div id="thresholdOptions"></div>
+            <div id="obfOptions" hidden></div>
             <div id="fusionOptions"></div>
             <small id="fusionSummary"></small>
             <footer id="fusionActions" hidden><button id="locateFusion" disabled>定位测区</button><button id="nextCandidate" disabled>下一候选点</button></footer>
@@ -90,26 +104,29 @@
     <section id="sceneLayers" hidden>
         <div id="flightOptions" class="layerGroup"></div>
         <div class="layerGroup">
+            <div id="tailOptions" hidden></div>
             <div id="seaOptions"></div>
             <label>画质<select id="qualityLevel"><option value="0">低</option><option value="1" selected>中</option><option value="2">高</option></select></label>
             <div id="seaRanges"></div>
             <label class="upload" title="WGS84 · GeoJSON">导入测区边界<input id="geojson" type="file" accept=".geojson,.json"></label>
         </div>
-        <details id="objectsPanel"><summary>演示对象</summary>
-            <div id="demoOptions"></div><div id="demoRanges"></div>
-            <footer><button data-mode="ship" data-label="船只">观察船只</button><button data-mode="target" data-label="异常点">查看异常点</button></footer>
+        <details id="objectsPanel"><summary>海域仿真</summary>
+            <button id="editSimulation">航线与目标</button>
+            <div id="demoOptions"></div>
+            <footer><button data-mode="target" id="inspectSource" data-label="目标">查看目标</button></footer>
         </details>
     </section>
     <section id="replayLayers" hidden>
         <div class="layerGroup">
-            <label>记录时间<select id="clockType"><option value="clock">HHMMSS.ms</option><option value="seconds">累计秒</option></select></label>
+            <label>采样率 Hz<input type="number" id="replayHz" min="1" max="500" step="any" value="20" placeholder="自动"></label>
+            <label>时间列<select id="clockType"><option value="clock">HHMMSS.ms</option><option value="seconds">累计秒</option></select></label>
             <label class="upload" id="import" title="原始记录 / AMC / ITL-ACNN · CSV / TXT">导入航磁记录<input id="file" type="file" accept=".csv,.txt"></label>
         </div>
         <div id="diagnostics" class="layerGroup"></div>
     </section>
 </aside>
 <aside id="review" hidden role="dialog" aria-label="磁异常判读">
-    <header><span><i></i>磁异常判读</span><button type="button" id="reviewClose" aria-label="关闭">×</button></header>
+    <header><span><i></i><span id="reviewTitle">磁异常判读</span></span><button type="button" id="reviewClose" aria-label="关闭">×</button></header>
     <div id="observation"></div>
     <form id="reviewForm">
         <div id="targetBrowser">
@@ -143,20 +160,151 @@
                     </button>
                 </nav>
             </section>
+            <section id="response" hidden>
+                <header><span id="responseAltitude"></span>
+                    <nav><button type="button" id="responseA" title="T₁ − IGRF">ΔT₁</button>
+                        <button type="button" id="responseB" title="T₂ − IGRF">ΔT₂</button>
+                        <button type="button" id="responseD" title="|B₁| − |B₂|">D</button></nav>
+                    <strong id="responsePeak" aria-live="polite"></strong>
+                </header>
+                <canvas id="responseCurve" width="960" height="104" aria-label="当前航线单目标磁场响应"></canvas>
+            </section>
         </div>
         <div id="estimate">
             <label><span id="depthTitle">估计深度 · m</span><input type="number" min="0.001" max="10000" step="any" placeholder="未知" id="estimateDepth"></label>
-            <label>磁矩模长 · A·m²<input type="number" min="0" step="any" placeholder="未知" id="moment"></label>
+            <div id="momentNed">
+                <span id="momentTitle">磁矩 · A·m²</span>
+                <div class="components">
+                    <label><b title="北">X 北</b><input type="number" step="any" placeholder="—" id="momentN"></label>
+                    <label><b title="东">Y 东</b><input type="number" step="any" placeholder="—" id="momentE"></label>
+                    <label><b title="下">Z 下</b><input type="number" step="any" placeholder="—" id="momentD"></label>
+                </div>
+            </div>
             <label>模型方位 · °<input type="number" min="0" max="359.999" step="any" placeholder="正北 0°" id="estimateYaw"></label>
+        </div>
+        <div id="sourcePhysics" hidden>
+            <label title="有效体积磁化率，SI 无量纲">磁化率 χ<input id="simChi" type="number" min="-1" max="10000" step="any" disabled required></label>
+            <label>有效体积 m³<input id="simVolume" type="number" min="0.000001" max="1000000" step="any" disabled required></label>
+            <div id="motionTypeField" hidden>轨迹<nav><button type="button" id="simLine">直线</button><button type="button" id="simWander">不规则</button><button type="button" id="simDrawn" hidden>手绘</button></nav></div>
+            <label id="motionField" hidden>水平 m/s<input id="simSpeed" type="number" min="0" max="40" step="any" disabled required></label>
+            <label id="verticalField" hidden title="正值下潜，负值上浮">下潜 m/s<input id="simDown" type="number" min="-10" max="10" step="any" disabled required></label>
         </div>
         <small role="alert" id="reviewMessage"></small>
         <footer><button type="button" id="undoReview">撤销标注</button><button type="button" id="inspect">近看</button><button id="applyReview" type="submit">应用判断</button></footer>
+    </form>
+</aside>
+<aside id="simulation" hidden role="dialog" aria-label="海域仿真">
+    <form id="simForm">
+        <header><strong>海域仿真</strong>
+            <nav id="simModes" class="segments" aria-label="航线">
+                <button type="button" id="sim_rows">往返测线</button>
+                <button type="button" id="sim_spiral">螺旋</button>
+                <button type="button" id="sim_custom">自定义</button>
+            </nav>
+            <button type="button" id="simCancel" aria-label="关闭">×</button>
+        </header>
+        <div id="simGrid" class="simGrid">
+            <section>
+                <nav id="simPins">
+                    <button type="button" id="sim_start">起点</button>
+                    <button type="button" id="sim_point">＋ 航点</button>
+                    <button type="button" id="sim_target">目标</button>
+                    <output id="simBackground" title="测区中心 · 飞行高度"></output>
+                    <button type="button" id="simUndo">撤销</button>
+                </nav>
+                <nav id="simInk" hidden aria-label="手绘目标轨迹">
+                    <strong id="inkName"></strong>
+                    <label><input type="number" id="inkSpeed" min="0.01" max="40" step="any" aria-label="目标速度" disabled required> m/s</label>
+                    <label><input type="checkbox" id="inkShuttle"> 往返</label>
+                    <button type="button" id="inkUndo">撤销</button>
+                    <button type="button" id="inkClear">重画</button>
+                    <button type="button" id="inkCancel">取消</button>
+                    <button type="button" id="inkDone">完成</button>
+                </nav>
+                <canvas id="simChart" width="800" height="570" aria-label="仿真局部图，可点选和拖动"></canvas>
+                <nav><output id="simInfo"></output>
+                    <button type="button" id="simPlus" aria-label="放大">＋</button>
+                    <button type="button" id="simMinus" aria-label="缩小">−</button>
+                    <button type="button" id="simFit">总览</button>
+                </nav>
+                <nav id="simTargets" aria-label="磁异常目标">
+                    <div id="simList"></div>
+                    <button type="button" id="simDraw" hidden title="点选或拖动绘制目标轨迹">手绘轨迹</button>
+                    <button type="button" id="simAdd">＋ 目标</button>
+                    <button type="button" id="simRemove" title="删除选中的目标" aria-label="删除选中的目标">
+                        <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 5h14M7 5V2.5h6V5M5 5l1 12h8l1-12M8.5 8v6m3-6v6"/>
+                        </svg>
+                    </button>
+                </nav>
+            </section>
+            <section id="simParams">
+                <nav id="simAirframes" class="segments" aria-label="机型">
+                    <button type="button" id="sim_copter">
+                        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                            <path d="m6 6 12 12M6 18 18 6"/><circle cx="6" cy="6" r="3.6"/><circle cx="18" cy="6" r="3.6"/><circle cx="6" cy="18" r="3.6"/><circle cx="18" cy="18" r="3.6"/>
+                        </svg>多旋翼
+                    </button>
+                    <button type="button" id="sim_wing">
+                        <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+                            <path d="M12 1q1 0 1.5 2l.4 5L23 12v2l-9-1.6-.6 6L17 21v1l-5-1-5 1v-1l3.6-2.6-.6-6L1 14v-2l9.1-4 .4-5Q11 1 12 1Z"/>
+                        </svg>复合翼
+                    </button>
+                </nav>
+                <details id="simMounts" hidden>
+                    <summary>机头 / 机尾 <output id="simBaseline" title="探头中心间距 · 模型估算"></output></summary>
+                    <div class="simPair">
+                        <label>1 · 前伸 m<input id="sim_nose" type="number" step="any" required></label>
+                        <label>1 · 下偏 m<input id="sim_noseDown" type="number" step="any" required></label>
+                        <label>2 · 后伸 m<input id="sim_tail" type="number" step="any" required></label>
+                        <label>2 · 下偏 m<input id="sim_tailDown" type="number" step="any" required></label>
+                    </div>
+                </details>
+                <div class="simPair">
+                    <label>经度 °<input id="sim_lon" type="number" step="any" min="-180" max="180"></label>
+                    <label>纬度 °<input id="sim_lat" type="number" step="any" min="-85" max="85"></label>
+                </div>
+                <div class="simPair">
+                    <label>高度 m<input id="sim_altitude" type="number" step="any" required></label>
+                    <label>速度 m/s<input id="sim_speed" type="number" step="any" required></label>
+                </div>
+                <div id="simRows" class="simPair">
+                    <label>航向 °<input id="sim_bearing" type="number" step="any" required></label>
+                    <label>长度 m<input id="sim_length" type="number" step="any" required></label>
+                    <label>间距 m<input id="sim_spacing" type="number" step="any" required></label>
+                    <label>条数<input id="sim_rowsCount" type="number" step="1" required></label>
+                </div>
+                <div id="simSpiral" hidden>
+                    <div class="simPair">
+                        <label title="0 表示采用圈距">首弧半径 m<input id="sim_radius" type="number" step="any" required></label>
+                        <label>圈距 m<input id="sim_pitch" type="number" step="any" required></label>
+                        <label>圈数<input id="sim_turns" type="number" step="any" required></label>
+                        <label>旋转角 °<input id="sim_rotation" type="number" step="any" required></label>
+                    </div>
+                    <nav class="segments" aria-label="旋向">
+                        <button type="button" id="sim_cw">顺时针</button>
+                        <button type="button" id="sim_ccw">逆时针</button>
+                    </nav>
+                </div>
+                <button type="button" id="simModel" aria-haspopup="dialog"><span>目标模型</span><b id="simKind"></b>
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m6 3 5 5-5 5"/></svg>
+                </button>
+            </section>
+        </div>
+        <footer><button id="simReset" type="button">恢复默认</button><span id="simMessage" role="alert"></span>
+            <label id="recordOption">记录数据<input id="simRecord" type="checkbox" checked></label>
+            <button id="simRun" type="submit">开始仿真</button></footer>
     </form>
 </aside>
 <section id="mini" hidden>
     <canvas width="480" height="290" id="chart" title="拖动平移 · 滚轮缩放 · 双击俯视"></canvas>
     <button id="resizeChart" aria-label="调整局部图大小" title="拖动调整窗口大小">⤢</button>
     <nav><button id="miniToggle">局部图 ▾</button><button id="zoomIn">＋</button><button id="zoomOut">−</button><button id="mapHome" title="恢复局部图跟随">归中</button></nav>
+</section>
+<section id="signal" hidden>
+    <header><button id="signalToggle" aria-label="收起信号窗" title="收起信号窗"><svg width="24" height="16" viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 9H6L9 2L13 14L16 6L18 9H23"/></svg></button><span id="signalValue"></span><button id="signalSeconds" title="切换时间窗">15 s</button></header>
+    <canvas id="waveform" aria-label="近期航磁信号"></canvas>
+    <footer><span id="signalSpan" title="峰峰值"></span><span>现在</span></footer>
 </section>
 <div id="legend" hidden title="双击恢复自动量程">
     <header><b id="quantity"></b><span id="value"></span><button id="lock" title="锁定或自动调整量程">固定</button></header>
@@ -176,6 +324,8 @@
 <script src="QuadPlane3000.js"></script>
 <script src="MagTwinCharts.js"></script>
 <script src="MagTwinSurvey.js"></script>
+<script src="MagTwinPlan.js"></script>
+<script src="MagTwinField.js"></script>
 <script src="MagTwinMarine.js"></script>
 <script src="OceanRenderer.js"></script>
 <script src="MagTwinReplay.js"></script>
@@ -184,6 +334,8 @@
 <script src="MagTwinPreview.js"></script>
 <script src="MagTwinNed.js"></script>
 <script src="MagTwinReview.js"></script>
+<script src="MagTwinHome.js"></script>
+<script src="MagTwinSignal.js"></script>
 <script src="MagTwinMap.js"></script>
 <script src="MagTwinScene.js"></script>
 <script src="MagTwinUAVData.js"></script>
@@ -215,11 +367,7 @@
             return new THREE.Vector3(dy*r.e-dx*r.f,(up-r.up)*r.cos-(dx*r.e+dy*r.f)*r.sin,z);
         };
     }
-    let localPoint=projection(), reference=null, probeStart=null;
-    function surveyPoint(lon,lat,alt) {
-        probeStart ??= alt;
-        return localPoint(lon,lat,alt-(reference??probeStart));
-    }
+    let localPoint=projection(), reference=null;
 
     const windowsHost = params.get('win') === '1';
     var scene = new THREE.Scene();
@@ -250,6 +398,7 @@
 
     const world=new THREE.Group();
     scene.add(world);
+    const launch=window.MagTwinHome.create(THREE,world);
     let marine=null,player=null,routeInput=[],lastRouteVisibility=null;
     var target = new THREE.Vector3(0, 0, 0);
     var cameraYaw = 0;
@@ -296,7 +445,7 @@
     var routeProgressIndex = -1;
     var currentWaypoint = -1;
 
-    let transition=null, shift=0, desiredShift=0;
+    let transition=null, shift=0, desiredShift=0, deckView=false;
     function frameSubject() {
         const w=Math.max(1,innerWidth), h=Math.max(1,innerHeight);
         if (shift) camera.setViewOffset(w,h,0,-shift*h,w,h);
@@ -323,8 +472,12 @@
         if (!transition) return;
         cameraUpdate();
         const t=THREE.MathUtils.smoothstep(now-transition.start,0,480);
-        camera.position.lerp(transition.from,1-t);
-        camera.quaternion.slerp(transition.rotation,1-t);
+        // In live chase mode a world-space blend crosses a moving aircraft,
+        // especially on a reverse leg. Ease only the framing once tail-locked.
+        if(viewMode!=='follow' || source!=='LIVE' || !lastVehicle || marine || player){
+            camera.position.lerp(transition.from,1-t);
+            camera.quaternion.slerp(transition.rotation,1-t);
+        }
         shift=THREE.MathUtils.lerp(transition.shift,desiredShift,t);
         frameSubject();
         if(t>=1)transition=null;
@@ -347,7 +500,10 @@
         drag=clicked=false;
         if(surface.hasPointerCapture?.(e.pointerId))surface.releasePointerCapture(e.pointerId);
     });
-    surface.addEventListener('pointercancel',()=>{drag=clicked=false;});
+    const endDrag=()=>{drag=clicked=false;};
+    surface.addEventListener('pointercancel',endDrag);
+    surface.addEventListener('lostpointercapture',endDrag);
+    window.addEventListener('blur',endDrag);
     surface.addEventListener('pointermove',e=>{
         if(!drag)return;
         const [x,yPos]=pointer(e);
@@ -394,23 +550,39 @@
         if(!plane)return;
         target.copy(plane.position);
         if(viewMode==='follow'){
-            if (plane === vehicleGroup && aircraft) target.z += aircraft.root.position.z;
+            // Track the displayed body, including its local gear clearance. Magnetometer
+            // GPS, ground course and mission legs are independent of the fuselage.
+            if (plane === vehicleGroup && aircraft && !deckView)
+                target.copy(aircraft.root.position).applyQuaternion(plane.quaternion).add(plane.position);
             forward.set(0,1,0).applyQuaternion(plane.quaternion);
-            if(Math.hypot(forward.x,forward.y)>.001)cameraYaw=Math.atan2(-forward.x,forward.y);
+            const horizontal=Math.hypot(forward.x,forward.y);
+            if(horizontal>.05)cameraYaw=Math.atan2(-forward.x,forward.y);
+            if(plane===vehicleGroup && !deckView){
+                // Hold the rear elevation relative to the rendered longitudinal axis.
+                // Use world up for a level horizon, even during banking and sideslip.
+                const pitch=Math.atan2(forward.z,horizontal);
+                cameraPitch=source==='LIVE' && !launch.parked
+                    ? THREE.MathUtils.clamp(ui.o.tailAngle*radians-pitch,10*radians,52*radians)
+                    : 20*radians;
+            }
         }
         cameraUpdate();
     }
     function fitOverview() {
         const bounds=new THREE.Box3();
         if(!marine && !player)for(const point of routeLinePoints) bounds.expandByPoint(point);
+        if(!marine && !player && launch.home)bounds.expandByPoint(launch.home);
         if(subject())bounds.expandByPoint(subject().position);
         if(marine) {
-            bounds.expandByObject(marine.ship);
-            bounds.expandByPoint(marine.target.position);
-            bounds.expandByPoint(new THREE.Vector3(-28,-16,-6));
-            bounds.expandByPoint(new THREE.Vector3(28,14,19));
+            for(const item of marine.targets)bounds.expandByPoint(item.position);
+            for(const point of marine.route)bounds.expandByPoint(point);
         }
         for(const p of currentSurvey().history)if(p.x!==undefined)bounds.expandByPoint(p);
+        // Fit both the airborne track and its projection on mean sea level.
+        if(!bounds.isEmpty() && !marine){
+            bounds.min.z=Math.min(bounds.min.z,0);
+            bounds.max.z=Math.max(bounds.max.z,0);
+        }
         if(bounds.isEmpty()){
             target.set(0,0,0);
             cameraDistance=90;
@@ -424,22 +596,27 @@
     }
     function followDistance() {
         // The imported airframes use metres. Frame the wider wing without scaling the mesh.
-        const wideWing = selectedAirframe === 'Q3000' && !marine && !player;
+        const wideWing = !player && (marine ? marine.plan.airframe : selectedAirframe) === 'Q3000';
         const width = wideWing ? 3 / .23 : 1.205 / .16;
         return THREE.MathUtils.clamp(width / (2 * camera.aspect * Math.tan(camera.fov * radians / 2)),
             wideWing ? 4.5 : 2.6, wideWing ? 14 : 8);
     }
+    function viewingDeck(){
+        return !marine && !player && launch.parked && !!lastVehicle && ui.o.pad;
+    }
     function setCameraMode(mode) {
-        const inspect=mode==='ship'||mode==='target';
+        const inspect=mode==='target';
+        if(inspect && !marine?.target)return;
+        if(inspect && ui.map.inspectTarget())return;
         if(inspect?!marine:!['follow','free','top','overview','side','under'].includes(mode))return;
         transition=mode==='free'?null:{from:camera.position.clone(),rotation:camera.quaternion.clone(),shift,start:performance.now()};
         viewMode=mode;
-        desiredShift=mode==='free'?shift:mode==='overview' ? .163 : mode==='top' ? .015 : .14;
+        deckView=mode==='follow' && viewingDeck();
+        desiredShift=mode==='free'?shift:mode==='overview' ? .163 : mode==='top' ? .015 : deckView ? .025 : .14;
         if(inspect){
-            target.copy(marine[mode].position);
-            if(mode==='ship')target.z+=5;
-            cameraDistance=mode==='ship'?Math.max(39,44/camera.aspect):1.65;
-            cameraPitch=(mode==='ship'?17:22)*radians;
+            target.copy(marine.target.position);
+            cameraDistance=1.65;
+            cameraPitch=22*radians;
             cameraYaw=-.26;
         }
         for(const button of modeButtons){
@@ -460,15 +637,15 @@
                 const radius = height*Math.hypot(halfWidth,halfHeight);
                 cameraDistance = Math.max(48,radius/(.58*Math.tan(camera.fov*radians/2)*Math.min(1,camera.aspect))-height);
             } else {
-                cameraDistance=mode==='side'?42:followDistance();
+                cameraDistance=mode==='side'?42:deckView?Math.max(8,followDistance()):followDistance();
             }
-            cameraPitch=mode==='top'?Math.PI/2:(mode==='side'?9:20)*radians;
+            cameraPitch=mode==='top'?Math.PI/2:(mode==='side'?9:deckView?39:20)*radians;
             cameraYaw=mode==='side'?Math.PI/2:0;
             centerVehicle();
         }
         if((mode==='target'||mode==='under') && ui.o.style==='natural')ui.detect();
         if(mode==='under'){
-            if(marine)target.copy(marine.target.position);
+            if(marine?.target)target.copy(marine.target.position);
             else if(subject())target.copy(subject().position);
             target.z=-4.5;
             cameraDistance=12;cameraPitch=.145;cameraYaw=.43;
@@ -481,11 +658,12 @@
     for(const button of modeButtons)button.onclick=()=>{ui.close();setCameraMode(button.dataset.mode);};
     function releaseGroup(group) {
         group.removeFromParent();
-        var materials = new Set();
+        const materials = new Set(), geometries = new Set();
         group.traverse(function (node) {
-            if (node.geometry) node.geometry.dispose();
+            if (node.geometry) geometries.add(node.geometry);
             if (node.material) materials.add(node.material);
         });
+        geometries.forEach(geometry=>geometry.dispose());
         materials.forEach(function (material) {
             if (material.map) material.map.dispose();
             material.dispose();
@@ -494,12 +672,11 @@
     }
 
     function resolveRouteAltitude(p) {
-        if (p.seq===0) return 0;
-        if (p.frame===1 && Number.isFinite(p.rawAlt)) return p.rawAlt;
         const datum=reference ?? (routeInput[0]?.seq===0 ? routeInput[0].alt : null);
-        if (Number.isFinite(p.alt) && Number.isFinite(datum)) return p.alt-datum;
-        // Without an absolute reference, retain the horizontal path on the sea plane.
-        return 0;
+        if (p.seq===0) return datum ?? 0;
+        // QGC AltitudeFrameRelative is the only mode with a Home-relative rawAlt.
+        if (p.frame===1 && Number.isFinite(p.rawAlt) && Number.isFinite(datum)) return datum+p.rawAlt;
+        return Number.isFinite(p.alt)?p.alt:0;
     }
     function makeWaypointMarker(position) {
         return new THREE.Mesh(
@@ -547,6 +724,7 @@
             if (!isFinite(alt)) alt = 0;
             var pos = localPoint(p.lon, p.lat, alt);
             routeLinePoints.push(pos);
+            if(p.seq===0) continue; // Home has its own marker, independent of waypoint visibility.
             var marker = makeWaypointMarker(pos);
             marker.position.copy(pos);
             marker.renderOrder = 20;
@@ -688,7 +866,8 @@
     function updateFov(plane) {
         if (fovMesh) fovMesh.visible = false;
         if (!fovVisible || fovOpacity <= 0) return;
-        if (!plane || !ui.o.projection || !ui.o.aircraft || !(plane.position.z > 0)) return;
+        if (!plane || !ui.o.projection || !ui.o.aircraft || !(plane.position.z > 0) ||
+            (plane===vehicleGroup && launch.parked)) return;
         if (!fovMesh) fovMesh = createFov();
         const parent = plane === vehicleGroup ? vehicleGroup : previewCamera;
         if (parent === previewCamera) {
@@ -741,7 +920,7 @@
         vehicleGroup.userData.airframe = name;
         if (lastVehicle) live.reproject();
         failedAirframe = null;
-        if (viewMode === 'follow') cameraDistance = followDistance();
+        if (viewMode === 'follow') cameraDistance = deckView?Math.max(8,followDistance()):followDistance();
         return true;
     }
     function setQuadPlaneDisplay(values) {
@@ -761,14 +940,14 @@
         hasVehicle=sample.id!=null;
         if(!hasVehicle&&(marine||player))return;
         if(hasVehicle&&(marine||player))switchTo('marine');
-        if(hasVehicle)++request;
         source=nextSource;
         latestVehicle=sample;
         var key = sample.session + '/' + sample.id;
         if (key !== session) {
             session = key;
             localPoint=projection();
-            reference=probeStart=home=null;
+            reference=null;
+            launch.reset();
             ui.map.clearChart();
             failedAirframe=null;
             resetSurvey(generation);
@@ -784,30 +963,31 @@
         }
         if (sample.id == null) return clearVehicle('等待连接无人机');
         if (!sample.connected) return clearVehicle('通信中断');
-        if (![sample.lon, sample.lat, sample.relative, sample.heading, sample.pitch, sample.roll].every(Number.isFinite)
+        if (![sample.lon, sample.lat, sample.heading, sample.pitch, sample.roll].every(Number.isFinite)
                 || Math.abs(sample.lon) > 180 || Math.abs(sample.lat) > 90) {
             return clearVehicle('等待有效定位和姿态');
         }
 
+        const base=Number.isFinite(sample.home?.[2])?sample.home[2]:reference;
+        const altitude=Number.isFinite(sample.alt)?sample.alt:
+            Number.isFinite(base)&&Number.isFinite(sample.relative)?base+sample.relative:null;
+        if(altitude===null)return clearVehicle('等待有效海拔');
         const airframe = sample.airframe === 'Q3000' ? 'Q3000' : 'UAV_Upright';
         if (setDroneModel(airframe) && airframe === 'Q3000') {
             aircraft.setFlightState(sample.vtolState);
         }
         var first = !lastVehicle;
-        const p=localPoint(sample.lon,sample.lat);
-        home=sample.home?.slice(0,2).every(Number.isFinite)?localPoint(sample.home[0],sample.home[1]):null;
-        const homeAltitude=sample.home?.[2];
-        const datum=Number.isFinite(homeAltitude) ? homeAltitude :
-            Number.isFinite(sample.alt) ? sample.alt-sample.relative : null;
-        if(first || (reference===null && datum!==null) ||
-           (Number.isFinite(homeAltitude) && Math.abs(reference-datum)>.5)) {
-            if(datum!==null)reference=datum;
+        const p=localPoint(sample.lon,sample.lat,altitude);
+        const datum=launch.observe(sample,p,localPoint);
+        // A change of Home only affects relative waypoints. Do not re-grid
+        // a survey or rebuild route geometry for every barometer fluctuation.
+        if(first || (Number.isFinite(datum) && (reference===null || Math.abs(reference-datum)>.5))) {
+            if(Number.isFinite(datum))reference=datum;
             if(routeInput.length)setRouteWgs84(routeInput);
             if(magneticInput.length)setMagneticPointsWgs84(magneticInput);
-            live.reproject();
         }
         var moved = first || p.x !== lastVehicle.x || p.y !== lastVehicle.y;
-        lastVehicle = { x: p.x, y: p.y, z: sample.relative, armed: sample.armed, flying: sample.flying };
+        lastVehicle = { x: p.x, y: p.y, z: p.z, armed: sample.armed, flying: sample.flying };
         lastUpdate = performance.now();
         // FRD in NED -> right/forward/up in ENU. Apply yaw, then body pitch,
         // then body roll exactly once, including the downward camera frustum.
@@ -847,17 +1027,12 @@
         vehicleGroup.position.lerp(pose?.position??lastVehicle,alpha);
         vehicleGroup.quaternion.slerp(pose?.rotation??goalRotation,alpha);
         if (aircraft && !failedAirframe) {
-            // The model origin is above the skids. Give only the mesh clearance
-            // at the synthetic waterline. Keep telemetry, survey and FOV in ENU.
-            const o = ui.o, z = vehicleGroup.position.z;
-            const gear = selectedAirframe === 'Q3000' ? .410 : .440;
-            const wave = o.style === 'analysis' ? 0 : o.wave;
-            const fade = THREE.MathUtils.smoothstep(z,-2,-1) * (1-THREE.MathUtils.smoothstep(z,0,2));
-            aircraft.root.position.z = o.water ? (gear + wave + Math.max(0,-z)) * fade : 0;
+            launch.align(aircraft.root,vehicleGroup,selectedAirframe);
             aircraft.root.visible=ui.o.aircraft;
             aircraft.tick(dt,lastVehicle.armed,lastVehicle.flying);
         }
-        if (followVehicle) centerVehicle();
+        if(viewMode==='follow' && deckView!==viewingDeck())setCameraMode('follow');
+        else if (followVehicle) centerVehicle();
     }
     let magneticInput=[];
     function setMagneticPointsWgs84(points) {
@@ -871,7 +1046,7 @@
             if(![p.lon,p.lat].every(Number.isFinite))continue;
             var local = localPoint(p.lon, p.lat);
             if(Number.isFinite(local.x)&&Number.isFinite(local.y))
-                coords.push(local.x,local.y,Number.isFinite(p.alt)&&reference!==null?p.alt-reference:0);
+                coords.push(local.x,local.y,Number.isFinite(p.alt)?p.alt:0);
         }
         const geometry=new THREE.BufferGeometry();
         geometry.setAttribute('position',new THREE.Float32BufferAttribute(coords,3));
@@ -882,7 +1057,7 @@
     }
     const ocean=window.OceanRenderer.create(THREE,scene);
     const timeline=window.MagTwinCharts.timeline(THREE);
-    const live=window.MagTwinSurvey.create(THREE,world,surveyPoint,()=>ocean.surfaceZ,false,
+    const live=window.MagTwinSurvey.create(THREE,world,(...args)=>localPoint(...args),()=>ocean.surfaceZ,false,
         ()=>latestVehicle?.airframe !== 'Q3000');
     const currentSurvey=()=>marine?marine.survey:player?player.survey:live;
     const ui=window.MagTwinScene.create(THREE,scene,renderer,{
@@ -914,10 +1089,16 @@
             cameraUpdate();
         },
         camera:setCameraMode,mode:()=>viewMode,focus:focusPoint,survey:currentSurvey,
+        simulation:()=>marine,
+        runSimulation:plan=>{
+            if(!marine || receiving())return false;
+            switchTo('demo',plan);
+            return !!marine;
+        },
         switchTo,clearReference,player:()=>player,project:(...args)=>localPoint(...args),replay:record=>switchTo('replay',record)
     });
-    let generation=0, source='OFFLINE', hasVehicle=false, latestVehicle=null, request=0;
-    let pending=[], home=null, firstView=true;
+    let generation=0, source='OFFLINE', hasVehicle=false, latestVehicle=null;
+    let pending=[], firstView=true;
     const el=id=>document.getElementById(id);
     function orientCamera(yaw,pitch) {
         if(viewMode!=='free')setCameraMode('free');
@@ -946,7 +1127,6 @@
             }
         }
         generation=next;
-        probeStart=null;
         live.reset(vector);
         pending=[];
         timeline.clear();
@@ -960,7 +1140,6 @@
             p.alignment=pose?'主机接收时间插值':'仅探头同帧定位';
             if(pose) {
                 p.vehiclePosition=pose.position;
-                p.relative=pose.relative;
                 p.vehicleQuaternion=pose.rotation;
             }
             ++count;
@@ -979,18 +1158,9 @@
     function receiving(){return recording||hasVehicle||pending.length>0||Date.now()-lastReceiver<2000;}
     function switchTo(name,record) {
         if(!['marine','demo','replay'].includes(name) || (name==='replay'&&!record))return;
-        const number=++request;
         if((name==='demo'||name==='replay')&&receiving()){
             el('sceneMode').value='marine';
-            status.textContent='接收数据期间不可切入演示或回放';
-            return;
-        }
-        if(name==='demo'&&!window.MagTwinSceneData){
-            const script=document.createElement('script');
-            script.src='MagTwinSceneData.js';
-            script.onload=()=>{if(number===request&&!receiving())switchTo('demo');};
-            script.onerror=()=>{if(number===request){switchTo('marine');status.textContent='海域模型不可用，重新选择演示以重试';}};
-            document.head.appendChild(script);
+            status.textContent='接收数据期间不可切入仿真或回放';
             return;
         }
         if(marine)marine.dispose();
@@ -998,19 +1168,18 @@
         marine=player=null;
         status.textContent='';
         try {
-            if(name==='demo') marine=window.MagTwinMarine.create(THREE,scene,releaseGroup,ocean);
+            if(name==='demo') marine=window.MagTwinMarine.create(THREE,scene,releaseGroup,ocean,record,true,!!record?.recordData);
             if(name==='replay'){
                 const toLocal=projection();
-                const z0=record.frames.find(p=>p.fix>=3 && [p.lat,p.lon,p.alt].every(Number.isFinite) &&
-                    Math.abs(p.lat)<=90 && Math.abs(p.lon)<=180 && (p.lat||p.lon))?.alt;
-                player=window.MagTwinReplay.create(THREE,scene,(x,y,z)=>toLocal(x,y,z-z0),()=>ocean.surfaceZ,record,releaseGroup);
+                player=window.MagTwinReplay.create(THREE,scene,toLocal,()=>ocean.surfaceZ,record,releaseGroup);
                 player.project=toLocal;
             }
         }catch(error){status.textContent='场景加载失败 · '+error.message;name='marine';}
         world.visible=!marine&&!player;
         ui.mode(name,!!receiving());
         if(world.visible && routeInput.length)setRouteWgs84(routeInput);
-        if(marine||player||['ship','target'].includes(viewMode))setCameraMode('follow');
+        if(marine && record)setCameraMode('overview');
+        else if(marine||player||viewMode==='target')setCameraMode('follow');
         else if(viewMode==='overview')fitOverview();
     }
     window.maglabAmap=window.maglabOffline={
@@ -1020,13 +1189,13 @@
             ui.setSurveySettings(style,active,listening);
             if(error)status.textContent=error;
         },
-        setDetection:ui.setDetection,resetSurvey,appendSamples,setRouteWgs84,setCurrentWaypoint,setMagneticPointsWgs84,
+        stageReplay:ui.stageReplay,setDetection:ui.setDetection,resetSurvey,appendSamples,setRouteWgs84,setCurrentWaypoint,setMagneticPointsWgs84,
         setVehicleWgs84,setTelemetry,setCameraMode,setDroneModel,setQuadPlaneDisplay,centerVehicle,setFollowVehicle,
         viewport:ui.viewport,setCameraFov,
         setEvidence(packet) {
             alignViewport();
             ui.setEvidence(packet);
-            if(marine && (packet.image || packet.detections?.length))switchTo('marine');
+            if(marine && packet.activateLive && !packet.simToken)switchTo('marine');
         },
         setActive(enabled) {
             if(enabled)alignViewport();
@@ -1109,15 +1278,10 @@
         let ms=Date.now();
         const o=ui.o;
         if(marine){
-            Object.assign(marine.settings,{draft:o.draft,speed:o.shipSpeed,heading:o.shipHeading*radians,
-                shipLat:o.shipLat,shipLon:o.shipLon,targetLat:o.targetLat,targetLon:o.targetLon,targetYaw:o.targetYaw});
-            ms=marine.step(dt);
-            marine.ship.visible=marine.trail.visible=o.ship;
+            ms=marine.step(el('simulation').hidden?dt:0);
+            marine.path.visible=o.route;
             marine.aircraft.visible=o.aircraft;
-            if(viewMode==='ship') {
-                target.copy(marine.ship.position);target.z+=5;cameraUpdate();
-            }
-            if(viewMode==='target'){target.copy(marine.target.position);cameraUpdate();}
+            if(viewMode==='target' && marine.target){target.copy(marine.target.position);cameraUpdate();}
         }else if(player) {
             ms=player.step(dt);
             for(const mesh of player.aircraft.children)mesh.visible=o.aircraft;
@@ -1135,7 +1299,8 @@
         }
         blendCamera(now);
         ned.draw(camera);
-        ocean.update(camera,dt,o);
+        launch.show(world.visible && o.pad);
+        ocean.update(camera,dt,o,launch.footprint);
         const survey=currentSurvey();
         survey.tick(ms);
         survey.root.visible=o.style!=='natural';
@@ -1152,8 +1317,8 @@
             orientation.setFromQuaternion(plane.quaternion,'ZXY');
             const demoPosition=marine?.coordinates(plane.position);
             fields={heading:(360-orientation.z/radians)%360,pitch:orientation.x/radians,roll:orientation.y/radians,
-                speed:marine?3.4:player?null:latestVehicle?.speed,alt:marine?null:player?survey.latest?.alt:latestVehicle?.alt,
-                relative:plane.position.z,
+                speed:marine?(marine.ended?0:marine.plan.speed):player?null:latestVehicle?.speed,alt:marine?plane.position.z:player?survey.latest?.alt:latestVehicle?.alt,
+                relative:marine?plane.position.z:player?player.relative:latestVehicle?.relative,
                 lon:marine?demoPosition.lon:player?survey.latest?.lon:latestVehicle?.lon,
                 lat:marine?demoPosition.lat:player?survey.latest?.lat:latestVehicle?.lat};
         }
@@ -1161,7 +1326,8 @@
         if(el('demo').disabled!==busy)el('demo').disabled=el('file').disabled=busy;
         ui.draw({subject:plane,center:target,heading:fields.heading,frame:fields,camera,survey,ms,
             demo:marine,file:player?.file,source:marine?'DEMO':player?'REPLAY':!hasVehicle&&busy?'PROBE':source,mode:viewMode,
-            distance:cameraDistance,route:world.visible?routeLinePoints:[],home:world.visible?home:null});
+            distance:cameraDistance,route:marine?marine.route:world.visible?routeLinePoints:[],home:world.visible?launch.home:null,
+            parked:world.visible && launch.parked});
         if(now-lastScaleReport>400){
             lastScaleReport=now;
             const metersPerPixel=2*cameraDistance*Math.tan(camera.fov*radians/2)/innerHeight;
@@ -1169,7 +1335,6 @@
         }
     }
     window.addEventListener('pagehide',()=>{
-        ++request;
         running=false;
         cancelAnimationFrame(frame);
         window.removeEventListener('resize',alignViewport);

@@ -13,6 +13,10 @@
 #pragma once
 
 #include <QObject>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QVariantMap>
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QtQml/qqmlregistration.h>
@@ -51,6 +55,8 @@ public:
     Q_INVOKABLE QString missionsDir();
     Q_INVOKABLE QString videoDir();
 
+    static bool validTaskPrefix(const QString& prefix);
+    QString reserveSurveyStem(const QString& prefix);
     Q_INVOKABLE QString newSurveyFile();
     Q_INVOKABLE QString newMagMapFile(const QString& suffix = QStringLiteral("png"));
     /// Newest-first list of generated magnetic map images in the private map directory.
@@ -58,6 +64,12 @@ public:
     Q_INVOKABLE QVariantList surveyFiles();
     /// Newest-first survey files restricted to scalar (0) or vector (1) data.
     Q_INVOKABLE QVariantList surveyFilesForMode(int mode);
+    /// Keep a recording and its task folder in sync without changing the session key.
+    Q_INVOKABLE QString renameSurveyFile(const QString& path, const QString& name);
+    /// Move one managed data file or image to the local trash. Empty on success.
+    Q_INVOKABLE QString trashFile(const QString& path);
+    Q_INVOKABLE QString restoreFile(const QString& path);
+    void setSurveyFilesInUse(QObject* owner, const QStringList& paths);
 
     bool storageReady() const { return _storageReady; }
 
@@ -66,12 +78,53 @@ public:
 
 signals:
     void storageReadyChanged();
+    void surveyRecordingStarted();
+    void surveySaved(const QString& path, const QString& prefix);
+    // Path bindings also need to clear references on removal (newPath is empty).
+    void surveyPathChanged(const QString& oldPath, const QString& newPath);
+    void fileTrashed(const QString& path);
+    void fileRestored(const QString& path);
+    void surveyFileRenamed(const QString& oldPath, const QString& newPath);
 
 private:
+    friend class SurveyNamingTest;
     explicit MagLabPaths(QObject* parent = nullptr);
 
+    bool _fileInUse(const QFileInfo& file) const;
     QString _subDir(const QString& name);
     QString _root;              // Documents/MagLab (resolved on first use)
+    QHash<QObject*, QStringList> _surveyUsers;
     bool    _rootResolved = false;
     bool    _storageReady = false;
+};
+
+/// One query per independent view. Only the latest request may update that view.
+class MagLabFileQuery : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+
+public:
+    explicit MagLabFileQuery(QObject* parent = nullptr);
+    ~MagLabFileQuery() override;
+    bool busy() const { return _busy; }
+    Q_INVOKABLE void refresh(const QString& category, int mode);
+    Q_INVOKABLE void loadHistory(const QString& path, int column, bool removeMean);
+    Q_INVOKABLE void cancel();
+    Q_INVOKABLE void purgeTrash(const QStringList& paths);
+    static QVariantMap readHistory(const QString& path, int column, bool removeMean,
+                                   const QPromise<QVariantMap>* job = nullptr);
+
+signals:
+    void ready(const QVariantMap& result);
+    void busyChanged();
+
+private:
+    friend class SurveyNamingTest;
+    void _refresh(const QString& root, const QString& category, int mode);
+    void _trash(const QString& root, const QStringList& purge);
+    void _watch(const QFuture<QVariantMap>& future);
+    QFutureWatcher<QVariantMap> _watcher;
+    bool _busy = false;
 };

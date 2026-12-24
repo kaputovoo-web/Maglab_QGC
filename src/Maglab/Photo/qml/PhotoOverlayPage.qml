@@ -35,9 +35,10 @@ Rectangle {
     property string renderedData: ""
     property string renderedMap: ""
     function selectTwinCapture(path, data) {
-        twinMode = true
-        refreshLists()
         if (!path && !data) return
+        if ((path || "") === selectedPhoto() && (data || "") === selectedData()) return
+        clearDetections()
+        refreshLists()
         importedPhoto = ""
         importedMap = ""
         importedData = ""
@@ -122,7 +123,7 @@ Rectangle {
     function refreshYoloRows() {
         const source = selectedData()
         const detections = yoloDetector.detections || []
-        if (source === "") {
+        if (source === "" || yoloDetector.dataPath !== source) {
             yoloRows = []
             yoloOverlayBoxes = []
             return
@@ -131,7 +132,8 @@ Rectangle {
         const boxes = []
         const photo = selectedPhoto()
         const toPreviewPixel = function(lon, lat) {
-            if (!isFinite(lon) || !isFinite(lat) || photo === "") return null
+            if (!isFinite(lon) || !isFinite(lat) || photo === "" || !overlay.hasPreview ||
+                    renderedPhoto !== photo || renderedData !== source) return null
             const pixel = overlay.geoToPixel(photo, lon, lat)
             return pixel.valid ? { x: pixel.x, y: pixel.y } : null
         }
@@ -171,7 +173,19 @@ Rectangle {
         yoloRows = rows
         yoloOverlayBoxes = boxes
     }
+    function syncYolo() {
+        if (twinMode && yoloReady && yoloSyncPending && yoloDetector.dataPath === selectedData()) {
+            yoloSyncPending = false
+            MagTwinSession.publish("detection", {data: selectedData(), detections: yoloRows})
+            captureStatus = qsTr("已同步 %1 个候选点至 3D").arg(yoloRows.length)
+        }
+    }
+    property bool yoloReady: false
+    property bool yoloSyncPending: false
     function runYolo() {
+        yoloReady = false
+        confidenceInput.commit()
+        iouInput.commit()
         if (selectedData() === "") {
             captureStatus = qsTr("请先选择磁测数据")
             return
@@ -183,9 +197,14 @@ Rectangle {
         syncPhotoCalibration()
         if (yoloDetector.modelPath === "") yoloDetector.modelPath = yoloDetector.suggestedModelPath()
         refreshLists()
-        Qt.callLater(applyPhotoAgl)
     }
-    onVisibleChanged: if (visible) { refreshLists(); Qt.callLater(applyPhotoAgl) }
+    // Only explicit source changes invalidate detections, not an index shift after a rescan.
+    function clearDetections() {
+        yoloReady = false
+        yoloDetector.clear()
+        yoloRows = []
+        yoloOverlayBoxes = []
+    }
     function resetPlanningSelection() {
         planningActive = false
         planningPlanCreated = false
@@ -197,16 +216,44 @@ Rectangle {
     }
     onPreviewModeChanged: resetPlanningSelection()
     onImportedMapChanged: if (previewMode === 1) resetPlanningSelection()
-    onPhotoIndexChanged: { yoloDetector.clear(); yoloRows = []; yoloOverlayBoxes = [] }
+
+    Connections {
+        target: MagLabPaths
+        function onFileRestored(path) { root.refreshLists() }
+        function onFileTrashed(path) {
+            if (root.selectedData() === path || root.selectedPhoto() === path) root.clearDetections()
+            if (root.selectedData() === path) { root.dataIndex = -1; root.importedData = "" }
+            if (root.selectedPhoto() === path) { root.photoIndex = -1; root.importedPhoto = "" }
+            if (root.renderedData === path) root.renderedData = ""
+            if (root.importedMap === path) root.importedMap = ""
+            root.refreshLists()
+        }
+        function onSurveyFileRenamed(oldPath, newPath) {
+            if (root.selectedData() === oldPath) root.importedData = newPath
+            if (root.renderedData === oldPath) root.renderedData = newPath
+            root.refreshLists()
+        }
+    }
 
     function refreshLists() {
-        const previousPhoto = photoModel[photoIndex]
-        const previousData = dataModel[dataIndex]?.path
-        photoDisplayModel = MagLabPaths.imageFiles("photos")
-        photoModel = photoDisplayModel.map(f => f.path)
-        dataModel = MagLabPaths.surveyFiles()
-        photoIndex = previousPhoto ? photoModel.indexOf(previousPhoto) : (photoModel.length ? 0 : -1)
-        dataIndex = dataModel.findIndex(f => previousData ? f.path === previousData : f.mode === MagSurveySettings.mode)
+        filesQuery.refresh("photos", -1)
+    }
+    MagLabFileQuery {
+        id: filesQuery
+        onReady: result => {
+            // Read the selection at completion so an intervening camera capture or
+            // manual choice wins over the snapshot taken when the scan was queued.
+            const photo = root.selectedPhoto()
+            const data = root.selectedData()
+            root.photoDisplayModel = result.images
+            root.photoModel = result.images.map(f => f.path)
+            root.dataModel = result.surveys
+            root.photoIndex = photo ? root.photoModel.indexOf(photo) : (root.photoModel.length ? 0 : -1)
+            root.dataIndex = root.dataModel.findIndex(f => data ? f.path === data : f.mode === MagSurveySettings.mode)
+            root.importedPhoto = root.photoIndex < 0 ? photo : ""
+            root.importedData = root.dataIndex < 0 ? data : ""
+            if (!photo && root.photoIndex >= 0 && !overlay.hasPreview) root.applyPhotoAgl()
+        }
     }
 
     function selectedPhoto() {
@@ -280,6 +327,7 @@ Rectangle {
     function importBundle(file) {
         const bundle = overlay.loadBundle(file)
         if (!bundle.ok) { captureStatus = bundle.error || qsTr("任务包导入失败"); return }
+        clearDetections()
         importedBundle = file
         importedPhoto = bundle.photo || ""
         importedMap = bundle.map || ""
@@ -301,9 +349,10 @@ Rectangle {
         twinMode: root.twinMode
         onNotify: text => root.captureStatus = text
         onSaved: (path, located, agl) => {
+            root.clearDetections()
+            root.importedPhoto = path
+            root.photoIndex = -1
             root.refreshLists()
-            root.importedPhoto = ""
-            root.photoIndex = root.photoModel.indexOf(path)
             root.importedMap = ""
             if (!located) {
                 root.importedPhoto = path
@@ -498,10 +547,7 @@ Rectangle {
             }
         }
         function onFinished(success) {
-            if (success) {
-                refreshLists()
-                refreshYoloRows()
-            }
+            if (success) refreshYoloRows()
         }
     }
     Connections {
@@ -577,12 +623,14 @@ Rectangle {
 
     Connections {
         target: yoloDetector
-        function onDetectionsChanged() { root.refreshYoloRows() }
+        function onDetectionsChanged() {
+            root.refreshYoloRows()
+            root.yoloSyncPending = true
+        }
         function onFinished(success) {
-            if (success && root.twinMode && yoloDetector.dataPath === root.selectedData()) {
-                MagTwinSession.publish("detection", {data: root.selectedData(), detections: root.yoloRows})
-                root.captureStatus = qsTr("已同步 %1 个候选点至 3D，等待人工判读").arg(root.yoloRows.length)
-            }
+            root.yoloReady = success
+            root.yoloSyncPending = success
+            root.syncYolo()
         }
         function onErrorStringChanged() {
             if (yoloDetector.errorString.length > 0) captureStatus = yoloDetector.errorString
@@ -692,6 +740,7 @@ Rectangle {
                                 onRefreshRequested: root.refreshLists()
                                 currentIndex: photoIndex
                                 onActivated: (index) => {
+                                    if (selectedPhoto() !== photoModel[index]) root.clearDetections()
                                     importedPhoto = ""
                                     photoIndex = index
                                     if (!overlay.hasPhotoSidecar(selectedPhoto())) captureStatus = qsTr("缺少位姿，请导入位姿")
@@ -710,9 +759,7 @@ Rectangle {
                                     dataIndex = index
                                     root.mapSourceMode = 1
                                     root.importedMap = ""
-                                    yoloDetector.clear()
-                                    root.yoloRows = []
-                                    root.yoloOverlayBoxes = []
+                                    root.clearDetections()
                                 }
                             }
                         }
@@ -811,32 +858,63 @@ Rectangle {
                             spacing: root._gap * 0.6
                             FieldLabel { text: qsTr("置信度"); color: root._muted }
                             MagUi.Field {
-                                Layout.preferredWidth: 55
-                                text: yoloDetector.confidence.toFixed(2)
+                                id: confidenceInput
+                                Layout.preferredWidth: 62
+                                text: "0.50"
                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                onEditingFinished: yoloDetector.confidence = Math.max(0.01, Math.min(0.99, parseFloat(text) || 0.50))
+                                validator: DoubleValidator { bottom: 0.01; top: 0.99; decimals: 2; locale: "C"; notation: DoubleValidator.StandardNotation }
+                                function commit() {
+                                    if (acceptableInput) yoloDetector.confidence = Number(text)
+                                    text = yoloDetector.confidence.toFixed(2)
+                                }
+                                onTextEdited: if (acceptableInput) yoloDetector.confidence = Number(text)
+                                onActiveFocusChanged: if (!activeFocus) { commit(); root.syncYolo() }
+                                onAccepted: { commit(); root.syncYolo() }
                             }
                             FieldLabel { text: qsTr("IoU"); color: root._muted }
                             MagUi.Field {
-                                Layout.preferredWidth: 55
-                                text: yoloDetector.iouThreshold.toFixed(2)
+                                id: iouInput
+                                Layout.preferredWidth: 62
+                                enabled: !yoloDetector.busy
+                                text: "0.20"
                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                onEditingFinished: yoloDetector.iouThreshold = Math.max(0.01, Math.min(0.99, parseFloat(text) || 0.20))
+                                validator: DoubleValidator { bottom: 0.01; top: 0.99; decimals: 2; locale: "C"; notation: DoubleValidator.StandardNotation }
+                                function commit() {
+                                    if (acceptableInput && Number(text) !== yoloDetector.iouThreshold) {
+                                        root.yoloReady = false
+                                        yoloDetector.iouThreshold = Number(text)
+                                    }
+                                    text = yoloDetector.iouThreshold.toFixed(2)
+                                }
+                                onActiveFocusChanged: if (!activeFocus) commit()
+                                onAccepted: commit()
                             }
                             MagUi.Action {
                                 Layout.fillWidth: true
                                 text: yoloDetector.busy ? qsTr("检测中…") : qsTr("检测")
                                 primary: true
                                 enabled: !yoloDetector.busy && yoloDetector.libtorchAvailable &&
-                                         selectedData() !== "" && yoloDetector.modelPath !== ""
+                                         root.selectedData() !== "" && yoloDetector.modelPath !== ""
                                 onClicked: root.runYolo()
                             }
                         }
-                        MagUi.Check {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: qsTr("显示检测框")
-                            checked: root.showYoloLayer
-                            onClicked: root.showYoloLayer = checked
+                            MagUi.Check {
+                                Layout.fillWidth: true
+                                text: qsTr("显示检测框")
+                                checked: root.showYoloLayer
+                                onClicked: root.showYoloLayer = checked
+                            }
+                            MagUi.Choice {
+                                Layout.preferredWidth: 126
+                                model: [qsTr("全部"), qsTr("最高 1 框"), qsTr("最高 2 框")]
+                                currentIndex: yoloDetector.displayLimit
+                                onActivated: index => {
+                                    yoloDetector.displayLimit = index
+                                    root.syncYolo()
+                                }
+                            }
                         }
                         FieldLabel {
                             Layout.fillWidth: true
@@ -857,34 +935,24 @@ Rectangle {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 1
-                                FieldLabel {
-                                    text: modelData.label
-                                    color: root._ink
-                                    font.bold: true
-                                }
-                                FieldLabel {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    text: isFinite(modelData.centerLon) && isFinite(modelData.centerLat)
-                                          ? qsTr("中心：%1, %2")
-                                            .arg(Number(modelData.centerLon).toFixed(6))
-                                            .arg(Number(modelData.centerLat).toFixed(6))
-                                          : qsTr("中心：无法反投影")
-                                    color: root._teal
-                                    wrapMode: Text.WordWrap
-                                }
-                                FieldLabel {
-                                    Layout.fillWidth: true
-                                    text: isFinite(modelData.firstLon) && isFinite(modelData.secondLon)
-                                          ? qsTr("%1 %2 %3 %4 %5 %6")
-                                            .arg(modelData.index)
-                                            .arg(Number(modelData.confidence).toFixed(2))
-                                            .arg(Number(modelData.firstLon).toFixed(6))
-                                            .arg(Number(modelData.firstLat).toFixed(6))
-                                            .arg(Number(modelData.secondLon).toFixed(6))
-                                            .arg(Number(modelData.secondLat).toFixed(6))
-                                          : qsTr("无法反投影")
-                                    color: root._muted
-                                    wrapMode: Text.WordWrap
+                                    FieldLabel {
+                                        text: modelData.label
+                                        color: root._ink
+                                        font.bold: true
+                                    }
+                                    FieldLabel {
+                                        Layout.fillWidth: true
+                                        text: Number(modelData.centerLon).toFixed(6) + ", " + Number(modelData.centerLat).toFixed(6)
+                                        color: root._muted
+                                        elide: Text.ElideRight
+                                    }
+                                    FieldLabel {
+                                        text: (100 * Number(modelData.confidence)).toFixed(1) + "%"
+                                        color: root._teal
+                                        font.bold: true
+                                    }
                                 }
                             }
                         }
@@ -1081,6 +1149,7 @@ Rectangle {
         folder: MagLabPaths.photoDir()
         nameFilters: [qsTr("图片 (*.jpg *.jpeg *.png)"), qsTr("所有文件 (*)")]
         onAcceptedForLoad: (file) => {
+            if (selectedPhoto() !== file) root.clearDetections()
             importedPhoto = file
             applyPhotoAgl()
             captureStatus = qsTr("已导入照片：%1").arg(file)

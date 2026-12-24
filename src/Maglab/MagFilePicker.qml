@@ -28,7 +28,7 @@ MagUi.Action {
         elide: Text.ElideMiddle
     }
     text: externalPath ? externalPath.split("/").pop() : selected ?
-          (selected.mode === 1 ? qsTr("矢量") : selected.mode === 0 ? qsTr("标量") : qsTr("未分类")) + " · " + selected.name : title
+          (selected.mode === 2 ? qsTr("仿真") : selected.mode === 1 ? qsTr("矢量") : selected.mode === 0 ? qsTr("标量") : qsTr("未分类")) + " · " + selected.name : title
     ToolTip.visible: hovered && !popup.visible && !!(externalPath || selected)
     ToolTip.text: externalPath || selected?.path || ""
     ToolTip.delay: 600

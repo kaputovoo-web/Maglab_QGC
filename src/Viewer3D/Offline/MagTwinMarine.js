@@ -2,97 +2,169 @@
 // never geographic observations. Nothing here writes Vehicle or probe data.
 (function (global) {
     'use strict';
-    const speed = 3.4, leg = 48 + 3 * Math.PI, duration = (leg * 5 + 48) / speed;
-
-    const rad=Math.PI/180, w2=1-.0066943799901413165*Math.sin(35.8*rad)**2;
-    const east=6378137*rad*Math.cos(35.8*rad)/Math.sqrt(w2);
-    const north=6378137*rad*(1-.0066943799901413165)/w2**1.5;
-    const coordinates=p=>({lon:120.4+p.x/east,lat:35.8+p.y/north});
-    function sample(t) {
-        const distance = t * speed;
-        const row = Math.min(5, Math.floor(distance / leg));
-        const direction = row % 2 ? -1 : 1;
-        const along = distance - row * leg;
-        const turn = Math.max(0, along - 48) / 3;
-        const x = direction * (-24 + Math.min(along, 48) + 3 * Math.sin(turn));
-        const y = 13 - row * 6 - 3 * (1 - Math.cos(turn));
-        const z = 18 + 0.24 * Math.sin(t * 0.84);
-        const peak = (u, v, w) => Math.exp(-((x - u) ** 2 + (y - v) ** 2) / (w * w));
-        const field = 42 * peak(14, 10, 6.4) - 31 * peak(21, 9, 5)
-            - 32 * peak(-7, -8, 4.5) + 48 * peak(-13.7, -8, 4.8)
-            + 7 * peak(-18, 8, 9) - 5 * peak(8, -14, 7) + 1.35 * Math.sin(x * 0.31 + y * 0.47);
-        return { x, y, z, field, yaw: -direction * (Math.PI / 2 + turn),
-            roll: direction * 0.3 * Math.sin(turn) + 0.045 * Math.sin(t * 0.97) };
+    const rad=Math.PI/180;
+    function flight(plan,route){
+        const total=route.at(-1).distance, speed=plan.speed;
+        function position(d) {
+            d=Math.max(0,Math.min(total,d));
+            let lo=0,hi=route.length-1;
+            while(lo+1<hi){
+                const mid=(lo+hi)>>1;
+                if(route[mid].distance<d)lo=mid;else hi=mid;
+            }
+            const a=route[lo],b=route[hi];
+            // Follow exact arcs between the preview vertices to avoid heading steps.
+            if(b.arc)return global.MagTwinPlan.arcPosition(b.arc,d);
+            const u=(d-a.distance)/(b.distance-a.distance);
+            return {x:a.x+(b.x-a.x)*u,y:a.y+(b.y-a.y)*u};
+        }
+        return t=>{
+            const d=t*speed,{x,y}=position(d);
+            const delta=Math.min(.7,speed*.15),a=position(d-delta),b=position(d+delta);
+            const yaw=-Math.atan2(b.x-a.x,b.y-a.y);
+            const turn=Math.atan2(b.x-x,b.y-y)-Math.atan2(x-a.x,y-a.y);
+            const roll=(d>delta && d<total-delta?Math.sin(turn)*.6:0)+.025*Math.sin(t*.97);
+            return {x,y,z:plan.altitude,yaw,roll};
+        };
     }
 
-    function create(THREE, scene, release, ocean) {
+    // Shared by live simulation and the per-source strength preview.
+    function sampler(T,plan,route){
+        const {coordinates}=global.MagTwinPlan.frame(plan);
+        const field=global.MagTwinField.create(coordinates), pose=flight(plan,route);
+        const attitude=new T.Quaternion(),euler=new T.Euler(),origin=new T.Vector3();
+        const wingMounts=plan.airframe==='Q3000'?plan.wingMounts:null;
+        function read(seq,entries=plan.targets){
+            const t=seq/20,p=pose(t);
+            attitude.setFromEuler(euler.set(-.05,p.roll,p.yaw,'ZXY'));
+            const probes=global.MagTwinModels.probes(T,origin.set(p.x,p.y,p.z),attitude,wingMounts);
+            return {seq,ms:seq*50,lon:p.x,lat:p.y,alt:p.z,wingMounts,
+                ...field.sample(probes,entries,t),fix:3,yaw:-p.yaw/rad,
+                pitch:-.05/rad,roll:p.roll/rad,source:'DEMO'};
+        }
+        return {read,pose,duration:route.at(-1).distance/plan.speed};
+    }
+    // One magnetic source only, including the differential channel's Earth gradient.
+    // Yield between small batches. A long route is bounded and marked approximate.
+    function* response(T,plan,entry){
+        const route=global.MagTwinPlan.route(plan);
+        if(route.length<2)return null;
+        const {read,duration}=sampler(T,plan,route);
+        const last=Math.floor(duration*20+1e-8), end=Math.min(last,12000);
+        const values=[[],[],[]], sources=[entry];
+        for(let i=0;i<=end;i++){
+            const q=read(Math.round(i*last/Math.max(1,end)),sources);
+            values[0].push(q.aResidual);
+            values[1].push(q.bResidual);
+            values[2].push(q.a-q.b);
+            if(i%128===127)yield;
+        }
+        return {values,approximate:end<last};
+    }
+    let serial=0;
+    function create(THREE, scene, release, ocean, plan=global.MagTwinPlan.load(), bridge=false, autoSave=false) {
         const root = new THREE.Group();
         root.name = 'Marine_DEMO';
-        let uav, survey;
+        let uav, survey, token=0, ended=false, finishRun=null;
+        const notify=(action,payload='')=>{
+            if(bridge)console.info('MAGTWIN_SIM:'+token+':'+action+':'+payload);
+        };
         function dispose() {
+            if(autoSave && !ended)finishRun?.();
+            if(token)notify('discard');
             if (survey) survey.dispose();
             if (uav) uav.dispose();
             release(root);
         }
         try {
-            const ship = global.MagTwinModels.createDemoMesh(THREE, 'S');
-            root.add(ship);
-            // An unclassified demo point has no model, magnetic moment or measured depth.
-            const target = new THREE.Group();
-            target.name='DemoAnomaly';
-            root.add(target);
-            uav = global.MagTwinModels.createVehicle(THREE);
+            const route=global.MagTwinPlan.route(plan);
+            if(route.length<2)throw Error('航线至少需要两个不同的位置');
+            const {coordinates,local}=global.MagTwinPlan.frame(plan);
+            const {read,pose:sample,duration}=sampler(THREE,plan,route);
+            const path=new THREE.Line(new THREE.BufferGeometry().setFromPoints(route),
+                new THREE.LineDashedMaterial({color:0x92e8ff,dashSize:2,gapSize:1,transparent:true,opacity:.65}));
+            path.name='SimulationRoute';
+            path.computeLineDistances();
+            root.add(path);
+            const targets=plan.targets.map(entry=>{
+                const pin=new THREE.Group();
+                pin.name='DemoAnomaly';
+                pin.userData.label=global.MagTwinPlan.label(entry.id);
+                pin.userData.entry=entry;
+                root.add(pin);
+                return pin;
+            });
+            const target=targets.find(t=>t.userData.entry.id===plan.focusId)||targets[0];
+            const wing=plan.airframe==='Q3000';
+            uav=(wing?global.QuadPlane3000:global.MagTwinModels).createVehicle(THREE);
+            uav.root.userData.airframe=plan.airframe;
+            if(wing)uav.setFlightState(4); // Synthetic fixed-wing cruise, no Vehicle attached.
             root.add(uav.root);
             survey = global.MagTwinSurvey.create(THREE, root, (x, y, z) => ({ x, y, z }), () => ocean.surfaceZ, true);
             scene.add(root);
             let elapsed = 0, count = 0;
-            const settings = {draft:2.15,speed:.12,heading:110*rad,
-                shipLon:120.40030,shipLat:35.79982,targetLon:120.399867,targetLat:35.799928};
-            let dx=0,dy=0;
-            const trail = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
-                new THREE.Vector3(),new THREE.Vector3()
-            ]), new THREE.LineBasicMaterial({color:0xb8e4e5,transparent:true,opacity:.62}));
-            trail.frustumCulled=false;
-            root.add(trail);
+            const batch=[];
+            function flush(){
+                if(!batch.length)return;
+                notify('rows',JSON.stringify(batch));
+                batch.length=0;
+            }
+            function begin(){
+                elapsed=count=batch.length=0;
+                ended=false;
+                token=++serial;
+                notify('begin');
+                step(0);
+            }
+            function finish(){
+                if(ended)return;
+                ended=true;
+                flush();
+                survey.tick(elapsed*1000,true);
+                notify(autoSave?'record':'finish',count);
+            }
+            function editTarget(pin,selection){
+                if(!targets.includes(pin))return;
+                if(autoSave && !ended)finish();
+                pin.userData.entry.selection=selection;
+                // Never paint the previous source configuration into the new survey.
+                survey.reset();
+                begin();
+            }
             function step(dt) {
-                elapsed += dt;
-                if (elapsed > duration) {
-                    elapsed = count = dx = dy = 0;
-                    survey.reset();
-                }
-                while (count * 0.18 <= elapsed) {
-                    const p = sample(count * 0.18);
-                    survey.append([{ seq: count, ms: count * 180, lon: p.x, lat: p.y, alt: p.z,
-                        a: 50000 + p.field, b: 49500, vector: false, fix: 3, yaw: -p.yaw*180/Math.PI, pitch:-.05*180/Math.PI, roll:p.roll*180/Math.PI, source: "DEMO" }]);
-                    ++count;
+                if(ended)return elapsed*1000;
+                elapsed=Math.min(duration,elapsed+dt);
+                while(count<=Math.floor(elapsed*20+1e-8)){
+                    const p=read(count++);
+                    survey.append([p]);
+                    if(bridge){
+                        const ll=coordinates({x:p.lon,y:p.lat});
+                        batch.push([p.seq,ll.lon,ll.lat,p.alt,...p.axes,p.roll,p.pitch,p.yaw]);
+                        if(batch.length===20)flush();
+                    }
                 }
                 const pose = sample(elapsed);
                 uav.root.position.set(pose.x, pose.y, pose.z);
                 uav.root.rotation.set(-0.05, pose.roll, pose.yaw, 'ZXY');
                 uav.tick(dt, true, true);
-                const a = Math.PI/2-settings.heading;
-                const sx=(settings.shipLon-120.4)*east, sy=(settings.shipLat-35.8)*north;
-                dx+=dt*settings.speed*Math.cos(a);
-                dy+=dt*settings.speed*Math.sin(a);
-                const x=sx+dx, y=sy+dy;
-                const h=ocean.waveAt(x,y);
-                ship.position.set(x,y,h-settings.draft);
-                const slope=angle=>(ocean.waveAt(x+3*Math.cos(angle),y+3*Math.sin(angle))-
-                    ocean.waveAt(x-3*Math.cos(angle),y-3*Math.sin(angle)))/6;
-                ship.rotation.set(slope(a+Math.PI/2),-slope(a),a,'ZXY');
-                trail.geometry.attributes.position.setXYZ(0,sx,sy,.1);
-                trail.geometry.attributes.position.setXYZ(1,x,y,h+.1);
-                trail.geometry.attributes.position.needsUpdate=true;
-                target.position.set((settings.targetLon-120.4)*east,(settings.targetLat-35.8)*north,.12);
+                for(const pin of targets){
+                    const p=global.MagTwinField.sourcePosition(pin.userData.entry,elapsed);
+                    pin.userData.source=p;
+                    pin.position.set(p.x,p.y,.12);
+                }
+                if(elapsed>=duration)finish();
                 return elapsed*1000;
             }
-            step(0);
-            return { ship, target, trail, settings, coordinates, aircraft: uav.root, survey, step, dispose,
+            begin();
+            finishRun=finish;
+            return { targets, target, editTarget, path, route, plan, coordinates, aircraft: uav.root, survey, step, dispose,
+                finish, autoSave, get ended(){return ended;}, get token(){return token;},
+                project(lon,lat,z){const [x,y]=local(lon,lat);return {x,y,z};},
                 get time() { return elapsed*1000; } };
         } catch (error) {
             dispose();
             throw error;
         }
     }
-    global.MagTwinMarine = Object.freeze({ create });
+    global.MagTwinMarine = Object.freeze({ create, sampler, response });
 })(window);

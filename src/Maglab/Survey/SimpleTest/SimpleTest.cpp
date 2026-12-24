@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <cmath>
 #include <QHostAddress>
+#include <QCoreApplication>
 #include <QUdpSocket>
 #include "DataRecorder.h"
 #include "Common/MagLabPaths.h"
@@ -13,6 +14,13 @@
 
 SimpleTest::SimpleTest()
 {
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyPathChanged, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        if (_recordingFile == oldPath) {
+            _recordingFile = newPath;
+            emit recordingFileChanged();
+        }
+    });
     client = new QUdpSocket(this);
     _tcp = new QTcpSocket(this);
     _tcpServer = new QTcpServer(this);
@@ -299,75 +307,7 @@ void SimpleTest::_updateStatistics()
 
 QVariantMap SimpleTest::surveyFileSeries(const QString& path, int columnIndex, bool removeMean)
 {
-    QVariantMap out;
-    out[QStringLiteral("ok")] = false;
-    out[QStringLiteral("headers")] = QVariantList();
-    out[QStringLiteral("time")] = QVariantList();
-    out[QStringLiteral("values")] = QVariantList();
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        out[QStringLiteral("error")] = tr("无法读取数据文件：%1").arg(path);
-        return out;
-    }
-    QTextStream stream(&file);
-    const QString headerLine = stream.readLine().trimmed();
-    if (headerLine.isEmpty()) {
-        out[QStringLiteral("error")] = tr("数据文件为空");
-        return out;
-    }
-    QString cleaned = headerLine;
-    if (cleaned.startsWith(QChar(0xFEFF))) cleaned.remove(0, 1);
-    const QRegularExpression separator(QStringLiteral("[,;\t]"));
-    QStringList headers = cleaned.split(separator, Qt::KeepEmptyParts);
-    for (QString& header : headers) header = header.trimmed();
-    if (columnIndex < 0 || columnIndex >= headers.size()) {
-        out[QStringLiteral("error")] = tr("数据列索引无效");
-        out[QStringLiteral("headers")] = headers;
-        return out;
-    }
-    QVariantList times;
-    QList<double> values;
-    while (!stream.atEnd()) {
-        const QString line = stream.readLine().trimmed();
-        if (line.isEmpty()) continue;
-        const QStringList fields = line.split(separator, Qt::KeepEmptyParts);
-        if (fields.size() <= columnIndex) continue;
-        bool ok = false;
-        const double value = fields.at(columnIndex).trimmed().toDouble(&ok);
-        if (!ok || !std::isfinite(value)) continue;
-        times.append(fields.at(0).trimmed());
-        values.append(value);
-    }
-    if (values.size() < 2) {
-        out[QStringLiteral("headers")] = headers;
-        out[QStringLiteral("error")] = tr("数据点不足，无法绘图");
-        return out;
-    }
-    double mean = 0.0;
-    for (double value : values) mean += value;
-    mean /= values.size();
-    if (removeMean) {
-        for (double& value : values) value -= mean;
-    }
-    // Bound the QML payload; the history plot only needs a few thousand points.
-    const int stride = qMax(1, (values.size() + 1999) / 2000);
-    QVariantList sampledTimes;
-    QVariantList sampledValues;
-    for (int i = 0; i < values.size(); i += stride) {
-        sampledTimes.append(times.at(i));
-        sampledValues.append(values.at(i));
-    }
-    if ((values.size() - 1) % stride != 0) {
-        sampledTimes.append(times.last());
-        sampledValues.append(values.last());
-    }
-    out[QStringLiteral("ok")] = true;
-    out[QStringLiteral("headers")] = headers;
-    out[QStringLiteral("time")] = sampledTimes;
-    out[QStringLiteral("values")] = sampledValues;
-    out[QStringLiteral("mean")] = mean;
-    out[QStringLiteral("count")] = values.size();
-    return out;
+    return MagLabFileQuery::readHistory(path, columnIndex, removeMean);
 }
 
 void SimpleTest::_maybeAutoSave()
@@ -388,9 +328,8 @@ QString SimpleTest::dataDirectory() const
 
 SimpleTest::~SimpleTest()
 {
-    if (_saveFlag) {
-        saveStop();
-    }
+    // Shutdown still drains the queue but must not open a naming prompt.
+    if (_saveFlag) DataRecorder::instance()->stopRecord();
     _closeTransport();
 }
 
@@ -905,12 +844,22 @@ void SimpleTest::_appendVectorSample(const VectorFrameParser::Frame& frame)
 
 void SimpleTest::saveStop()
 {
-    DataRecorder::instance()->stopRecord();
+    if (!_saveFlag) return;
+    const QString completedFile = _recordingFile;
+    const QString completedPrefix = _recordingPrefix;
+    const bool saved = DataRecorder::instance()->stopRecord();
+    MagLabPaths::instance()->setSurveyFilesInUse(this, {});
     _recordingTimer.stop();
     _saveFlag = false;
     _recordingStartMs = 0;
     emit saveFlagChanged();
     emit recordingElapsedChanged();
+    if (!saved) {
+        _errorString = tr("航磁记录写入失败，请检查存储空间");
+        emit errorStringChanged();
+    } else if (!_saveFlag && completedFile == _recordingFile && !QCoreApplication::closingDown()) {
+        emit MagLabPaths::instance()->surveySaved(completedFile, completedPrefix);
+    }
     // A settings change made while recording was rejected; apply it once the
     // recorder has safely stopped instead of leaving the old transport active.
     if (_mode != MagSurveySettings::instance()->mode() ||
@@ -936,7 +885,7 @@ QString SimpleTest::recordingDirectory() const
 void SimpleTest::saveStart()
 {
     // 异步写盘：启动 DataRecorder 工作线程，写入表头；后续数据由 save_data 推入队列。
-    // 文件名由 DataRecorder 按时间戳生成，不再手动拼接 + Append，避免同秒重复写表头。
+    // Reserve before opening so photos and the 3D view see the final path from the first sample.
     if (_saveFlag) {
         return;
     }
@@ -953,7 +902,16 @@ void SimpleTest::saveStart()
         emit errorStringChanged();
         return;
     }
-    DataRecorder::instance()->startRecord(directory, task);
+    const auto* settings = MagSurveySettings::instance();
+    QString recordingName;
+    if (settings->autoNumberTasks()) {
+        recordingName = MagLabPaths::instance()->reserveSurveyStem(settings->taskPrefix());
+        if (recordingName.isEmpty()) {
+            _errorString = tr("任务编号不可用，已按时间命名");
+            emit errorStringChanged();
+        }
+    }
+    DataRecorder::instance()->startRecord(directory, task, recordingName);
     if (!DataRecorder::instance()->isRecording()) {
         _errorString = tr("Unable to start the survey recorder.");
         emit errorStringChanged();
@@ -969,9 +927,13 @@ void SimpleTest::saveStart()
     // connection's auto-start, so a later stop stays stopped.
     _autoSaveTriggered = true;
     _recordingFile = DataRecorder::instance()->filePath();
+    _recordingPrefix = settings->autoNumberTasks() ? settings->taskPrefix() : QString();
+    MagLabPaths::instance()->setSurveyFilesInUse(this, {_recordingFile});
     _saveFlag = true;
     _recordingStartMs = QDateTime::currentMSecsSinceEpoch();
     _recordingTimer.start();
+    emit recordingFileChanged();
+    emit MagLabPaths::instance()->surveyRecordingStarted();
     emit errorStringChanged();
     emit saveFlagChanged();
     emit recordingElapsedChanged();

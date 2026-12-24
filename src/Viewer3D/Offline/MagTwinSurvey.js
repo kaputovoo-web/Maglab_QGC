@@ -387,7 +387,8 @@
         }
         function locate(p) {
             const point=project(p.lon,p.lat,p.alt);
-            if(point && Number.isFinite(p.relative))point.z=p.relative;
+            // Keep the aligned vehicle and standalone sensor in the same AMSL frame.
+            if(point && Number.isFinite(p.vehiclePosition?.z))point.z=p.vehiclePosition.z;
             if(point && [point.x,point.y,point.z].every(Number.isFinite)) {
                 p.x=point.x; p.y=point.y; p.z=point.z;
                 // No surveyed sensor offsets are available for the Q3000.
@@ -399,9 +400,9 @@
                     const rad=Math.PI/180;
                     const rotation=new THREE.Quaternion().setFromEuler(new THREE.Euler(p.pitch*rad,p.roll*rad,-p.yaw*rad,'ZXY'));
                     const pos=new THREE.Vector3(p.x,p.y,p.z);
-                    p.probes=global.MagTwinModels.probes(THREE,pos,rotation);
+                    p.probes=global.MagTwinModels.probes(THREE,pos,rotation,simulated?p.wingMounts:null);
                     // D is attached to the midpoint, B1 and B2 to individual housings.
-                    const mid=['a','ax','ay','az'].includes(options.channel)?p.probes[0]:options.channel[0]==='b'?p.probes[1]:
+                    const mid=['a','ax','ay','az','aResidual'].includes(options.channel)?p.probes[0]:options.channel[0]==='b'?p.probes[1]:
                         p.probes[0].clone().lerp(p.probes[1],.5);
                     p.x=mid.x; p.y=mid.y; p.z=mid.z;
                 }
@@ -451,6 +452,8 @@
         }
         function selectSystem(vector,frame) {
             channels=vector?vectorChannels:scalarChannels;
+            if(simulated && Number.isFinite(frame?.aResidual) && Number.isFinite(frame?.bResidual))
+                channels={...channels,aResidual:'T₁−IGRF',bResidual:'T₂−IGRF'};
             if(Number.isFinite(frame?.amc))channels={...channels,amc:'AMC'};
             if(Number.isFinite(frame?.itl))channels={...channels,itl:'ITL-ACNN'};
             if(!Object.hasOwn(channels,options.channel))options.channel='d';
@@ -643,8 +646,8 @@
             }
             profileDirty=false;
         }
-        function tick(ms) {
-            const drawMap=ms<lastDraw || ms-lastDraw>=200;
+        function tick(ms,force=false) {
+            const drawMap=force || ms<lastDraw || ms-lastDraw>=200;
             if(!drawMap && ms>=lastProfile && ms-lastProfile<30)return false;
             lastProfile=ms;
             const start=from;

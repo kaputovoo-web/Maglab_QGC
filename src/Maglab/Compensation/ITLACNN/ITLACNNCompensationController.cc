@@ -1,5 +1,7 @@
 #include "ITLACNNCompensationController.h"
 
+#include "../CompensationData.h"
+
 #ifdef MAGLAB_MODULES_ENABLED
 #include "Common/MagLabPaths.h"
 #endif
@@ -34,7 +36,6 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr int kDesignColumns = 16;
 constexpr int kFeatureCount = 8;
 constexpr int kSavgolWindow = 11;
-constexpr double kFeatureDt = 1.0 / 20.0;
 
 struct Biquad
 {
@@ -88,7 +89,7 @@ std::vector<double> butterworthFiltfilt(const std::vector<double>& input, double
         centered[i] = input[i] - offset;
 
     const std::array<double, 2> qValues{0.541196100146197, 1.306562964876377};
-    constexpr int pad = 15;
+    const int pad = std::min(15, int(input.size()) - 1);
     std::vector<double> padded;
     padded.reserve(centered.size() + 2 * pad);
     for (int i = pad; i > 0; --i)
@@ -199,34 +200,18 @@ bool savgolFilter(const std::vector<double>& input, std::vector<double>& output,
         return false;
     }
 
-    std::array<double, 4> coeff{};
-    {
-        std::array<std::array<double, 4>, 4> matrix{};
-        // The smoothing coefficient at the centre is e0^T (A^T A)^-1 A^T.
-        // Solve (A^T A) q = e0 once, then evaluate q at each window offset.
-        std::array<double, 4> rhs{1.0, 0.0, 0.0, 0.0};
-        constexpr int half = kSavgolWindow / 2;
-        for (int k = 0; k < kSavgolWindow; ++k) {
-            const double x = k - half;
-            std::array<double, 4> powers{1.0, x, x * x, x * x * x};
-            for (int r = 0; r < 4; ++r) {
-                for (int c = 0; c < 4; ++c)
-                    matrix[r][c] += powers[r] * powers[c];
-            }
-        }
-        if (!solveSmallSystem(matrix, rhs, coeff)) {
-            error = QObject::tr("Savitzky-Golay 系数求解失败");
-            return false;
-        }
-    }
-
+    // Centre weights for the 11-point cubic least-squares fit. The four
+    // polynomial coefficients are not the eleven convolution weights.
+    constexpr std::array<double, kSavgolWindow> weights{
+        -36, 9, 44, 69, 84, 89, 84, 69, 44, 9, -36
+    };
     output.assign(input.size(), 0.0);
     constexpr int half = kSavgolWindow / 2;
     for (int i = half; i < n - half; ++i) {
         double value = 0.0;
         for (int k = 0; k < kSavgolWindow; ++k)
-            value += coeff[size_t(k)] * input[size_t(i - half + k)];
-        output[size_t(i)] = value;
+            value += weights[size_t(k)] * input[size_t(i - half + k)];
+        output[size_t(i)] = value / 429.0;
     }
 
     const std::array<double, 4> first = polynomialFit(input, 0, kSavgolWindow);
@@ -239,9 +224,9 @@ bool savgolFilter(const std::vector<double>& input, std::vector<double>& output,
     return true;
 }
 
-std::vector<double> savgolGradient(const std::vector<double>& input, QString& error)
+std::vector<double> savgolGradient(const std::vector<double>& input, double dt, QString& error)
 {
-    std::vector<double> g = gradient(input, kFeatureDt);
+    std::vector<double> g = gradient(input, dt);
     std::vector<double> filtered;
     if (!savgolFilter(g, filtered, error))
         return {};
@@ -266,6 +251,7 @@ struct VectorDataset
     QStringList headers;
     std::vector<double> fx, fy, fz, lon, lat, height;
     std::vector<QString> rows;
+    qsizetype inputRows = 0;
 };
 
 bool readVectorDataset(const QString& path, VectorDataset& data, QString& error)
@@ -295,7 +281,9 @@ bool readVectorDataset(const QString& path, VectorDataset& data, QString& error)
     const int maxColumn = std::max({fxColumn, fyColumn, fzColumn, heightColumn, 2});
     while (!stream.atEnd()) {
         const QString line = stream.readLine();
-        const QStringList fields = line.split(QLatin1Char(','));
+        if (line.trimmed().isEmpty()) continue;
+        ++data.inputRows;
+        const auto fields = CompensationData::readRow(line, data.headers.size());
         if (fields.size() <= maxColumn)
             continue;
         bool okLon = false, okLat = false, ok = false;
@@ -303,15 +291,10 @@ bool readVectorDataset(const QString& path, VectorDataset& data, QString& error)
         const double latValue = fields.at(2).trimmed().toDouble(&okLat);
         if (!okLon || !okLat || !std::isfinite(lonValue) || !std::isfinite(latValue))
             continue;
-        const double fx = fields.at(fxColumn).trimmed().toDouble(&ok);
-        if (!ok || !std::isfinite(fx))
-            continue;
-        const double fy = fields.at(fyColumn).trimmed().toDouble(&ok);
-        if (!ok || !std::isfinite(fy))
-            continue;
-        const double fz = fields.at(fzColumn).trimmed().toDouble(&ok);
-        if (!ok || !std::isfinite(fz))
-            continue;
+        double fx, fy, fz;
+        if (!CompensationData::number(fields.at(fxColumn), fx)
+            || !CompensationData::number(fields.at(fyColumn), fy)
+            || !CompensationData::number(fields.at(fzColumn), fz)) continue;
         double height = 0.0;
         if (heightColumn >= 0) {
             height = fields.at(heightColumn).trimmed().toDouble(&ok);
@@ -324,7 +307,7 @@ bool readVectorDataset(const QString& path, VectorDataset& data, QString& error)
         data.lon.push_back(lonValue);
         data.lat.push_back(latValue);
         data.height.push_back(height);
-        data.rows.push_back(line);
+        data.rows.push_back(fields.join(QLatin1Char(',')));
     }
     if (data.fx.size() < size_t(kSavgolWindow + 2)) {
         error = QObject::tr("有效矢量数据点不足（至少 %1 点）：%2")
@@ -339,7 +322,7 @@ struct Kinematics
     std::vector<double> fx, fy, fz, ft, u, v, w, du, dv, dw, rot;
 };
 
-bool buildKinematics(const VectorDataset& data, Kinematics& k, QString& error)
+bool buildKinematics(const VectorDataset& data, Kinematics& k, double dt, QString& error)
 {
     const size_t n = data.fx.size();
     k.fx = data.fx;
@@ -357,13 +340,13 @@ bool buildKinematics(const VectorDataset& data, Kinematics& k, QString& error)
         k.v[i] = data.fy[i] / safe;
         k.w[i] = data.fz[i] / safe;
     }
-    k.du = savgolGradient(k.u, error);
+    k.du = savgolGradient(k.u, dt, error);
     if (k.du.empty())
         return false;
-    k.dv = savgolGradient(k.v, error);
+    k.dv = savgolGradient(k.v, dt, error);
     if (k.dv.empty())
         return false;
-    k.dw = savgolGradient(k.w, error);
+    k.dw = savgolGradient(k.w, dt, error);
     if (k.dw.empty())
         return false;
     k.rot.resize(n);
@@ -552,8 +535,9 @@ bool ridgeGcv(const std::vector<std::array<double, kDesignColumns>>& design,
             return false;
         }
         coefficients = vectorFromTensor(bestP);
-        if (coefficients.size() != size_t(kDesignColumns)) {
-            error = QObject::tr("ITL 系数维度异常");
+        if (coefficients.size() != size_t(kDesignColumns)
+            || !std::all_of(coefficients.begin(), coefficients.end(), [](double x) { return std::isfinite(x); })) {
+            error = QObject::tr("ITL 系数无效");
             return false;
         }
         return true;
@@ -676,6 +660,10 @@ bool trainAcnn(const std::vector<std::array<double, kFeatureCount>>& features,
                 optimizer.zero_grad();
                 const torch::Tensor prediction = model->forward(xb);
                 const torch::Tensor loss = torch::mse_loss(prediction, yb);
+                if (!std::isfinite(loss.item<float>())) {
+                    error = QObject::tr("ITL-ACNN 训练出现非有限值，请检查输入与学习率");
+                    return false;
+                }
                 loss.backward();
                 torch::nn::utils::clip_grad_norm_(model->parameters(), gradClip);
                 optimizer.step();
@@ -713,7 +701,23 @@ bool predictAcnn(ACNN& model, const std::vector<std::array<double, kFeatureCount
 
 }  // namespace
 
-ITLACNNCompensationController::ITLACNNCompensationController(QObject* parent) : QObject(parent) {}
+ITLACNNCompensationController::ITLACNNCompensationController(QObject* parent) : QObject(parent)
+{
+#ifdef MAGLAB_MODULES_ENABLED
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyPathChanged, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        if (_trainingPath == oldPath) setTrainingPath(newPath);
+        if (_targetPath == oldPath) setTargetPath(newPath);
+        if (_outputPath == oldPath) {
+            _outputPath = newPath;
+            emit outputPathChanged();
+        }
+    });
+    connect(this, &ITLACNNCompensationController::busyChanged, this, [this]() {
+        MagLabPaths::instance()->setSurveyFilesInUse(this, _busy ? QStringList{_trainingPath, _targetPath} : QStringList{});
+    });
+#endif
+}
 
 bool ITLACNNCompensationController::libtorchAvailable() const
 {
@@ -813,7 +817,12 @@ void ITLACNNCompensationController::_setError(const QString& message)
 
 void ITLACNNCompensationController::run()
 {
+    if (_busy) return;
     _setError({});
+    if (!_outputPath.isEmpty()) {
+        _outputPath.clear();
+        emit outputPathChanged();
+    }
     _metrics.clear();
     _timeSeries.clear();
     _rawSeries.clear();
@@ -858,8 +867,8 @@ void ITLACNNCompensationController::_runItlAcnn()
 
     Kinematics trainingKinematics;
     Kinematics targetKinematics;
-    if (!buildKinematics(trainingData, trainingKinematics, error) ||
-        !buildKinematics(targetData, targetKinematics, error)) {
+    if (!buildKinematics(trainingData, trainingKinematics, 1.0 / _sampleRate, error) ||
+        !buildKinematics(targetData, targetKinematics, 1.0 / _sampleRate, error)) {
         _busy = false;
         emit busyChanged();
         _setError(error);
@@ -943,25 +952,13 @@ void ITLACNNCompensationController::_runItlAcnn()
     const double rawRmse = std::sqrt(rawSquared / std::max<size_t>(1, corrected.size()));
     const double correctedRmse = std::sqrt(correctedSquared / std::max<size_t>(1, corrected.size()));
 
-    _metrics[QStringLiteral("algorithm")] = QStringLiteral("ITL-ACNN");
-    _metrics[QStringLiteral("trainingSamples")] = int(trainingData.fx.size());
-    _metrics[QStringLiteral("targetSamples")] = int(targetData.fx.size());
-    _metrics[QStringLiteral("rawRmse")] = rawRmse;
-    _metrics[QStringLiteral("correctedRmse")] = correctedRmse;
-    _metrics[QStringLiteral("improvement")] =
-        rawRmse > 1e-12 ? (1.0 - correctedRmse / rawRmse) * 100.0 : 0.0;
-    _metrics[QStringLiteral("rawMean")] = rawMean;
-    _metrics[QStringLiteral("correctedMean")] = correctedMean;
-    emit metricsChanged();
-
-    const int stride = std::max(1, int(corrected.size() / 2048));
-    for (size_t i = 0; i < corrected.size(); i += size_t(stride)) {
-        _timeSeries.append(targetData.rows[i].section(QLatin1Char(','), 0, 0).trimmed());
-        appendSample(_rawSeries, targetKinematics.ft[i]);
-        appendSample(_correctedSeries, corrected[i]);
+    if (!std::isfinite(rawRmse) || !std::isfinite(correctedRmse)) {
+        _setError(tr("ITL-ACNN 补偿结果无效，请检查数据与参数"));
+        _busy = false;
+        emit busyChanged();
+        emit finished(false);
+        return;
     }
-    _sampleCount = int(corrected.size());
-    emit seriesChanged();
 
 #ifdef MAGLAB_MODULES_ENABLED
     const QString output = MagLabPaths::instance()->compensationFile(targetPath, 1);
@@ -980,17 +977,10 @@ void ITLACNNCompensationController::_runItlAcnn()
     }
     QTextStream writer(&out);
     writer << targetData.headerLine << QStringLiteral(",ITLACNN(nT)\n");
-    const int headerColumns = targetData.headerLine.split(QLatin1Char(',')).size();
     for (size_t i = 0; i < targetData.rows.size(); ++i) {
-        QStringList fields = targetData.rows[i].split(QLatin1Char(','));
-        // Some recorder rows omit trailing CRC/empty columns. Pad to the
-        // header width first, otherwise the appended value lands in the
-        // wrong column and the ITLACNN header column looks empty.
-        while (fields.size() < headerColumns)
-            fields.append(QString());
-        writer << fields.join(QLatin1Char(',')) << QLatin1Char(',')
-               << QString::number(corrected[i], 'f', 6) << QLatin1Char('\n');
+        writer << targetData.rows[i] << QLatin1Char(',') << QString::number(corrected[i], 'f', 6) << QLatin1Char('\n');
     }
+    writer.flush();
     if (writer.status() != QTextStream::Ok || !out.commit()) {
         _busy = false;
         emit busyChanged();
@@ -998,6 +988,27 @@ void ITLACNNCompensationController::_runItlAcnn()
         emit finished(false);
         return;
     }
+    _metrics[QStringLiteral("algorithm")] = QStringLiteral("ITL-ACNN");
+    _metrics[QStringLiteral("trainingSamples")] = int(trainingData.fx.size());
+    _metrics[QStringLiteral("targetSamples")] = int(targetData.fx.size());
+    _metrics[QStringLiteral("skippedRows")] = targetData.inputRows - qsizetype(targetData.rows.size());
+    _metrics[QStringLiteral("rawRmse")] = rawRmse;
+    _metrics[QStringLiteral("correctedRmse")] = correctedRmse;
+    _metrics[QStringLiteral("improvement")] =
+        rawRmse > 1e-12 ? (1.0 - correctedRmse / rawRmse) * 100.0 : 0.0;
+    _metrics[QStringLiteral("rawMean")] = rawMean;
+    _metrics[QStringLiteral("correctedMean")] = correctedMean;
+    emit metricsChanged();
+
+    const int stride = std::max(1, int(corrected.size() / 2048));
+    for (size_t i = 0; i < corrected.size(); i += size_t(stride)) {
+        _timeSeries.append(targetData.rows[i].section(QLatin1Char(','), 0, 0).trimmed());
+        appendSample(_rawSeries, targetKinematics.ft[i]);
+        appendSample(_correctedSeries, corrected[i]);
+    }
+    _sampleCount = int(corrected.size());
+    emit seriesChanged();
+
     _outputPath = output;
     emit outputPathChanged();
     _busy = false;

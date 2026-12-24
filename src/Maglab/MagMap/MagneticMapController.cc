@@ -218,6 +218,13 @@ QRgb jetColor(double normalized)
 MagneticMapController::MagneticMapController(QObject* parent)
     : QObject(parent)
 {
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyPathChanged, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        if (_sourceFile == oldPath) {
+            _sourceFile = newPath;
+            emit mapChanged();
+        }
+    });
     QDir().mkpath(defaultFolder());
     _watcher = new QFutureWatcher<MagneticMapResult>(this);
     connect(_watcher, &QFutureWatcher<MagneticMapResult>::finished,
@@ -566,6 +573,7 @@ bool MagneticMapController::loadFile(const QString& filePath, int resolution)
     const auto cancel = _cancel;
     const QString localPath = filePath.startsWith(QStringLiteral("file:"))
             ? QUrl(filePath).toLocalFile() : filePath;
+    MagLabPaths::instance()->setSurveyFilesInUse(this, {localPath});
     const QString selectedMode = _dataMode;
     const bool removeMean = _removeMean;
     if (_watcher) {
@@ -581,6 +589,7 @@ void MagneticMapController::_onLoadFinished()
     if (!_watcher) {
         return;
     }
+    MagLabPaths::instance()->setSurveyFilesInUse(this, {});
     const MagneticMapResult result = _watcher->result();
     if (_cancel && _cancel->load()) {
         _setBusy(false);

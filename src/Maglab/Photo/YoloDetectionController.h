@@ -30,6 +30,7 @@ class YoloDetectionController : public QObject
     Q_PROPERTY(double mapMinLat READ mapMinLat WRITE setMapMinLat NOTIFY mapBoundsChanged)
     Q_PROPERTY(double mapMaxLat READ mapMaxLat WRITE setMapMaxLat NOTIFY mapBoundsChanged)
     Q_PROPERTY(double confidence READ confidence WRITE setConfidence NOTIFY settingsChanged)
+    Q_PROPERTY(int displayLimit READ displayLimit WRITE setDisplayLimit NOTIFY settingsChanged)
     Q_PROPERTY(double iouThreshold READ iouThreshold WRITE setIouThreshold NOTIFY settingsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
@@ -48,6 +49,7 @@ public:
     double mapMinLat() const { return _mapMinLat; }
     double mapMaxLat() const { return _mapMaxLat; }
     double confidence() const { return _confidence; }
+    int displayLimit() const { return _displayLimit; }
     double iouThreshold() const { return _iouThreshold; }
     bool busy() const { return _busy; }
     QString errorString() const { return _errorString; }
@@ -62,6 +64,7 @@ public:
     void setMapMinLat(double value);
     void setMapMaxLat(double value);
     void setConfidence(double value);
+    void setDisplayLimit(int value);
     void setIouThreshold(double value);
 
     Q_INVOKABLE QString suggestedModelPath() const;
@@ -85,6 +88,7 @@ private slots:
     void _onFinished();
 
 private:
+    void _filterDetections();
     void _run(bool recording);
     void _setError(const QString& message);
 
@@ -97,7 +101,10 @@ private:
     double _mapMaxLat = std::numeric_limits<double>::quiet_NaN();
     double _confidence = 0.50;
     double _iouThreshold = 0.20;
+    int _displayLimit = 0;
+    bool _discardPending = false;
     bool _busy = false;
+    QVariantList _candidates;
     QString _errorString;
     QVariantList _detections;
     QFutureWatcher<YoloDetectionResult>* _watcher = nullptr;

@@ -22,7 +22,9 @@ Item {
     property bool active: false
     property var planController: null
     property var magneticPoints: []
-    property bool followVehicle: false
+    // Camera state from the page is an acknowledgement, never another command.
+    readonly property bool followVehicle: _cameraTracking
+    property bool _cameraTracking: false
     property real vehicleAgl: NaN
     property real metersPerPixel: NaN
     signal coordinateClicked(real lon, real lat)
@@ -101,17 +103,134 @@ Item {
     Connections {
         target: MagTwinSession
         function onEvidenceChanged() {
-            root._pushEvidence()
+            root._pushEvidence(true)
             root._pushDetection()
         }
     }
-    function _pushEvidence() {
+    // Only a native user selection grants access to a file. The page receives
+    // an opaque serial, never a host path supplied by a console message.
+    property int _fileSerial: 0
+    property string _pickedFile: ""
+    property int _replayToken: 0
+    property string _replayPath: ""
+    property var _replayPoints: null
+    property string _replayError: ""
+    QGCFileDialog {
+        id: recordingPicker
+        property var pendingRequest: null
+        title: qsTr("导入航磁记录")
+        folder: MagLabPaths.surveyDir()
+        nameFilters: [qsTr("航磁记录 (*.csv *.txt)")]
+        onRejected: {
+            if (pendingRequest) pendingRequest.dialogReject()
+            pendingRequest = null
+        }
+        onAcceptedForLoad: file => {
+            if (!pendingRequest) return
+            const request = pendingRequest
+            pendingRequest = null
+            if (!root._ready || !webLoader.item || !/\.(txt|csv)$/i.test(file)) {
+                request.dialogReject()
+                return
+            }
+            root._pickedFile = file
+            const token = ++root._fileSerial
+            webLoader.item.runJavaScript("window.maglabOffline.stageReplay(" + token + ")", function() {
+                if (!request) return
+                if (root && root._ready && token === root._fileSerial) request.dialogAccept([file])
+                else request.dialogReject()
+            })
+        }
+    }
+    function _selectReplay(token) {
+        if (token && (token !== _fileSerial || !_pickedFile)) return
+        _replayToken = token
+        _replayPath = token ? _pickedFile : ""
+        _replayPoints = null
+        _replayError = ""
+        _pushEvidence()
+        _pushDetection()
+    }
+    SimulationRecorder { id: simRecorder }
+    property int _simToken: 0
+    property string _simFile: ""
+    property bool _simSaved: false
+    property bool _simTrashed: false
+    property string _simSaveError: ""
+    property var _simPoints: null
+    property string _simError: ""
+
+    function _clearSimulation() {
+        simRecorder.discard()
+        _simToken = 0
+        _simFile = ""
+        _simSaved = false
+        _simTrashed = false
+        _simSaveError = ""
+        _simPoints = null
+        _simError = ""
+    }
+    function _saveSimulation() {
+        if (!_simFile || _simSaved || (detector.busy && detector.runToken === -_simToken)) return
+        const path = simRecorder.save()
+        _simSaveError = path ? "" : qsTr("无法保存仿真，请检查存储目录后重试")
+        if (path) {
+            _simFile = path
+            _simSaved = true
+            _pushEvidence()
+        }
+    }
+    function _simulationEvent(token, action, value) {
+        if (action === "begin") {
+            _clearSimulation()
+            _simToken = token
+            if (!simRecorder.begin()) _simSaveError = qsTr("无法创建仿真记录")
+            _pushEvidence()
+        } else if (!token || token !== _simToken) {
+            return
+        } else if (action === "discard") {
+            _clearSimulation()
+            Qt.callLater(root._pushEvidence)
+        } else if (action === "rows") {
+            if (!_simFile && !_simSaveError) simRecorder.append(value)
+            return
+        } else if (action === "finish" || action === "record") {
+            if (_simFile) return
+            _simFile = simRecorder.finish(Number(value))
+            if (!_simFile) _simSaveError = qsTr("仿真记录不完整")
+            else if (action === "record") _saveSimulation()
+        } else if (action === "save") {
+            _saveSimulation()
+        }
+        _pushDetection()
+    }
+
+    function _pushEvidence(activateLive = false) {
         if (!_ready || !webLoader.item) return
         const e = MagTwinSession.evidence
-        const packet = {matchesSurvey: !!e.raw && (e.data === e.raw || (e.original === e.raw && e.data === e.corrected)),
+        const sync = activateLive && !!(e.image || e.detections?.length)
+        if (_simToken && !sync) {
+            const sim = {simToken: _simToken, data: _simSaved ? _simFile.split("/").pop() : "SIM",
+                         detections: _simPoints || []}
+            webLoader.item.runJavaScript("window.maglabOffline.setEvidence(" + JSON.stringify(sim) + ")")
+            return
+        }
+        const packet = {activateLive: sync, matchesSurvey: !!e.raw && (e.data === e.raw || (e.original === e.raw && e.data === e.corrected)),
                         image: e.image, corners: e.corners, detections: (e.detections || []).slice(0, 256),
                         algorithm: e.algorithm, data: e.data?.split(/[\\/]/).pop(),
                         corrected: e.corrected?.split(/[\\/]/).pop()}
+        if (_replayToken) {
+            // Match full paths here. Different days can contain identical basenames.
+            if (e.data !== _replayPath) {
+                packet.image = ""
+                packet.corners = []
+                packet.corrected = ""
+                packet.detections = []
+            }
+            packet.replayToken = _replayToken
+            packet.data = _replayPath.split(/[\\/]/).pop()
+            if (_replayPoints !== null) packet.detections = _replayPoints
+        }
         webLoader.item.runJavaScript("window.maglabOffline.setEvidence(" + JSON.stringify(packet) + ")")
     }
 
@@ -126,28 +245,93 @@ Item {
                                  && _completedFile === SimpleTest.recordingFile
                                  && _completedFile === MagTwinSession.evidence.raw,
                        busy: detector.busy, count: _resultCount, error: _detectError}
+        state.token = _replayToken
+        if (_simToken) {
+            state.token = 0
+            state.simToken = _simToken
+            state.complete = !!_simFile
+            state.saved = _simSaved
+            state.trashed = _simTrashed
+            state.saveError = _simSaveError
+            state.file = _simSaved ? _simFile.split("/").pop() : ""
+            state.available = !!_simFile && !SimpleTest.saveFlag && detector.libtorchAvailable
+            state.count = _simPoints?.length ?? -1
+            state.error = _simError
+        } else if (_replayToken) {
+            state.available = !!_replayPath && !SimpleTest.saveFlag && detector.libtorchAvailable
+            state.count = _replayPoints?.length ?? -1
+            state.error = _replayError
+        }
         webLoader.item.runJavaScript("window.maglabOffline.setDetection(" + JSON.stringify(state) + ")")
+    }
+
+    Connections {
+        target: MagLabPaths
+        function onSurveyPathChanged(oldPath, newPath) {
+            if (!newPath) {
+                if (root._simFile === oldPath) {
+                    root._simSaved = false
+                    root._simTrashed = true
+                    root._simPoints = null
+                    root._simError = ""
+                }
+                if (root._replayPath === oldPath) {
+                    root._replayPoints = []
+                    root._replayError = ""
+                }
+                if (root._completedFile === oldPath) {
+                    root._resultCount = -1
+                    root._detectError = ""
+                }
+            }
+            if (root._simFile === oldPath) {
+                root._simFile = newPath
+                Qt.callLater(root._pushEvidence)
+                Qt.callLater(root._pushDetection)
+            }
+            if (root._pickedFile === oldPath) root._pickedFile = newPath
+            if (root._replayPath === oldPath) {
+                root._replayPath = newPath
+                Qt.callLater(root._pushEvidence)
+                Qt.callLater(root._pushDetection)
+            }
+            if (root._completedFile !== oldPath) return
+            root._completedFile = newPath
+            // Wait until SimpleTest and the twin session have both updated their paths.
+            Qt.callLater(root._pushDetection)
+        }
     }
 
     YoloDetectionController {
         id: detector
         property int runGeneration: -1
+        property int runToken: 0
         onFinished: function(success) {
-            // A worker can finish after a second recording or sensor switch.
-            if (runGeneration !== root._generation || SimpleTest.saveFlag || dataPath !== root._completedFile
-                    || MagTwinSession.evidence.raw !== dataPath) {
-                root._pushDetection()
-                return
-            }
-            if (success) {
-                const points = detections.filter(d => Number.isFinite(d.centerLon) && Number.isFinite(d.centerLat))
-                    .slice(0, 256).map(d => ({index: d.index, confidence: d.confidence,
-                        centerLon: d.centerLon, centerLat: d.centerLat, firstLon: d.lon1, firstLat: d.lat1,
-                        secondLon: d.lon2, secondLat: d.lat2}))
-                root._resultCount = points.length
-                MagTwinSession.publish("detection", {data: dataPath, detections: points})
-            } else {
-                root._detectError = errorString
+            const simulation = runToken < 0
+            const replay = runToken > 0
+            const sameFile = simulation ? (-runToken === root._simToken && dataPath === root._simFile) :
+                             replay ? (runToken === root._replayToken && dataPath === root._replayPath) :
+                                      (runGeneration === root._generation && dataPath === root._completedFile &&
+                                       MagTwinSession.evidence.raw === dataPath)
+            if (sameFile && !SimpleTest.saveFlag) {
+                if (success) {
+                    const points = detections.filter(d => Number.isFinite(d.centerLon) && Number.isFinite(d.centerLat))
+                        .slice(0, 256).map(d => ({index: d.index, confidence: d.confidence,
+                            centerLon: d.centerLon, centerLat: d.centerLat, firstLon: d.lon1, firstLat: d.lat1,
+                            secondLon: d.lon2, secondLat: d.lat2}))
+                    if (simulation) {
+                        root._simPoints = points
+                        root._pushEvidence()
+                    } else if (replay) {
+                        root._replayPoints = points
+                        root._pushEvidence()
+                    } else {
+                        root._resultCount = points.length
+                        MagTwinSession.publish("detection", {data: dataPath, detections: points})
+                    }
+                } else if (simulation) root._simError = errorString
+                else if (replay) root._replayError = errorString
+                else root._detectError = errorString
             }
             root._pushDetection()
         }
@@ -415,7 +599,6 @@ Item {
         function onValueChanged() { root._pushCurrentWaypoint() }
     }
 
-    onFollowVehicleChanged: _setFollowVehicle(followVehicle)
 
     Loader {
         id: webLoader
@@ -429,9 +612,23 @@ Item {
             settings.webGLEnabled: true
             // Scene zoom belongs to the Three.js camera only.
             onZoomFactorChanged: if (Math.abs(zoomFactor - 1) > 0.001) zoomFactor = 1
+            onFileDialogRequested: function(request) {
+                if (!root._ready || !/^qrc:\/+amap\/offline\/index\.html(?:\?win=1)?$/.test(url.toString()) ||
+                        !Array.from(request.acceptedMimeTypes).some(t => /^(\.csv|\.txt|text\/csv|text\/plain)$/i.test(t))) return
+                request.accepted = true
+                if (recordingPicker.pendingRequest) {
+                    request.dialogReject()
+                    return
+                }
+                recordingPicker.pendingRequest = request
+                recordingPicker.openForLoad()
+            }
             onLoadingChanged: function(loadRequest) {
                 const epoch = ++root._pageEpoch
                 root._ready = false
+                root._pickedFile = ""
+                root._clearSimulation()
+                root._selectReplay(0)
                 root._pending = false
                 root._batchPending = false
                 root.vehicleAgl = NaN
@@ -460,14 +657,42 @@ Item {
                 }
             }
             onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
-                if (message === "MAGTWIN_DETECT") {
-                    if (!root._ready || !root.presenting || detector.busy || !detector.libtorchAvailable ||
-                        !/^qrc:\/+amap\/offline\/MagTwinScene\.js$/.test(sourceID) ||
-                        SimpleTest.saveFlag || !root._completedFile || root._completedFile !== SimpleTest.recordingFile ||
-                        root._completedFile !== MagTwinSession.evidence.raw) return
+                if (message.startsWith("MAGTWIN_SIM:")) {
+                    if (!root._ready || message.length > 16384 ||
+                        !/^qrc:\/+amap\/offline\/MagTwin(Marine|Scene)\.js$/.test(sourceID)) return
+                    const parts = message.split(":")
+                    const token = Number(parts[1])
+                    if (parts.length === 4 && Number.isSafeInteger(token) && token > 0 && token <= 2147483647)
+                        root._simulationEvent(token, parts[2], parts[3])
+                    return
+                }
+                if (message.startsWith("MAGTWIN_REPLAY:") || message.startsWith("MAGTWIN_DETECT:")) {
+                    if (!root._ready || !/^qrc:\/+amap\/offline\/MagTwinScene\.js$/.test(sourceID)) return
+                    const token = Number(message.split(":")[1])
+                    if (!Number.isSafeInteger(token)) return
+                    if (token < 0) {
+                        if (!message.startsWith("MAGTWIN_DETECT:") || !root.presenting || token !== -root._simToken ||
+                                !root._simFile || detector.busy || !detector.libtorchAvailable || SimpleTest.saveFlag) return
+                        detector.runToken = token
+                        root._simError = ""
+                        detector.runForRecording(root._simFile)
+                        root._pushDetection()
+                        return
+                    }
+                    if (message.startsWith("MAGTWIN_REPLAY:")) {
+                        root._selectReplay(token)
+                        return
+                    }
+                    if (root._simToken || !root.presenting || token !== root._replayToken || detector.busy ||
+                            !detector.libtorchAvailable || SimpleTest.saveFlag) return
+                    const file = token ? root._replayPath : root._completedFile
+                    if (!file || (!token && (file !== SimpleTest.recordingFile ||
+                                             file !== MagTwinSession.evidence.raw))) return
                     detector.runGeneration = root._generation
-                    root._detectError = ""
-                    detector.runForRecording(root._completedFile)
+                    detector.runToken = token
+                    if (token) root._replayError = ""
+                    else root._detectError = ""
+                    detector.runForRecording(file)
                     root._pushDetection()
                     return
                 }
@@ -486,9 +711,17 @@ Item {
                     return
                 }
                 if (message.startsWith("MAGTWIN_REVIEW:")) {
+                    if (root._simToken) return
                     if (!root._ready || !root.presenting || message.length > 4096 ||
                         !/^qrc:\/+amap\/offline\/MagTwinReview\.js$/.test(sourceID)) return
-                    try { MagTwinSession.review(JSON.parse(message.slice(15))) }
+                    try {
+                        const decision = JSON.parse(message.slice(15))
+                        if (root._replayToken) {
+                            decision.data = root._replayPath
+                            decision.sourceFile = root._replayPath
+                        }
+                        MagTwinSession.review(decision)
+                    }
                     catch (error) { console.warn("Invalid review", error) }
                     return
                 }
@@ -505,7 +738,7 @@ Item {
                     return
                 }
                 if (message.indexOf("MAGLAB_FOLLOW:") === 0) {
-                    root.followVehicle = message.substring("MAGLAB_FOLLOW:".length) === "true"
+                    root._cameraTracking = message.substring("MAGLAB_FOLLOW:".length) === "true"
                     return
                 }
                 if (message.indexOf("MAGLAB_AGL:") === 0) {

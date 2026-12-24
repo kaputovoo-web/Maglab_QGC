@@ -647,6 +647,20 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
 // ---------------------------------------------------------------------------
 Handle::Handle()
 {
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyPathChanged, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        if (_magmapPath == oldPath) {
+            if (newPath.isEmpty()) {
+                selectSource({});
+                return;
+            }
+            _magmapPath = newPath;
+            emit magmapPathChanged();
+        }
+    });
+    connect(this, &Handle::busyChanged, this, [this]() {
+        MagLabPaths::instance()->setSurveyFilesInUse(this, _busy ? QStringList{_magmapPath} : QStringList{});
+    });
     // setmagmapPath() keeps the legacy "assign and generate" behaviour; selectSource()
     // is the import-preview path that deliberately does not start work.
 }

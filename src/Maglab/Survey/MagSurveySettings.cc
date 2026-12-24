@@ -1,4 +1,5 @@
 #include "MagSurveySettings.h"
+#include "Common/MagLabPaths.h"
 
 #include <QCoreApplication>
 
@@ -33,6 +34,9 @@ void MagSurveySettings::_load()
     _heartbeatEnabled = _settings.value(QStringLiteral("heartbeatEnabled"), _mode == Vector).toBool();
     _autoCollect = _settings.value(QStringLiteral("autoCollect"), _autoCollect).toBool();
     _autoSave = _settings.value(QStringLiteral("autoSave"), _autoSave).toBool();
+    _taskPrefix = _settings.value(QStringLiteral("taskPrefix")).toString();
+    _autoNumberTasks = _settings.value(QStringLiteral("autoNumberTasks"), false).toBool()
+            && MagLabPaths::validTaskPrefix(_taskPrefix);
     _magMapInterpolation = _settings.value(QStringLiteral("magMapInterpolation"), _magMapInterpolation).toString();
     if (_magMapInterpolation != QStringLiteral("tri") &&
         _magMapInterpolation != QStringLiteral("linear") &&
@@ -70,6 +74,27 @@ void MagSurveySettings::_save(const QString& key, const QVariant& value)
     _settings.setValue(key, value);
     _settings.endGroup();
     _settings.sync();
+}
+
+bool MagSurveySettings::applyTaskNaming(bool enabled, const QString& prefix)
+{
+    QString value = prefix.trimmed().normalized(QString::NormalizationForm_C);
+    if (!MagLabPaths::validTaskPrefix(value)) {
+        if (enabled) return false;
+        value.clear();
+    }
+    if (enabled == _autoNumberTasks && value == _taskPrefix) return true;
+    _settings.beginGroup(QStringLiteral("MagLab/Survey"));
+    _settings.setValue(QStringLiteral("taskPrefix"), value);
+    _settings.setValue(QStringLiteral("autoNumberTasks"), enabled);
+    _settings.endGroup();
+    _settings.sync();
+    if (_settings.status() != QSettings::NoError) return false;
+    _autoNumberTasks = enabled;
+    _taskPrefix = value;
+    // Naming changes must not reconnect the receiver or trigger auto-save.
+    emit taskNamingChanged();
+    return true;
 }
 
 void MagSurveySettings::setMode(int value)

@@ -12,6 +12,7 @@ Button {
     implicitHeight: Math.max(38, ScreenTools.defaultFontPixelHeight * 2.2)
     hoverEnabled:   !ScreenTools.isMobile
     autoExclusive:  true
+    property bool instantSelection: false
     icon.color:     textColor
 
     property color _accent:       "#008C9E"
@@ -32,7 +33,7 @@ Button {
     background: Rectangle {
         color:      checked || pressed ? _accentSoft : (enabled && hovered ? _hoverSurface : "transparent")
         radius:     10
-        Behavior on color { ColorAnimation { duration: 140 } }
+        Behavior on color { enabled: !control.instantSelection; ColorAnimation { duration: 140 } }
         Rectangle {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
@@ -40,7 +41,7 @@ Button {
             height: control.checked || control.pressed ? parent.height * 0.55 : 0
             radius: 2
             color: control._accent
-            Behavior on height { NumberAnimation { duration: 140 } }
+            Behavior on height { enabled: !control.instantSelection; NumberAnimation { duration: 140 } }
         }
     }
 
@@ -72,7 +73,7 @@ Button {
             color:      control.textColor
             Layout.preferredWidth: ScreenTools.defaultFontPixelHeight * 0.7
             Layout.preferredHeight: Layout.preferredWidth
-            Behavior on rotation { NumberAnimation { duration: 130 } }
+            Behavior on rotation { enabled: !control.instantSelection; NumberAnimation { duration: 130 } }
             rotation:   control.expanded ? 90 : 0
 
             MouseArea {

@@ -79,7 +79,8 @@ Item {
         readonly property real minimumWidth: Math.min(208, _root.width * 0.41)
         readonly property real maximumWidth: Math.max(minimumWidth, Math.min(_root.width * 0.34, (_root.height - 320) * 16 / 9))
         readonly property real defaultWidth: Math.min(320, _root.width * 0.205, _root.height * 0.34)
-        width: Math.max(minimumWidth, Math.min(maximumWidth, requestedWidth || defaultWidth))
+        width: item && !item.expanded ? item.foldedWidth :
+               Math.max(minimumWidth, Math.min(maximumWidth, requestedWidth || defaultWidth))
         active: _root.offlineTwin && QGroundControl.corePlugin.maglabModulesEnabled
         visible: active && !topRightPanel.visible && !_root.viewer3DView?._terrainMapView?.displayFrame?.panelOpen
         source: active ? "qrc:/maglab/TwinCamera.qml" : ""

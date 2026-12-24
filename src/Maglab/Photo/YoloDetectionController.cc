@@ -1,4 +1,7 @@
 #include "YoloDetectionController.h"
+#ifdef MAGLAB_MODULES_ENABLED
+#include "Common/MagLabPaths.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDir>
@@ -15,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #ifdef MAGLAB_HAS_LIBTORCH
@@ -57,7 +61,7 @@ double iou(const Detection& a, const Detection& b)
 
 std::vector<Detection> nonMaximumSuppression(std::vector<Detection> detections, double threshold)
 {
-    std::sort(detections.begin(), detections.end(), [](const Detection& a, const Detection& b) {
+    std::stable_sort(detections.begin(), detections.end(), [](const Detection& a, const Detection& b) {
         return a.confidence > b.confidence;
     });
     std::vector<Detection> kept;
@@ -171,6 +175,12 @@ bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QStri
                                               QStringLiteral("pump2"), QStringLiteral("scalar2"), QStringLiteral("s2")});
         compColumn = findHeaderColumn(headers, {QStringLiteral("AMC"), QStringLiteral("ITLACNN"),
                                                 QStringLiteral("补偿后"), QStringLiteral("corrected")});
+        // 3D replay defaults to the appended compensation channel, even for
+        // recordings that still contain all six raw vector components.
+        if (recording) {
+            const int itl = findHeaderColumn(headers, {QStringLiteral("ITL-ACNN"), QStringLiteral("ITLACNN")});
+            if (itl >= 0) compColumn = itl;
+        }
         fg1x = findHeaderColumn(headers, {QStringLiteral("磁通门1_X"), QStringLiteral("fg1x")});
         fg1y = findHeaderColumn(headers, {QStringLiteral("磁通门1_Y"), QStringLiteral("fg1y")});
         fg1z = findHeaderColumn(headers, {QStringLiteral("磁通门1_Z"), QStringLiteral("fg1z")});
@@ -198,7 +208,7 @@ bool readSurveyData(const QString& path, std::vector<SurveyPoint>& points, QStri
         SurveyPoint point;
         point.x = fields[xColumn].trimmed().toDouble(&okX);
         point.y = fields[yColumn].trimmed().toDouble(&okY);
-        if (vectorDifference) {
+        if (vectorDifference && (!recording || compColumn < 0)) {
             const auto number = [&fields](int col) {
                 bool valid = false;
                 const auto value = fields[col].trimmed().toDouble(&valid);
@@ -460,7 +470,7 @@ YoloDetectionResult detectImage(const QImage& image, const QString& modelPath,
                     bestClass = c;
                 }
             }
-            if (bestScore < confidenceThreshold)
+            if (bestScore < confidenceThreshold || !std::isfinite(bestScore) || bestScore > 1.0)
                 continue;
             // The Ultralytics TorchScript detector returns [cx, cy, w, h]
             // in the 640x640 letterboxed input, not [x1, y1, x2, y2].
@@ -473,7 +483,8 @@ YoloDetectionResult detectImage(const QImage& image, const QString& modelPath,
             const double y1 = cy - bh * 0.5;
             const double x2 = cx + bw * 0.5;
             const double y2 = cy + bh * 0.5;
-            if (x2 <= x1 || y2 <= y1)
+            if (!(x2 > x1 && y2 > y1) || x2 <= 0 || y2 <= 0 ||
+                x1 >= image.width() - 1 || y1 >= image.height() - 1)
                 continue;
             candidates.push_back({std::clamp(x1, 0.0, double(image.width() - 1)),
                                   std::clamp(y1, 0.0, double(image.height() - 1)),
@@ -561,6 +572,15 @@ YoloDetectionResult detectData(const QString& dataPath, const QString& modelPath
 YoloDetectionController::YoloDetectionController(QObject* parent)
     : QObject(parent)
 {
+#ifdef MAGLAB_MODULES_ENABLED
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyPathChanged, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        if (_dataPath == oldPath) setDataPath(newPath);
+    });
+    connect(this, &YoloDetectionController::busyChanged, this, [this]() {
+        MagLabPaths::instance()->setSurveyFilesInUse(this, _busy ? QStringList{_dataPath} : QStringList{});
+    });
+#endif
     _watcher = new QFutureWatcher<YoloDetectionResult>(this);
     connect(_watcher, &QFutureWatcher<YoloDetectionResult>::finished,
             this, &YoloDetectionController::_onFinished);
@@ -635,17 +655,29 @@ void YoloDetectionController::setMapMaxLat(double value)
 
 void YoloDetectionController::setConfidence(double value)
 {
+    if (!std::isfinite(value)) return;
     const double clamped = std::clamp(value, 0.01, 0.99);
     if (qFuzzyCompare(_confidence, clamped)) return;
     _confidence = clamped;
+    _filterDetections();
+    emit settingsChanged();
+}
+
+void YoloDetectionController::setDisplayLimit(int value)
+{
+    if (value < 0 || value > 2 || value == _displayLimit) return;
+    _displayLimit = value;
+    _filterDetections();
     emit settingsChanged();
 }
 
 void YoloDetectionController::setIouThreshold(double value)
 {
+    if (!std::isfinite(value)) return;
     const double clamped = std::clamp(value, 0.01, 0.99);
     if (qFuzzyCompare(_iouThreshold, clamped)) return;
     _iouThreshold = clamped;
+    clear();
     emit settingsChanged();
 }
 
@@ -677,6 +709,7 @@ QString YoloDetectionController::suggestedModelPath() const
 
 void YoloDetectionController::runForData(const QString& dataPath)
 {
+    if (_busy) return;
     setDataPath(dataPath);
     setImagePath(QString());
     run();
@@ -699,8 +732,8 @@ void YoloDetectionController::run()
 void YoloDetectionController::_run(bool recording)
 {
     Q_UNUSED(recording)
-    _setError({});
     if (_busy) return;
+    clear();
     const bool useData = !_dataPath.isEmpty();
     if (useData) {
         if (!QFileInfo::exists(_dataPath)) {
@@ -719,14 +752,15 @@ void YoloDetectionController::_run(bool recording)
         return;
     }
 #ifdef MAGLAB_HAS_LIBTORCH
+    _discardPending = false;
     _busy = true;
     emit busyChanged();
-    _detections.clear();
-    emit detectionsChanged();
     const QString dataPath = _dataPath;
     const QString imagePath = _imagePath;
     const QString modelPath = _modelPath;
-    const double confidence = _confidence;
+    // Greedy NMS processes highest scores first. Keeping its tail allows a
+    // lower display threshold later without another TorchScript inference.
+    constexpr double confidence = 0.01;
     const double iou = _iouThreshold;
     _watcher->setFuture(QtConcurrent::run([=] {
         if (!dataPath.isEmpty())
@@ -741,6 +775,8 @@ void YoloDetectionController::_run(bool recording)
 
 void YoloDetectionController::clear()
 {
+    _discardPending = _busy;
+    _candidates.clear();
     if (_detections.isEmpty() && _errorString.isEmpty()) return;
     _detections.clear();
     _setError({});
@@ -758,13 +794,31 @@ void YoloDetectionController::_onFinished()
 {
     const YoloDetectionResult result = _watcher->result();
     _busy = false;
+    const bool discarded = _discardPending;
     emit busyChanged();
+    if (discarded) {
+        emit finished(false);
+        return;
+    }
     if (!result.ok) {
         _setError(result.error);
         emit finished(false);
         return;
     }
-    _detections = result.detections;
-    emit detectionsChanged();
+    _candidates = result.detections;
+    _filterDetections();
     emit finished(true);
+}
+
+void YoloDetectionController::_filterDetections()
+{
+    QVariantList filtered;
+    for (const auto& item : std::as_const(_candidates)) {
+        if (item.toMap().value(QStringLiteral("confidence")).toDouble() < _confidence) break;
+        filtered.append(item);
+        if (_displayLimit && filtered.size() >= _displayLimit) break;
+    }
+    if (_detections == filtered) return;
+    _detections = std::move(filtered);
+    emit detectionsChanged();
 }

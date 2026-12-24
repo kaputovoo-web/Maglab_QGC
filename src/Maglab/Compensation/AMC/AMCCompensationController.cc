@@ -1,5 +1,7 @@
 #include "AMCCompensationController.h"
 
+#include "../CompensationData.h"
+
 #ifdef MAGLAB_MODULES_ENABLED
 #include "Common/MagLabPaths.h"
 #endif
@@ -179,10 +181,10 @@ void buildFeatureRow(const std::vector<double>& l, const std::vector<double>& m,
     row[27] = dLatN[k];
 }
 
-std::array<double, kFeatureCount> huberRidge(const std::vector<std::array<double, kFeatureCount>>& x,
-                                             const std::vector<double>& target, double k, double lambda, int maxIter)
+bool huberRidge(const std::vector<std::array<double, kFeatureCount>>& x,
+                const std::vector<double>& target, double k, double lambda, int maxIter,
+                std::array<double, kFeatureCount>& beta)
 {
-    std::array<double, kFeatureCount> beta{};
     const double tol = 1e-6;
     for (int iter = 0; iter < maxIter; ++iter) {
         std::array<std::array<double, kFeatureCount>, kFeatureCount> matrix{};
@@ -203,7 +205,7 @@ std::array<double, kFeatureCount> huberRidge(const std::vector<std::array<double
         }
         std::array<double, kFeatureCount> next{};
         if (!solveLinearSystem(matrix, rhs, next))
-            return beta;
+            return false;
         double delta = 0.0;
         for (int j = 0; j < kFeatureCount; ++j)
             delta += std::abs(next[j] - beta[j]);
@@ -211,7 +213,7 @@ std::array<double, kFeatureCount> huberRidge(const std::vector<std::array<double
         if (delta < tol)
             break;
     }
-    return beta;
+    return true;
 }
 
 int findColumn(const QStringList& headers, const QStringList& needles)
@@ -232,6 +234,7 @@ struct Dataset
     QStringList headers;
     std::vector<double> b, fx, fy, fz, lon, lat, height;
     std::vector<QString> rows;
+    qsizetype inputRows = 0;
 };
 
 bool readDataset(const QString& path, int pumpIndex, Dataset& data, QString& error)
@@ -259,7 +262,9 @@ bool readDataset(const QString& path, int pumpIndex, Dataset& data, QString& err
     }
     while (!stream.atEnd()) {
         const QString line = stream.readLine();
-        const QStringList fields = line.split(QLatin1Char(','));
+        if (line.trimmed().isEmpty()) continue;
+        ++data.inputRows;
+        const auto fields = CompensationData::readRow(line, data.headers.size());
         if (fields.size() <= std::max({pumpColumn, fxColumn, fyColumn, fzColumn, heightColumn, 2})) continue;
         bool okLon = false, okLat = false, ok = false;
         const double lonValue = fields.at(1).trimmed().toDouble(&okLon);
@@ -268,14 +273,18 @@ bool readDataset(const QString& path, int pumpIndex, Dataset& data, QString& err
         if (!okLon || !okLat || !ok || !std::isfinite(lonValue) || !std::isfinite(latValue) || !std::isfinite(bValue)) continue;
         const double heightValue = fields.at(heightColumn).trimmed().toDouble(&ok);
         if (!ok || !std::isfinite(heightValue)) continue;
+        double fx, fy, fz;
+        if (!CompensationData::number(fields.at(fxColumn), fx)
+            || !CompensationData::number(fields.at(fyColumn), fy)
+            || !CompensationData::number(fields.at(fzColumn), fz)) continue;
         data.b.push_back(bValue);
-        data.fx.push_back(fields.at(fxColumn).trimmed().toDouble());
-        data.fy.push_back(fields.at(fyColumn).trimmed().toDouble());
-        data.fz.push_back(fields.at(fzColumn).trimmed().toDouble());
+        data.fx.push_back(fx);
+        data.fy.push_back(fy);
+        data.fz.push_back(fz);
         data.lon.push_back(lonValue);
         data.lat.push_back(latValue);
         data.height.push_back(heightValue);
-        data.rows.push_back(line);
+        data.rows.push_back(fields.join(QLatin1Char(',')));
     }
     if (data.b.size() < 32) {
         error = QObject::tr("有效数据点不足（至少 32 点）：%1").arg(path);
@@ -291,7 +300,23 @@ void appendSample(QVariantList& list, double value)
 
 }  // namespace
 
-AMCCompensationController::AMCCompensationController(QObject* parent) : QObject(parent) {}
+AMCCompensationController::AMCCompensationController(QObject* parent) : QObject(parent)
+{
+#ifdef MAGLAB_MODULES_ENABLED
+    connect(MagLabPaths::instance(), &MagLabPaths::surveyPathChanged, this,
+            [this](const QString& oldPath, const QString& newPath) {
+        if (_trainingPath == oldPath) setTrainingPath(newPath);
+        if (_targetPath == oldPath) setTargetPath(newPath);
+        if (_outputPath == oldPath) {
+            _outputPath = newPath;
+            emit outputPathChanged();
+        }
+    });
+    connect(this, &AMCCompensationController::busyChanged, this, [this]() {
+        MagLabPaths::instance()->setSurveyFilesInUse(this, _busy ? QStringList{_trainingPath, _targetPath} : QStringList{});
+    });
+#endif
+}
 
 void AMCCompensationController::setTrainingPath(const QString& value)
 {
@@ -379,7 +404,12 @@ void AMCCompensationController::_setError(const QString& message)
 
 void AMCCompensationController::run()
 {
+    if (_busy) return;
     _setError({});
+    if (!_outputPath.isEmpty()) {
+        _outputPath.clear();
+        emit outputPathChanged();
+    }
     if (_algorithm != QStringLiteral("amc") && _algorithm != QStringLiteral("tl28")) {
         _setError(tr("不支持的补偿算法：%1").arg(_algorithm));
         emit finished(false);
@@ -390,6 +420,10 @@ void AMCCompensationController::run()
     _rawSeries.clear();
     _correctedSeries.clear();
     _sampleCount = 0;
+    emit metricsChanged();
+    emit seriesChanged();
+    _busy = true;
+    emit busyChanged();
 
     const QString trainingPath = _trainingPath.isEmpty() ? _targetPath : _trainingPath;
     const QString targetPath = _targetPath.isEmpty() ? _trainingPath : _targetPath;
@@ -399,6 +433,8 @@ void AMCCompensationController::run()
     if (!readDataset(trainingPath, _pumpIndex, training, error) ||
         !readDataset(targetPath, _pumpIndex, target, error)) {
         _setError(error);
+        _busy = false;
+        emit busyChanged();
         emit finished(false);
         return;
     }
@@ -451,7 +487,14 @@ void AMCCompensationController::run()
     const double trainingMean = mean(training.b);
     std::vector<double> trainingTarget(training.b.size());
     for (size_t i = 0; i < training.b.size(); ++i) trainingTarget[i] = training.b[i] - trainingMean;
-    const auto beta = huberRidge(trainingFeatures, trainingTarget, _huberK, _lambda, _maxIter);
+    std::array<double, kFeatureCount> beta{};
+    if (!huberRidge(trainingFeatures, trainingTarget, _huberK, _lambda, _maxIter, beta)) {
+        _setError(tr("AMC 求解失败，请检查训练数据或增大 λ"));
+        _busy = false;
+        emit busyChanged();
+        emit finished(false);
+        return;
+    }
 
     // Apply the training coefficients to the target dataset. The target uses
     // the training means/std and the same low-pass parameters.
@@ -495,10 +538,47 @@ void AMCCompensationController::run()
     }
     const double rawRmse = std::sqrt(rawSq / target.b.size());
     const double corrRmse = std::sqrt(corrSq / target.b.size());
+    if (!std::isfinite(rawRmse) || !std::isfinite(corrRmse)) {
+        _setError(tr("AMC 补偿结果无效，请检查数据与参数"));
+        _busy = false;
+        emit busyChanged();
+        emit finished(false);
+        return;
+    }
+
+#ifdef MAGLAB_MODULES_ENABLED
+    const QString output = MagLabPaths::instance()->compensationFile(targetPath, 0);
+#else
+    // The standalone compensation CLI keeps results next to its input.
+    const QFileInfo info(targetPath);
+    const QString output = info.dir().filePath(info.completeBaseName() + QStringLiteral("_AMC.csv"));
+#endif
+    QSaveFile out(output);
+    if (output.isEmpty() || !out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        _setError(tr("无法创建 AMC 结果文件"));
+        _busy = false;
+        emit busyChanged();
+        emit finished(false);
+        return;
+    }
+    QTextStream writer(&out);
+    writer << target.headerLine << QStringLiteral(",AMC(nT)\n");
+    for (size_t i = 0; i < target.rows.size(); ++i) {
+        writer << target.rows[i] << QLatin1Char(',') << QString::number(corrected[i], 'f', 6) << QLatin1Char('\n');
+    }
+    writer.flush();
+    if (writer.status() != QTextStream::Ok || !out.commit()) {
+        _setError(tr("AMC 结果写入失败"));
+        _busy = false;
+        emit busyChanged();
+        emit finished(false);
+        return;
+    }
     _metrics[QStringLiteral("pump")] = _pumpIndex + 1;
     _metrics[QStringLiteral("algorithm")] = QStringLiteral("AMC");
     _metrics[QStringLiteral("trainingSamples")] = int(training.b.size());
     _metrics[QStringLiteral("targetSamples")] = int(target.b.size());
+    _metrics[QStringLiteral("skippedRows")] = target.inputRows - qsizetype(target.rows.size());
     _metrics[QStringLiteral("rawRmse")] = rawRmse;
     _metrics[QStringLiteral("correctedRmse")] = corrRmse;
     _metrics[QStringLiteral("improvement")] = rawRmse > 1e-12 ? (1.0 - corrRmse / rawRmse) * 100.0 : 0.0;
@@ -515,37 +595,9 @@ void AMCCompensationController::run()
     _sampleCount = int(target.b.size());
     emit seriesChanged();
 
-#ifdef MAGLAB_MODULES_ENABLED
-    const QString output = MagLabPaths::instance()->compensationFile(targetPath, 0);
-#else
-    // The standalone compensation CLI keeps results next to its input.
-    const QFileInfo info(targetPath);
-    const QString output = info.dir().filePath(info.completeBaseName() + QStringLiteral("_AMC.csv"));
-#endif
-    QSaveFile out(output);
-    if (output.isEmpty() || !out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        _setError(tr("无法创建 AMC 结果文件"));
-        emit finished(false);
-        return;
-    }
-    QTextStream writer(&out);
-    writer << target.headerLine << QStringLiteral(",AMC(nT)\n");
-    const int headerColumns = target.headerLine.split(QLatin1Char(',')).size();
-    for (size_t i = 0; i < target.rows.size(); ++i) {
-        QStringList fields = target.rows[i].split(QLatin1Char(','));
-        // Keep the appended value aligned with the header even when the
-        // recorder omitted trailing CRC/empty columns.
-        while (fields.size() < headerColumns)
-            fields.append(QString());
-        writer << fields.join(QLatin1Char(',')) << QLatin1Char(',')
-               << QString::number(corrected[i], 'f', 6) << QLatin1Char('\n');
-    }
-    if (writer.status() != QTextStream::Ok || !out.commit()) {
-        _setError(tr("AMC 结果写入失败"));
-        emit finished(false);
-        return;
-    }
     _outputPath = output;
     emit outputPathChanged();
+    _busy = false;
+    emit busyChanged();
     emit finished(true);
 }

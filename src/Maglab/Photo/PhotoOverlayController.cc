@@ -1476,6 +1476,7 @@ void PhotoOverlayController::generate(const QString& photoPath, const QString& m
     _outputPath.clear();
     emit previewPathChanged();
     emit outputPathChanged();
+    MagLabPaths::instance()->setSurveyFilesInUse(this, {trajectoryPath, photoPath, magImagePath});
     _setBusy(true);
     _setError({});
     _setStatus(tr("正在投影并叠加磁图…"));
@@ -1509,6 +1510,7 @@ void PhotoOverlayController::cancel()
 void PhotoOverlayController::_onFinished()
 {
     const PhotoOverlayResult result = _watcher->result();
+    MagLabPaths::instance()->setSurveyFilesInUse(this, {});
     _setBusy(false);
     if (result.cancelled) {
         _setStatus(tr("已取消照片叠加"));

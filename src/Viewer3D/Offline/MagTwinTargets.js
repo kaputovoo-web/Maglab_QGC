@@ -112,5 +112,34 @@
         mesh.rotation.z=((info.bow||0)-(heading??0))*Math.PI/180;
         mesh.userData.interpretation=true;
     }
-    global.MagTwinTargets={catalog,load,create,position,isSurface:kind=>catalog[kind].folder===surface};
+    function validSelection({kind,depth,yaw,momentNED}){
+        return typeof kind==='string' && Object.hasOwn(catalog,kind) &&
+            (depth===null || (Number.isFinite(depth) && depth>0 && depth<=10000)) &&
+            (yaw===null || (Number.isFinite(yaw) && yaw>=0 && yaw<360)) &&
+            (momentNED===null || (Array.isArray(momentNED) && momentNED.length===3 && momentNED.every(Number.isFinite)));
+    }
+    // Offsets in metres relative to this target, with an implicit (0,0) start.
+    function validTrack(track){
+        if(!Array.isArray(track) || !track.length || track.length>256)return false;
+        let x=0,y=0;
+        for(const p of track){
+            if(!Array.isArray(p) || p.length!==2 || !p.every(n=>Number.isFinite(n) && Math.abs(n)<=10000) ||
+                Math.hypot(p[0]-x,p[1]-y)<.01)return false;
+            [x,y]=p;
+        }
+        return true;
+    }
+    function validSource(s){
+        if(!s || !validSelection(s))return false;
+        const sub=s.kind==='submarine', mobile=sub || catalog[s.kind].folder===surface;
+        const down=s.downSpeed??0;
+        return Number.isFinite(down) && Math.abs(down)<=10 && (!down || (sub && s.depth>0 && s.depth<=120)) &&
+            (s.motion===undefined || s.motion==='line' || (mobile && s.motion==='wander') ||
+                (mobile && s.motion==='drawn' && validTrack(s.track) && typeof s.shuttle==='boolean')) &&
+            Number.isFinite(s.chi) && s.chi>=-1 && s.chi<=10000 &&
+            Number.isFinite(s.volume) && s.volume>0 && s.volume<=1e6 &&
+            Number.isFinite(s.speed) && s.speed>=0 && s.speed<=40 && (!s.speed || mobile) &&
+            (!s.momentNED || s.momentNED.every(v=>Math.abs(v)<=1e10));
+    }
+    global.MagTwinTargets={catalog,load,create,position,validSelection,validSource,isSurface:kind=>catalog[kind].folder===surface};
 })(window);

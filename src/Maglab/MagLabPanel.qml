@@ -66,7 +66,8 @@ Popup {
         anchors.fill: parent
         visible: root.visible && selected
         active: false
-        onVisibleChanged: if (visible) active = true
+        asynchronous: true
+        onVisibleChanged: if (visible && !active) active = true
     }
 
     background: Rectangle { color: root._bg }
@@ -193,6 +194,7 @@ Popup {
                 Layout.bottomMargin: 12
 
                 PlotPage {
+                    id: realtimePage
                     selected: root.currentTab === 0
                     source: "qrc:/maglab/RealtimePage.qml"
                 }
@@ -219,16 +221,24 @@ Popup {
                         restoreMode: Binding.RestoreNone
                     }
                 }
-                // Release the photo and inference resources when leaving their page.
-                Loader {
+                // Keep the preview, viewport and any in-progress generation for this Fly View.
+                PlotPage {
                     id: photoPage
-                    anchors.fill: parent
-                    active: root.visible && root.currentTab === 4
+                    selected: root.currentTab === 4
                     source: "qrc:/maglab/PhotoOverlayPage.qml"
-                    onLoaded: {
-                        item.twinMode = root.twinMode
-                        root.applyCapture()
+                    Binding {
+                        target: photoPage.item
+                        property: "twinMode"
+                        value: root.twinMode
+                        when: !!photoPage.item
                     }
+                    onLoaded: root.applyCapture()
+                }
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: root.visible && (root.currentTab === 0 ? realtimePage :
+                            root.currentTab === 1 ? compensationPage :
+                            root.currentTab === 4 ? photoPage : collectionPage).status === Loader.Loading
                 }
             }
 

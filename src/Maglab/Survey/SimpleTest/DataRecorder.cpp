@@ -1,4 +1,5 @@
 #include "DataRecorder.h"
+#include "../../Common/SurveyTaskFolder.h"
 #include <QFile>
 #include <QTextStream>
 #include <QQueue>
@@ -64,7 +65,7 @@ public:
     }
 
     // 开始录制：打开新文件（主线程调用，锁保护）
-    void startInternal(const QString &dirPath, const QString &fileStem = QString()) {
+    void startInternal(const QString &dirPath, const QString &fileStem, const QString &recordingName) {
         QMutexLocker locker(&m_mutex);
         if (m_running || m_stop) return;
         if (dirPath.isEmpty() || !QDir::isAbsolutePath(dirPath)) {
@@ -91,17 +92,14 @@ public:
         // Each recording gets its own folder beside the scalar/vector data.
         // The raw file and all derived files (compensated CSV, maps) stay in
         // that folder instead of being scattered across the survey root.
-        QString folderName = baseName;
-        QDir sessionDir(dir.filePath(folderName));
-        for (int suffix = 2; QDir().exists(dir.filePath(folderName)); ++suffix) {
-            folderName = QStringLiteral("%1_%2").arg(baseName).arg(suffix);
-            sessionDir = QDir(dir.filePath(folderName));
-        }
-        if (!sessionDir.exists() && !dir.mkpath(folderName)) {
-            qWarning() << "DataRecorderWorker: cannot create session dir" << sessionDir.absolutePath();
+        const QString stem = recordingName.isEmpty() ? baseName : recordingName;
+        if (stem.contains('/') || stem.contains('\\') || stem.contains(':')) return;
+        const QString folder = SurveyTaskFolder::create(dir, baseName, recordingName);
+        if (folder.isEmpty()) {
+            qWarning() << "DataRecorderWorker: cannot create a new session in" << dirPath;
             return;
         }
-        const QString filePath = sessionDir.filePath(baseName + QStringLiteral(".txt"));
+        const QString filePath = QDir(folder).filePath(stem + QStringLiteral(".txt"));
 
         m_file = new QFile(filePath);
         if (!m_file->open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Text)) {
@@ -124,7 +122,8 @@ public:
     }
 
     // 停止录制（写完全部队列后线程仍运行，等待下一次 start）
-    void stopInternal() {
+    bool stopInternal() {
+        bool success = true;
         QMutexLocker locker(&m_mutex);
         m_running = false;
         // Drain under the same lock as the consumer before closing the session.
@@ -136,19 +135,23 @@ public:
         if (m_out) {
             m_out->flush();
             if (m_out->status() != QTextStream::Ok) {
+                success = false;
                 qWarning() << "DataRecorderWorker: stream write failed";
             }
             delete m_out;
             m_out = nullptr;
         }
         if (m_file) {
-            if (!m_file->flush()) {
+            if (!m_file->flush() || m_file->error() != QFileDevice::NoError) {
+                success = false;
                 qWarning() << "DataRecorderWorker: flush failed:" << m_file->errorString();
             }
             m_file->close();
+            success = success && m_file->error() == QFileDevice::NoError;
             delete m_file;
             m_file = nullptr;
         }
+        return success;
     }
 
     // 请求线程退出（析构时调用）
@@ -206,12 +209,12 @@ DataRecorder::~DataRecorder() {
     if (s_instance == this) s_instance = nullptr;
 }
 
-void DataRecorder::startRecord(const QString &dirPath, const QString &fileStem) {
-    if (m_worker) m_worker->startInternal(dirPath, fileStem);
+void DataRecorder::startRecord(const QString &dirPath, const QString &fileStem, const QString &recordingName) {
+    if (m_worker) m_worker->startInternal(dirPath, fileStem, recordingName);
 }
 
-void DataRecorder::stopRecord() {
-    if (m_worker) m_worker->stopInternal();
+bool DataRecorder::stopRecord() {
+    return m_worker && m_worker->stopInternal();
 }
 
 void DataRecorder::push(const QString &line) {

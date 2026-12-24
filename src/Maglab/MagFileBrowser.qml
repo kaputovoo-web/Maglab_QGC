@@ -8,15 +8,18 @@ ColumnLayout {
     id: root
     property var files: []
     property string selectedPath: ""
+    property string renamedPath: ""
     property bool locked: false
     property bool images: false
+    property bool allowTrash: false
+    signal trashRequested(string path)
     property int mode: MagSurveySettings.mode
     property string day: ""
     property string task: ""
     property string kind: ""
     readonly property bool unclassified: files.some(f => f.mode < 0)
     readonly property var byMode: files.filter(f => f.mode === mode).sort((a,b) =>
-        b.day.localeCompare(a.day) || b.task.localeCompare(a.task) || b.modified.localeCompare(a.modified))
+        b.day.localeCompare(a.day) || (b.taskTime || b.task).localeCompare(a.taskTime || a.task) || b.modified.localeCompare(a.modified))
     readonly property var days: [qsTr("全部日期")].concat(Array.from(new Set(byMode.map(f => f.day))).sort().reverse())
     readonly property var byDay: day ? byMode.filter(f => f.day === day) : byMode
     readonly property var tasks: [qsTr("全部任务")].concat(Array.from(new Set(byDay.map(f => f.task))))
@@ -26,7 +29,34 @@ ColumnLayout {
     signal picked(var file)
     spacing: 9
 
+    MagSurveyNamePopup {
+        id: renamePopup
+        property bool filtered: false
+    }
+    Connections {
+        target: MagLabPaths
+        function onSurveyFileRenamed(oldPath, newPath) {
+            if (renamePopup.filePath !== oldPath) return
+            // All pickers refresh their own models. Keep the edited row in view
+            // without activating it as the training file, target or new map.
+            root.renamedPath = newPath
+            Qt.callLater(root.revealFile)
+        }
+    }
+    function revealFile() {
+        const path = renamedPath
+        if (!path) return
+        const file = files.find(f => f.path === path)
+        if (!file) return
+        renamedPath = ""
+        if (renamePopup.filtered) task = file.task
+        if (needle && !results.some(f => f.path === path)) search.clear()
+        const index = results.findIndex(f => f.path === path)
+        if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
+    }
+
     function reset(preferredMode) {
+        renamedPath = ""
         day = ""
         task = ""
         kind = ""
@@ -35,6 +65,7 @@ ColumnLayout {
         if (!locked && files.length && !files.some(f => f.mode === mode)) mode = files[0].mode
     }
     onFilesChanged: {
+        if (renamedPath) Qt.callLater(root.revealFile)
         if (day && !files.some(f => f.mode === mode && f.day === day)) { day = ""; task = "" }
         if (task && !files.some(f => f.mode === mode && (!day || f.day === day) && f.task === task)) task = ""
     }
@@ -57,12 +88,12 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 5
         Repeater {
-            model: [qsTr("标量"), qsTr("矢量"), qsTr("未分类")]
+            model: [qsTr("标量"), qsTr("矢量"), qsTr("仿真"), qsTr("未分类")]
             MagUi.Action {
                 required property int index
                 required property string modelData
-                readonly property int value: index === 2 ? -1 : index
-                visible: root.locked ? root.mode === value : (index < 2 || root.unclassified)
+                readonly property int value: index === 3 ? -1 : index
+                visible: root.locked ? root.mode === value : (index < 2 || (index === 2 ? root.files.some(f => f.mode === 2) : root.unclassified))
                 text: modelData
                 primary: root.mode === value
                 horizontalPadding: 10
@@ -135,7 +166,7 @@ ColumnLayout {
             hoverEnabled: true
             highlighted: modelData.path === root.selectedPath
             onClicked: root.picked(modelData)
-            ToolTip.visible: hovered && !pressed
+            ToolTip.visible: hovered && !pressed && !trash.hovered
             ToolTip.delay: 700
             ToolTip.text: modelData.path
             background: Rectangle {
@@ -172,6 +203,7 @@ ColumnLayout {
                     spacing: 4
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: root.displayName(entry.modelData)
                         color: "#132F49"
                         font.pixelSize: 14
@@ -180,13 +212,31 @@ ColumnLayout {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: entry.modelData.day + "   ·   " + entry.modelData.task + "   ·   " + entry.modelData.size
+                        textFormat: Text.PlainText
+                        text: entry.modelData.day + "   ·   "
+                              + (entry.modelData.kind === "raw" ? (entry.modelData.taskTime || entry.modelData.task) : entry.modelData.task)
+                              + "   ·   " + entry.modelData.size
                         color: "#537089"
                         font.pixelSize: 12
                         elide: Text.ElideRight
                     }
                 }
                 MagUi.Caption { visible: list.width > 540; text: entry.modelData.modified }
+                MagUi.Action {
+                    visible: !root.images
+                    flatStyle: true
+                    text: qsTr("改名")
+                    horizontalPadding: 8
+                    onClicked: {
+                        renamePopup.filtered = !!root.task
+                        renamePopup.edit(entry.modelData.path)
+                    }
+                }
+                MagUi.TrashButton {
+                    id: trash
+                    visible: root.allowTrash
+                    onClicked: root.trashRequested(entry.modelData.path)
+                }
                 Text { text: entry.highlighted ? "✓" : "›"; color: "#087B7B"; font.pixelSize: 19 }
             }
         }

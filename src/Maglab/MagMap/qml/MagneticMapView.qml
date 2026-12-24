@@ -406,7 +406,14 @@ Item {
                 MagFilePicker {
                     Layout.fillWidth: true
                     text: qsTr("加载数据")
+                    id: surveyPicker
                     title: qsTr("MagMap · 选择测量数据")
+                    Connections {
+                        target: MagLabPaths
+                        function onSurveyPathChanged(oldPath, newPath) {
+                            if (surveyPicker.model.length) surveyPicker.model = MagLabPaths.surveyFiles()
+                        }
+                    }
                     enabled: !magneticMapController.busy
                     allowImport: true
                     onRefreshRequested: model = MagLabPaths.surveyFiles()

@@ -2,10 +2,10 @@
 (function (global) {
     'use strict';
     const defaults={quality:1,style:'clear',water:true,reflection:true,grid:true,floor:true,fog:1,wave:.15,opacity:1,
-        attitude:true,aircraft:true,track:true,route:true,waypoints:true,home:true,projection:true,sensors:false,
-        chart:true,centerMap:true,photoLayer:true,candidateLayer:true,peaks:true,legend:true,objects:true,ship:true,target:true,stats:false,
-        threshold:10,draft:2.15,shipSpeed:.12,shipHeading:110,shipLon:120.40030,shipLat:35.79982,
-        targetLon:120.399867,targetLat:35.799928};
+        attitude:true,aircraft:true,track:true,route:true,waypoints:true,home:true,pad:true,projection:true,sensors:false,
+        chart:true,centerMap:true,photoLayer:true,candidateLayer:true,peaks:true,legend:true,objects:true,target:true,stats:false,
+        tailAngle:28,detectorEnabled:true,detector:'threshold',obfScale:10,obfMin:2,signal:true,signalSmall:false,signalSeconds:15,
+        threshold:10};
     // Native select popups can be clipped or hidden behind the Qt Quick host.
     // Keep the original selects as the model and render one viewport-level list.
     function installMenus() {
@@ -105,7 +105,7 @@
         const el=id=>document.getElementById(id);
         const o={...defaults}, prefs={};
         const selectedChannels={scalar:'d',vector:'d'};
-        const system=s=>(s.channels.ax?'vector':'scalar')+(s.channels.itl?'-itl':s.channels.amc?'-amc':'');
+        const system=s=>api.simulation()?'simulation':(s.channels.ax?'vector':'scalar')+(s.channels.itl?'-itl':s.channels.amc?'-amc':'');
         let channelList=null;
         const map=global.MagTwinMap.create(T,scene,el,api);
         let lastSurvey=null, lastRange=null, lastMid=null, lastSource='', lastLegend='';
@@ -120,6 +120,12 @@
             if(saved.magColors===1 && global.MagTwinCharts.palettes[saved.survey?.palette])
                 prefs.palette=saved.survey.palette;
         } catch (_) { /* WebEngine private profile */ }
+        const scope=global.MagTwinSignal.scope(el,map);
+        const durations=[15,30,60,100];
+        if(!durations.includes(o.signalSeconds))o.signalSeconds=15;
+        if(o.detector!=='obf')o.detector='threshold';
+        el('signalToggle').onclick=()=>set('signalSmall',!o.signalSmall);
+        el('signalSeconds').onclick=()=>set('signalSeconds',durations[(durations.indexOf(o.signalSeconds)+1)%durations.length]);
         const survey=()=>api.survey();
         function save() {
             try { localStorage.setItem('maglab.twin.display.v3',JSON.stringify({...o,magColors:1,survey:prefs})); } catch (_) {}
@@ -133,7 +139,6 @@
                 survey().configure({[key]:value});
             } else {
                 if(key==='style'||key==='target')map.close();
-                if(key==='targetLon'||key==='targetLat')map.resetDemo();
                 o[key]=value;
             }
             save();
@@ -141,6 +146,9 @@
         }
         function refresh() {
             for(const update of bindings) update();
+            el('detectorMethod').hidden=!o.detectorEnabled;
+            el('thresholdOptions').hidden=!o.detectorEnabled || o.detector==='obf';
+            el('obfOptions').hidden=!o.detectorEnabled || o.detector!=='obf';
             const s=survey();
             const n=s.options.levels, table=global.MagTwinCharts.lut(s.options.palette,s.options.reverse,n);
             const stops=Array.from({length:n},(_,i)=>
@@ -161,7 +169,7 @@
                 option.textContent=key==='d'?(vector?'模长差 · '+name:'D · S₁ − S₂'):name;
                 input.appendChild(option);
             }
-            el('channelMode').textContent=vector?'矢量 · 原始轴':'标量通道';
+            el('channelMode').textContent=api.simulation()?'矢量 · NED':vector?'矢量 · 原始轴':'标量通道';
             const channel=selectedChannels[system(s)]??(s.channels.itl?'itl':s.channels.amc?'amc':'d');
             if(s.options.channel!==channel)s.configure({channel});
             input.value=s.options.channel;
@@ -169,7 +177,7 @@
         }
         function changeSurvey() {
             lastSurvey=survey();
-            lastSurvey.configure(prefs);
+            lastSurvey.configure(api.simulation()?{...prefs,window:prefs.window??0}:prefs);
             channelList=null;
             syncChannels(lastSurvey);
             map.reset();
@@ -206,30 +214,31 @@
             }
         }
         checks('flightOptions',{attitude:'姿态仪',aircraft:'机体',track:'实际航迹',route:'规划航线',waypoints:'航点',home:'返航点',sensors:'探头中心',
-            projection:'投影线',centerMap:'局部图跟随'});
+            pad:'起飞台',projection:'投影线',centerMap:'局部图跟随'});
         checks('magOptions',{reading:'实时标注',profile:'磁场曲线',curtain:'三维幕帘',surface:'海面测线',map:'磁图',contours:'等值线',
             zero:'去基线',fill:'线间插值'},true);
         checks('paletteOptions',{reverse:'色图反转'},true);
         // Labels and projections belong to the viewport, not the survey data.
-        checks('fusionOptions',{photoLayer:'照片叠加',candidateLayer:'检测候选'});
-        checks('magOptions',{legend:'色棒',peaks:'异常峰值'});
+        checks('fusionOptions',{peaks:'检测点',candidateLayer:'YOLO 点',photoLayer:'照片叠加',objects:'点位编号'});
+        checks('magOptions',{legend:'色棒',signal:'信号窗'});
         checks('diagnostics',{stats:'性能统计'});
         checks('seaOptions',{water:'动态海面',reflection:'水面反光',grid:'参考网格',floor:'海底 −120 m',chart:'本地边界'});
-        checks('demoOptions',{ship:'船只',target:'模拟异常点',objects:'对象标注'});
+        checks('demoOptions',{target:'仿真目标'});
         ranges('magRanges',[['offset','偏移 m',0,12,.2],['gain','振幅倍率',.1,3,.1],
             ['radius','线旁邻域 m',1,12,1],['interval','等值间隔',1,25,1],['opacity','磁图透明度',.05,1,.05]],true);
-        ranges('magRanges',[['threshold','异常阈值',1,100,1]]);
+        ranges('tailOptions',[['tailAngle','机尾俯角 °',12,42,1]]);
+        bind(el('detectorEnabled'),'detectorEnabled',false);
+        bind(el('detector'),'detector',false);
+        ranges('thresholdOptions',[['threshold','阈值 nT',1,100,1]]);
+        ranges('obfOptions',[['obfScale','尺度 m',3,40,1],['obfMin','RMS nT',.5,20,.5]]);
         ranges('seaRanges',[['fog','海雾',0,2,.1],['wave','浪幅 m',0,.55,.01],['opacity','水面不透明度',0,1,.05]]);
-        ranges('demoRanges',[['draft','吃水 m',1,3,.05],['shipSpeed','船速 m/s',0,.5,.01],['shipHeading','船向 °',0,359,1]]);
-        for(const [key,title] of [['shipLon','船只经度'],['shipLat','船只纬度'],['targetLon','异常点经度'],['targetLat','异常点纬度']]){
-            const label=document.createElement('label'), input=document.createElement('input');
-            label.textContent=title+' °';
-            const origin=key.endsWith('Lon')?120.4:35.8;
-            Object.assign(input,{type:'number',step:.000001,min:origin-.005,max:origin+.005});
-            input.onchange=()=>set(key,input.value && input.checkValidity()?+input.value:o[key],false);
-            bindings.push(()=>input.value=o[key]);
-            label.appendChild(input);el('demoRanges').appendChild(label);
-        }
+        const simulation=global.MagTwinPlan.editor(el,api.runSimulation,map.configureTarget);
+        el('setupSimulation').onclick=el('editSimulation').onclick=()=>{
+            const marine=api.simulation();
+            if(!marine)return;
+            open(false);
+            simulation.open(marine.plan);
+        };
         for(const name of Object.keys(global.MagTwinCharts.palettes)){
             const item=document.createElement('option');
             item.value=item.textContent=name;el('palette').appendChild(item);
@@ -317,7 +326,25 @@
         };
         map.bindChart(()=>set('centerMap',false,false));
         function setEvidence(packet){
+            if((packet.simToken||0)!==(api.simulation()?.token||0))return;
+            if((packet.replayToken||0)!==(api.player()?.token||0))return;
             map.setEvidence(packet);
+            const list=el('yoloList');
+            list.textContent='';
+            const points=map.candidates();
+            list.hidden=!points.length;
+            points.forEach((point,i)=>{
+                const row=document.createElement('button');
+                row.textContent=point.label+'   '+point.lat.toFixed(6)+'°   '+point.lon.toFixed(6)+'°';
+                row.onclick=()=>{
+                    open(false);
+                    if(o.style==='natural')set('style','clear',false);
+                    if(!o.candidateLayer)set('candidateLayer',true,false);
+                    map.focusEvidence(true,i);
+                    row.blur?.();
+                };
+                list.appendChild(row);
+            });
             const count=map.count();
             el('fusionSummary').textContent=[packet.corrected,packet.image?'已同步叠加图':'',
                 count?count+' 个候选点':''].filter(Boolean).join(' · ');
@@ -325,13 +352,22 @@
             el('locateFusion').disabled=!map.hasEvidence();
             el('nextCandidate').disabled=!count;
         }
+        let nextReplayToken=0,readId=0;
+        function stageReplay(token){nextReplayToken=token;}
         for(const id of ['file','geojson'])el(id).onchange=async event=>{
             const input=event.target, file=input.files[0];
             if(!file)return;
+            const token=nextReplayToken, currentRead=id==='file'?++readId:0;
+            if(id==='file')nextReplayToken=0;
             try {
                 if(file.size> (id==='file'?40000000:5000000)) throw Error('文件过大，请分区或分段导入');
                 const text=await file.text();
-                if(id==='file') api.replay({...global.MagTwinReplay.parse(text,el('clockType').value==='seconds'),file:file.name});
+                if(id==='file'){
+                    if(currentRead!==readId)return;
+                    const hz=el('replayHz');
+                    if(hz.validity && !hz.validity.valid)throw Error('采样率范围 1–500 Hz');
+                    api.replay({...global.MagTwinReplay.parse(text,el('clockType').value==='seconds',Number(hz.value||0)),file:file.name,token});
+                }
                 else map.setChart(JSON.parse(text),api.project);
                 open(false);
             } catch (e) {el('status').textContent=e.message;}
@@ -344,10 +380,12 @@
         el('stop').onclick=()=>api.switchTo('marine');
         global.addEventListener('keydown',event=>{
             if(event.key==='Escape'){
+                if(!el('review').hidden){map.close();return;}
+                simulation.close();
                 el('runChoice').hidden=true;
                 open(false);
             }
-            if(event.target?.matches?.('input, select'))return;
+            if(!el('simulation').hidden || event.target?.matches?.('input, select'))return;
             if(event.key==='Home')api.camera('follow');
         });
         let dockWidth=0, dockHeight=0;
@@ -356,8 +394,9 @@
             dockHeight=v.dockHeight||0;
             document.documentElement.style.setProperty('--top',Math.max(52,v.top+3)+'px');
         }
-        let recorder=null, detection={available:false};
+        let recorder=null, detection={available:false}, activeReplay=0,wasEnded=false;
         function setDetection(update) {
+            if((update.simToken||0)!==(api.simulation()?.token||0))return;
             detection=update;
             refreshRecorder();
         }
@@ -365,18 +404,45 @@
             if(!e.isTrusted || el('detectRun').hidden || detection.busy || recorder?.active)return;
             if(o.style==='natural')set('style','clear',false);
             if(!o.candidateLayer)set('candidateLayer',true,false);
-            console.info('MAGTWIN_DETECT');
+            const replay=api.player();
+            if(replay && !replay.ended)return;
+            const demo=api.simulation();
+            if(demo && (!demo.ended || detection.simToken!==demo.token))return;
+            console.info('MAGTWIN_DETECT:'+(demo?-demo.token:(replay?.token||0)));
+        };
+        el('simEnd').onclick=()=>{api.simulation()?.finish();refreshRecorder();};
+        el('simAgain').onclick=()=>{
+            const demo=api.simulation();
+            if(demo?.ended)api.runSimulation({...demo.plan,recordData:demo.autoSave});
+        };
+        el('simSave').onclick=e=>{
+            const demo=api.simulation();
+            if(e.isTrusted && demo?.ended && !el('simSave').disabled)
+                console.info('MAGTWIN_SIM:'+demo.token+':save:');
         };
         function refreshRecorder() {
             const button=el('capture');
             button.hidden=!recorder || el('sceneMode').value!=='marine';
             if(button.hidden || recorder.active || !recorder.listening)el('runChoice').hidden=true;
             const detect=el('detectRun');
-            detect.hidden=button.hidden || recorder?.active || !detection.available;
-            detect.disabled=!!detection.busy;
-            detect.textContent=detection.busy?'检测中…':detection.error?'检测失败 · 重试':
-                detection.count>=0?'YOLO · '+detection.count:'YOLO 检测';
-            detect.title=detection.error||'检测本次磁图';
+            const replay=api.player();
+            const demo=api.simulation(), end=!!demo?.ended;
+            const same=(detection.simToken||0)===(demo?.token||0) && (detection.token||0)===(replay?.token||0);
+            const ready=demo?end:replay?replay.ended && !!replay.token:!button.hidden;
+            el('simEnd').hidden=!demo || end;
+            el('simEnd').textContent=demo?.autoSave?'结束并保存':'结束仿真';
+            el('simAgain').hidden=!end;
+            const save=el('simSave');
+            save.hidden=!end || (same && detection.trashed);
+            save.disabled=!same || !detection.complete || detection.busy || detection.saved;
+            save.textContent=!same?'整理中…':detection.saved?'已保存':detection.saveError?'保存失败':!detection.complete?'整理中…':'保存';
+            save.title=detection.saveError||detection.file||'保存仿真数据';
+            save.classList.toggle('error',!!detection.saveError);
+            detect.hidden=el('yoloMenu').hidden=!ready || !!recorder?.active || !same || detection.trashed || (!demo && !detection.available);
+            detect.disabled=!!detection.busy || !detection.available;
+            detect.textContent=detection.busy?'检测中…':detection.error?'重试 YOLO':
+                detection.count>=0?'YOLO · '+detection.count:'YOLO';
+            detect.title=detection.error||(!detection.available && demo?'需要完整记录和 LibTorch':'检测本次磁图');
             if(button.hidden)return;
             button.disabled=!recorder.active && !recorder.listening;
             button.textContent=recorder.active?'结束绘图并停录':button.disabled?'航磁未连接':'开始绘图并记录';
@@ -415,13 +481,23 @@
         function mode(name,connected) {
             showModes(false);
             el('sceneMode').value=name;
+            const token=api.player()?.token||0;
+            if(activeReplay!==token){
+                activeReplay=token;
+                setEvidence({replayToken:token});
+                console.log('MAGTWIN_REPLAY:'+token);
+            }
+            wasEnded=false;
+            if(api.simulation())setEvidence({simToken:api.simulation().token});
             refreshRecorder();
             el('demo').disabled=connected;
             el('file').disabled=connected;
             el('record').hidden=name!=='replay';
             el('playback').hidden=name!=='replay';
-            el('objectsPanel').hidden=name!=='demo';
-            el('datum').textContent=name==='demo'?'模拟测线':name==='replay'?'相对首个定位点':'起飞点 0 m · 非实测海图';
+            simulation.close();
+            el('objectsPanel').hidden=el('setupSimulation').hidden=name!=='demo';
+            el('inspectSource').disabled=!api.simulation()?.target;
+            el('datum').textContent=name==='demo'?'海域仿真':'海平面 0 m · 非实测海图';
             el('tools').hidden=el('mini').hidden=false;
             changeSurvey();
         }
@@ -437,15 +513,15 @@
             syncChannels(s);
             state.stale=stale;
             state.settings={...o,map:s.options.map,reading:s.options.reading};
-            state.unit=state.demo?'模拟':'nT';
+            state.unit='nT';
             state.dockWidth=dockWidth;
             state.dockHeight=dockHeight;
             map.draw(state);
             if(now-lastInfo<50 && lastSource===state.source)return;
+            el('tailOptions').hidden=state.source!=='LIVE';
+            scope.draw(state);
             lastInfo=now;
             lastSource=state.source;
-            if(!state.demo&&!api.player())el('datum').textContent=state.source==='PROBE'?
-                '首个定位点为 0 m':'起飞点 0 m · 非实测海图';
             el('source').hidden=!['DEMO','REPLAY','PROBE'].includes(state.source);
             el('source').textContent=el('source').hidden?'':state.source==='PROBE'?'独立探头':state.source;
             el('recenter').disabled=!state.subject && (!p || p.x===undefined);
@@ -474,19 +550,24 @@
                 for(const [id,n] of [['low',-1],['mid',0],['high',1]])el(id).textContent=(s.mid+s.range*n).toFixed(2);
             }
             const player=api.player();
+            if(state.demo && wasEnded!==state.demo.ended){
+                wasEnded=state.demo.ended;
+                refreshRecorder();
+            }
             if(player?.skipped)el('quality').textContent+=' · 跳过 '+player.skipped+' 行';
             if(player){
+                if(wasEnded!==player.ended){wasEnded=player.ended;refreshRecorder();}
                 el('pause').textContent=player.playing?'暂停':'播放';
                 el('seek').max=player.duration;
                 el('seek').value=player.time;
-                el('elapsed').textContent=(player.time/1000).toFixed(1)+' s';
+                el('elapsed').textContent=(player.time/1000).toFixed(1)+' s · '+player.hz+' Hz';
             }
             const n=Math.min(50,s.history.length);
             const span=n>1?p.ms-s.history.at(-n).ms:0;
             const rate=span>0?(n-1)*1000/span:null;
             console.log('MAGTWIN_HUD:'+JSON.stringify({...state.frame,source:state.source,
                 attitudeVisible:o.attitude,modeBounds:modeBounds(),
-                reviewOpen:!el('review').hidden,panelOpen:!drawer.hidden || !el('review').hidden,rate:stale?null:rate,mag:stale?quality:(p.vector?'VEC':'S1/S2'),valid:!!state.subject}));
+                reviewOpen:!el('review').hidden || !el('simulation').hidden,panelOpen:!drawer.hidden || !el('review').hidden || !el('simulation').hidden,rate:stale?null:rate,mag:stale?quality:(p.vector?'VEC':'S1/S2'),valid:!!state.subject}));
             el('stats').hidden=!o.stats;
             if(now-started>=1000) {
                 if(o.stats&&interval.length) {
@@ -500,7 +581,7 @@
                 frames=0;started=now;interval=[];maxFrame=0;
             }
         }
-        return {o,draw,viewport,mode,map,setDetection,setSurveySettings,setEvidence,detect:()=>set('style','clear',false),close:()=>open(false)};
+        return {o,draw,viewport,mode,map,stageReplay,setDetection,setSurveySettings,setEvidence,detect:()=>set('style','clear',false),close:()=>open(false)};
     }
     global.MagTwinScene={create};
 })(window);

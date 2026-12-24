@@ -9,11 +9,11 @@
         return new DataView(bytes.buffer);
     }
 
-    function geometry(THREE, src) {
+    function geometry(THREE, src, carbon = false) {
         const vertices = binary(src.vertices);
         const indices = binary(src.indices);
         const positions = new Float32Array(3 * src.n);
-        // Preserve the export's display colours in the offline viewer's linear output pipeline.
+        // The shared decoder also handles vessels and anomaly targets in their original colours.
         const colors = new Uint8Array(3 * src.n);
         const normals = src.normals ? new Int8Array(3 * src.n) : null;
         const stride = normals ? 12 : 10;
@@ -25,6 +25,14 @@
                 positions[3 * i + k] = src.lo[k] + (src.hi[k] - src.lo[k]) * fraction;
                 colors[3 * i + k] = vertices.getUint8(stride * i + 6 + k);
                 if (normals) normals[3 * i + k] = vertices.getInt8(stride * i + 9 + k);
+            }
+            if (carbon) {
+                // Keep the shading contrast between housings, struts and blades without retaining any paint.
+                const j = 3 * i;
+                const shade = 11 + Math.round((colors[j] + 2 * colors[j + 1] + colors[j + 2]) / 80);
+                colors[j] = shade;
+                colors[j + 1] = shade + 3;
+                colors[j + 2] = shade + 7;
             }
         }
         for (let i = 0; i < index.length; ++i) {
@@ -51,8 +59,19 @@
         visual.rotation.z = Math.PI;
         root.add(visual);
         const material = new THREE.MeshPhongMaterial({
-            vertexColors: true, shininess: 33, side: THREE.DoubleSide
+            vertexColors: true, shininess: 36, specular: 0x28313a, side: THREE.DoubleSide
         });
+        // Local coordinates keep the weave attached to each moving blade. Fade at distance.
+        material.onBeforeCompile = shader => {
+            shader.vertexShader = 'varying vec2 carbonUV;\n' + shader.vertexShader.replace(
+                '#include <begin_vertex>', `#include <begin_vertex>
+                carbonUV = position.xy + position.z * vec2(.72, -.54);`);
+            shader.fragmentShader = 'varying vec2 carbonUV;\n' + shader.fragmentShader.replace(
+                '#include <color_fragment>', `#include <color_fragment>
+                vec2 weave = vec2(carbonUV.x + carbonUV.y, carbonUV.x - carbonUV.y) * 380.;
+                float detail = 1. - smoothstep(.65, 2.8, length(vViewPosition));
+                diffuseColor.rgb *= 1. + .16 * detail * sin(weave.x) * sin(weave.y);`);
+        };
         function dispose() {
             root.removeFromParent();
             for (const mesh of visual.children) mesh.geometry.dispose();
@@ -63,7 +82,7 @@
         try {
             for (const name of ['U', 'R1', 'R2', 'R3', 'R4']) {
                 const src = global.MagTwinUAVData[name];
-                const mesh = new THREE.Mesh(geometry(THREE, src), material);
+                const mesh = new THREE.Mesh(geometry(THREE, src, true), material);
                 mesh.name = name;
                 // Blade vertices are relative to their own hub, not the aircraft origin.
                 mesh.position.fromArray(src.pivot);
@@ -96,9 +115,14 @@
         mesh.userData.simulated = true;
         return mesh;
     }
-    // Mesh-derived centres of the two housings, not surveyed GNSS lever arms.
-    function probes(T, position, attitude) {
-        return [-.57,.57].map(x => new T.Vector3(x,0,-.283).applyQuaternion(attitude).add(position));
+    // Body axes of both models are right/forward/up. Q3000 offsets are from
+    // the nose tip and the midline trailing edge of the inverted V in the mesh.
+    const wingMounts=Object.freeze({nose:0.624,noseDown:0.064,tail:1.156,tailDown:-0.349});
+    function probes(T,position,attitude,mounts=null){
+        const local=mounts
+            ? [[0,mounts.nose,-mounts.noseDown],[0,-mounts.tail,-mounts.tailDown]]
+            : [[-.57,0,-.283],[.57,0,-.283]];
+        return local.map(v=>new T.Vector3(...v).applyQuaternion(attitude).add(position));
     }
-    global.MagTwinModels = Object.freeze({ createVehicle, createDemoMesh, geometry, probes });
+    global.MagTwinModels = Object.freeze({ createVehicle, createDemoMesh, geometry, probes, wingMounts });
 })(window);

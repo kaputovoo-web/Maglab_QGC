@@ -35,6 +35,29 @@ QtObject {
         }
     }
 
+    component TrashButton: Button {
+        id: trash
+        implicitWidth: ScreenTools.isMobile ? 42 : 34
+        implicitHeight: implicitWidth
+        padding: 6
+        hoverEnabled: true
+        display: AbstractButton.IconOnly
+        icon.source: "qrc:/res/TrashCan.svg"
+        icon.width: 19
+        icon.height: 19
+        icon.color: !enabled ? "#ABBAC4" : down ? "#A7321F" : "#D45937"
+        Accessible.name: qsTr("移至回收站")
+        ToolTip.visible: hovered && !pressed
+        ToolTip.delay: 500
+        ToolTip.text: Accessible.name
+        background: Rectangle {
+            radius: 8
+            color: trash.down ? "#FADACE" : trash.hovered || trash.visualFocus ? "#FFF0EA" : "transparent"
+            border.width: trash.visualFocus ? 1 : 0
+            border.color: "#E47854"
+        }
+    }
+
     component Field: QGCTextField {
         id: field
         implicitHeight: ScreenTools.isMobile ? 40 : 34

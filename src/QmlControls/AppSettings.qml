@@ -138,6 +138,7 @@ Rectangle {
         if (_selectedPageIndex !== pageIndex) {
             _selectedPageIndex = pageIndex
             rightPanel.source = url
+            return // onLoaded applies the current section, even after rapid tab changes.
         }
 
         // Apply section filter after the page is loaded
@@ -338,6 +339,8 @@ Rectangle {
                             icon.source:   pageIconUrl
                             expandable:    hasMultipleSections
                             expanded:      isExpanded
+                            instantSelection: true
+                            autoExclusive: false
                             checked:       isSelected && settingsView._selectedSectionIndex === -1
                             visible:       pageName !== "Divider" && pageAvailable
 
@@ -457,6 +460,8 @@ Rectangle {
     Loader {
         id:                     rightPanel
         objectName:             "settings_rightPanel"
+        asynchronous:           true
+        visible:                status === Loader.Ready
         anchors.leftMargin:     _horizontalMargin
         anchors.rightMargin:    _horizontalMargin
         anchors.topMargin:      _verticalMargin

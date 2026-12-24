@@ -245,7 +245,8 @@ set_source_files_properties(StartupBrandOverlay.qml PROPERTIES QT_RESOURCE_ALIAS
 qt_add_resources(${CMAKE_PROJECT_NAME} maglab_collection_page
     PREFIX "/maglab"
     FILES Survey/SimpleTest/CollectionPage.qml Survey/SimpleTest/MediaCapturePage.qml
-          Survey/SimpleTest/MagMapGalleryPage.qml MagLabPanel.qml MagUi.qml MagFileBrowser.qml MagFilePicker.qml MagPlot.qml StartupBrandOverlay.qml
+          Survey/SimpleTest/MagMapGalleryPage.qml MagLabPanel.qml MagUi.qml MagSurveyNamePopup.qml MagTrashPopup.qml MagRecycleBin.qml MagStoragePreview.qml
+          MagFileBrowser.qml MagFilePicker.qml MagPlot.qml StartupBrandOverlay.qml
           Images/Adjust.svg
           Images/Survey.svg
           Images/Capture.svg

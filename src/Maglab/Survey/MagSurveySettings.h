@@ -24,6 +24,8 @@ class MagSurveySettings : public QObject
     Q_PROPERTY(bool heartbeatEnabled READ heartbeatEnabled WRITE setHeartbeatEnabled NOTIFY heartbeatEnabledChanged)
     Q_PROPERTY(bool autoCollect READ autoCollect WRITE setAutoCollect NOTIFY autoCollectChanged)
     Q_PROPERTY(bool autoSave READ autoSave WRITE setAutoSave NOTIFY autoSaveChanged)
+    Q_PROPERTY(bool autoNumberTasks READ autoNumberTasks NOTIFY taskNamingChanged)
+    Q_PROPERTY(QString taskPrefix READ taskPrefix NOTIFY taskNamingChanged)
     Q_PROPERTY(QString magMapInterpolation READ magMapInterpolation WRITE setMagMapInterpolation NOTIFY magMapSettingsChanged)
     Q_PROPERTY(int magMapLevels READ magMapLevels WRITE setMagMapLevels NOTIFY magMapSettingsChanged)
     Q_PROPERTY(int magMapGridSize READ magMapGridSize WRITE setMagMapGridSize NOTIFY magMapSettingsChanged)
@@ -60,6 +62,9 @@ public:
     bool heartbeatEnabled() const { return _heartbeatEnabled; }
     bool autoCollect() const { return _autoCollect; }
     bool autoSave() const { return _autoSave; }
+    bool autoNumberTasks() const { return _autoNumberTasks; }
+    QString taskPrefix() const { return _taskPrefix; }
+    Q_INVOKABLE bool applyTaskNaming(bool enabled, const QString& prefix);
     QString magMapInterpolation() const { return _magMapInterpolation; }
     int magMapLevels() const { return _magMapLevels; }
     int magMapGridSize() const { return _magMapGridSize; }
@@ -105,6 +110,7 @@ signals:
     void heartbeatEnabledChanged();
     void autoCollectChanged();
     void autoSaveChanged();
+    void taskNamingChanged();
     void magMapSettingsChanged();
     void photoAttitudeModeChanged();
     void photoOverlaySettingsChanged();
@@ -127,6 +133,8 @@ private:
     bool _heartbeatEnabled = true;
     bool _autoCollect = true;
     bool _autoSave = false;
+    bool _autoNumberTasks = false;
+    QString _taskPrefix;
     QString _magMapInterpolation = QStringLiteral("tri");
     int _magMapLevels = 30;
     int _magMapGridSize = 200;

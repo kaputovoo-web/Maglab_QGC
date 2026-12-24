@@ -24,10 +24,14 @@ Rectangle {
     property bool draftHeartbeat: true
     property bool draftAutoCollect: true
     property bool draftAutoSave: false
+    property bool draftAutoNumber: false
+    property string draftPrefix: ""
     property string applyStatus: ""
     property string applyError: ""
 
-    readonly property bool dirty: draftMode !== config.mode ||
+    readonly property bool dirty: connectionDirty || draftAutoNumber !== config.autoNumberTasks ||
+                                  draftPrefix.trim() !== config.taskPrefix
+    readonly property bool connectionDirty: draftMode !== config.mode ||
                                   draftScalarProtocol !== config.scalarProtocol ||
                                   draftTransport !== config.transport ||
                                   draftLocalAddress !== config.localAddress ||
@@ -66,6 +70,8 @@ Rectangle {
         draftHeartbeat = config.heartbeatEnabled
         draftAutoCollect = config.autoCollect
         draftAutoSave = config.autoSave
+        draftAutoNumber = config.autoNumberTasks
+        draftPrefix = config.taskPrefix
         applyStatus = ""
         applyError = ""
     }
@@ -101,7 +107,11 @@ Rectangle {
             applyError = qsTr("心跳间隔范围 100–60000 ms")
             return
         }
-        config.applyConfiguration(draftMode, draftTransport,
+        if (!config.applyTaskNaming(draftAutoNumber, draftPrefix)) {
+            applyError = qsTr("任务前缀保存失败，请检查名称和写入权限")
+            return
+        }
+        if (connectionDirty) config.applyConfiguration(draftMode, draftTransport,
                                   localNeeded ? draftLocalAddress.trim() : config.localAddress,
                                   validNumber(draftLocalPort, 1, 65535) ? Number(draftLocalPort) : config.localPort,
                                   remoteNeeded ? draftRemoteAddress.trim() : config.remoteAddress,
@@ -110,7 +120,7 @@ Rectangle {
                                   draftHeartbeat, draftAutoCollect, draftAutoCollect && draftAutoSave,
                                   draftScalarProtocol)
         syncDraft()
-        if (connectNow && !config.autoCollect) sensor.startCollection()
+        if (connectNow && !sensor.collectionActive) sensor.startCollection()
         applyStatus = qsTr("配置已保存")
     }
 
@@ -253,6 +263,33 @@ Rectangle {
                                     onToggled: root.draftAutoSave = checked
                                 }
                             }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                MagUi.Caption { text: qsTr("任务自动编号") }
+                                MagUi.Toggle {
+                                    objectName: "autoNumberTasks"
+                                    checked: root.draftAutoNumber
+                                    onToggled: {
+                                        root.draftAutoNumber = checked
+                                        root.applyError = ""
+                                        if (checked && !root.draftPrefix) prefixField.forceActiveFocus()
+                                    }
+                                }
+                                MagUi.Field {
+                                    id: prefixField
+                                    objectName: "taskPrefix"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 50
+                                    visible: root.draftAutoNumber
+                                    text: root.draftPrefix
+                                    placeholderText: qsTr("任务前缀")
+                                    maximumLength: 48
+                                    onTextEdited: { root.draftPrefix = text; root.applyError = "" }
+                                }
+                                MagUi.Caption { visible: root.draftAutoNumber; text: "_001…" }
+                                Item { visible: !root.draftAutoNumber; Layout.fillWidth: true }
+                            }
                             MagUi.Caption {
                                 Layout.fillWidth: true
                                 visible: !!text
@@ -266,6 +303,7 @@ Rectangle {
                                 MagUi.Action { text: qsTr("保存"); enabled: root.dirty; onClicked: root.applyDraft(false) }
                                 MagUi.Action {
                                     primary: true
+                                    visible: root.connectionDirty || !root.dirty || !root.sensor.collectionActive
                                     text: root.dirty ? qsTr("保存并连接") : root.sensor.collectionActive ? qsTr("断开") : qsTr("连接")
                                     onClicked: {
                                         if (root.dirty) root.applyDraft(true)
