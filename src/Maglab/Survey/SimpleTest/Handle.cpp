@@ -27,6 +27,8 @@
 // 生成结果：全部由工作线程填充，主线程只读取
 // ---------------------------------------------------------------------------
 struct MagmapResult {
+    QImage      raster;
+    int         bands = 32;
     bool        ok = false;
     QString     error;
     QString     imagePath;
@@ -604,6 +606,8 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
     const QString imageName = fileStem.isEmpty()
             ? QStringLiteral("mag%1.jpg").arg(unique)
             : QStringLiteral("%1_map_%2.jpg").arg(fileStem, unique);
+    res.raster = img;
+    res.bands = bands;
     res.imagePath = dir.filePath(imageName);
     QSaveFile imageFile(res.imagePath);
     if (!imageFile.open(QIODevice::WriteOnly) || !img.save(&imageFile, "JPG", 92) || !imageFile.commit()) {
@@ -726,6 +730,7 @@ void Handle::selectSource(QString magmapPath)
     _errorString.clear();
     _progressText.clear();
     _magmapFilePath.clear();
+    _raster = {};
     _mapMinLon = _mapMaxLon = _mapMinLat = _mapMaxLat = qQNaN();
     _mapMinValue = _mapMaxValue = qQNaN();
     emit mapInfoChanged();
@@ -762,6 +767,13 @@ QVariantMap Handle::sourceInfo() const
     }
     info[QStringLiteral("lines")] = lines;
     return info;
+}
+
+QVariantMap Handle::figure() const
+{
+    if (_raster.isNull()) return {};
+    return {{"raster", _raster}, {"bands", _bands}, {"minLon", _mapMinLon}, {"maxLon", _mapMaxLon},
+            {"minLat", _mapMinLat}, {"maxLat", _mapMaxLat}, {"minValue", _mapMinValue}, {"maxValue", _mapMaxValue}};
 }
 
 QVariantMap Handle::valueAtNormalized(double nx, double ny) const
@@ -888,6 +900,8 @@ void Handle::generateMagImage(QVector<MagPoint> samples, int N)
         tf.close();
     }
 
+    _raster = img;
+    _bands = 32;
     _mapMinLon = xmin; _mapMaxLon = xmax;
     _mapMinLat = ymin; _mapMaxLat = ymax;
     _mapMinValue = zmin; _mapMaxValue = zmax;
@@ -971,6 +985,8 @@ void Handle::_onGenerationFinished()
     _cachedPts  = res.pts;
     _cachedTris = res.tris;
     _sampleCount = res.sampleCount;
+    _raster = res.raster;
+    _bands = res.bands;
     _magmapFilePath = res.imagePath;
     _mapMinLon = res.lonMin;
     _mapMaxLon = res.lonMax;

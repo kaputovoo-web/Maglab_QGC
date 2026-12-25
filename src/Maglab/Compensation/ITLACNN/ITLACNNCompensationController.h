@@ -32,6 +32,7 @@ class ITLACNNCompensationController : public QObject
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY outputPathChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorStringChanged)
     Q_PROPERTY(QVariantMap metrics READ metrics NOTIFY metricsChanged)
+    Q_PROPERTY(QVariantMap figure READ figure NOTIFY seriesChanged)
     Q_PROPERTY(QVariantList timeSeries READ timeSeries NOTIFY seriesChanged)
     Q_PROPERTY(QVariantList rawSeries READ rawSeries NOTIFY seriesChanged)
     Q_PROPERTY(QVariantList correctedSeries READ correctedSeries NOTIFY seriesChanged)
@@ -54,9 +55,10 @@ public:
     QString outputPath() const { return _outputPath; }
     QString errorString() const { return _errorString; }
     QVariantMap metrics() const { return _metrics; }
-    QVariantList timeSeries() const { return _timeSeries; }
-    QVariantList rawSeries() const { return _rawSeries; }
-    QVariantList correctedSeries() const { return _correctedSeries; }
+    QVariantMap figure() const { return _figure; }
+    QVariantList timeSeries() const { return _figure.value(QStringLiteral("time")).toList(); }
+    QVariantList rawSeries() const { return _figure.value(QStringLiteral("values")).toList(); }
+    QVariantList correctedSeries() const { return _figure.value(QStringLiteral("corrected")).toList(); }
     int sampleCount() const { return _sampleCount; }
 
     void setTrainingPath(const QString& value);
@@ -99,8 +101,6 @@ private:
     QString _outputPath;
     QString _errorString;
     QVariantMap _metrics;
-    QVariantList _timeSeries;
-    QVariantList _rawSeries;
-    QVariantList _correctedSeries;
+    QVariantMap _figure;
     int _sampleCount = 0;
 };

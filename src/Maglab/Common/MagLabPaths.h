@@ -110,6 +110,8 @@ public:
     ~MagLabFileQuery() override;
     bool busy() const { return _busy; }
     Q_INVOKABLE void refresh(const QString& category, int mode);
+    Q_INVOKABLE void browse(const QString& category, int preferredMode, bool preview = true);
+    Q_INVOKABLE QVariantList page(int mode, const QString& day) const;
     Q_INVOKABLE void loadHistory(const QString& path, int column, bool removeMean);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void purgeTrash(const QStringList& paths);
@@ -118,13 +120,16 @@ public:
 
 signals:
     void ready(const QVariantMap& result);
+    void indexed(const QString& category, const QVariantMap& days, bool partial);
     void busyChanged();
 
 private:
     friend class SurveyNamingTest;
+    void _browse(const QString& root, const QString& category, int preferredMode, bool preview);
     void _refresh(const QString& root, const QString& category, int mode);
     void _trash(const QString& root, const QStringList& purge);
     void _watch(const QFuture<QVariantMap>& future);
     QFutureWatcher<QVariantMap> _watcher;
+    QVariantMap _pages;
     bool _busy = false;
 };

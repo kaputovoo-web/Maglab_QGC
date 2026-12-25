@@ -714,7 +714,8 @@ QVariantList MagLabPaths::surveyFiles()
 }
 
 namespace {
-QVariantList surveyRows(const QString& root, int mode, const QPromise<QVariantMap>* job = nullptr)
+QVariantList surveyRows(const QString& root, int mode, const QPromise<QVariantMap>* job = nullptr,
+                        const QFileInfoList* subset = nullptr)
 {
     QVariantList result;
     if (root.isEmpty()) return result;
@@ -723,7 +724,7 @@ QVariantList surveyRows(const QString& root, int mode, const QPromise<QVariantMa
     const QDir directory(survey);
     readNames(directory, names);
     QHash<QString, QString> labels;
-    const auto files = filesBelow(survey, {"*.txt", "*.csv"}, job);
+    const auto files = subset ? *subset : filesBelow(survey, {"*.txt", "*.csv"}, job);
     for (const QFileInfo& info : files) {
         if (job && job->isCanceled()) return {};
         if (!surveyData(info)) continue;
@@ -752,13 +753,13 @@ QVariantList surveyRows(const QString& root, int mode, const QPromise<QVariantMa
 }
 
 QVariantList imageRows(const QString& root, const QString& category, const QVariantList& surveys,
-                       const QPromise<QVariantMap>* job = nullptr)
+                       const QPromise<QVariantMap>* job = nullptr, const QFileInfoList* subset = nullptr)
 {
     if (category != "photos" && category != "magmap" && category != "photo-overlays") return {};
     if (root.isEmpty()) return {};
     const QStringList filters = {"*.jpg", "*.jpeg", "*.png"};
-    auto files = filesBelow(root + "/" + category, filters, job);
-    if (category == "photos") {
+    auto files = subset ? *subset : filesBelow(root + "/" + category, filters, job);
+    if (!subset && category == "photos") {
         files += filesBelow(root + "/Photo", filters, job);
         files += filesBelow(root + "/magmap", {"vis*.jpg", "vis*.jpeg", "vis*.png"}, job);
         std::stable_sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b) {
@@ -792,6 +793,57 @@ QVariantList imageRows(const QString& root, const QString& category, const QVari
     return result;
 }
 
+// Fast first page for the current date-tree layout. The exhaustive second pass
+// still resolves legacy names, loose files and cross-category associations.
+QFileInfoList firstPage(const QString& root, const QString& category, int mode, const QPromise<QVariantMap>& job)
+{
+    const QDir base(root + "/" + (category.isEmpty() ? QStringLiteral("survey") : category) + "/" + modeFolder(mode));
+    const auto dirs = QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks;
+    const QStringList filters = category.isEmpty() ? QStringList{"*.txt", "*.csv"} : QStringList{"*.jpg", "*.jpeg", "*.png"};
+    QFileInfoList result;
+    for (const auto& day : base.entryList(dirs, QDir::Name | QDir::Reversed)) {
+        if (job.isCanceled()) return {};
+        if (!QDate::fromString(day, Qt::ISODate).isValid()) continue;
+        const QDir dateDir(base.filePath(day));
+        for (const auto& task : dateDir.entryList(dirs, QDir::Name | QDir::Reversed)) {
+            QDirIterator it(dateDir.filePath(task), filters, QDir::Files | QDir::Readable | QDir::NoSymLinks);
+            while (it.hasNext()) {
+                if (job.isCanceled()) return {};
+                result.append(it.nextFileInfo());
+                if (result.size() == 64) return result;
+            }
+        }
+        if (!result.isEmpty()) break;
+    }
+    return result;
+}
+
+QVariantMap pageIndex(QVariantList rows, const QString& category, bool partial)
+{
+    // Sort once on the worker. QML receives only the date keys and requested page.
+    std::stable_sort(rows.begin(), rows.end(), [](const QVariant& l, const QVariant& r) {
+        const auto a = l.toMap(), b = r.toMap();
+        for (const auto& key : {"day", "taskTime", "modified"}) {
+            const int order = a.value(key).toString().compare(b.value(key).toString());
+            if (order) return order > 0;
+        }
+        return false;
+    });
+    QHash<QString, QVariantList> pages;
+    QHash<QString, QStringList> days;
+    for (const auto& row : std::as_const(rows)) {
+        const auto data = row.toMap();
+        const QString mode = data.value("mode").toString(), day = data.value("day").toString();
+        auto& page = pages[mode + "/" + day];
+        if (page.isEmpty()) days[mode].append(day);
+        page.append(row);
+    }
+    QVariantMap index, dates;
+    for (auto it = pages.cbegin(); it != pages.cend(); ++it) index.insert(it.key(), it.value());
+    for (auto it = days.cbegin(); it != days.cend(); ++it) dates.insert(it.key(), it.value());
+    return {{"index", index}, {"days", dates}, {"category", category}, {"partial", partial}};
+}
+
 } // namespace
 
 QVariantList MagLabPaths::surveyFilesForMode(int mode)
@@ -806,12 +858,19 @@ QVariantList MagLabPaths::imageFiles(const QString& category)
 
 MagLabFileQuery::MagLabFileQuery(QObject* parent) : QObject(parent)
 {
+    connect(&_watcher, &QFutureWatcher<QVariantMap>::resultReadyAt, this, [this](int i) {
+        if (!_busy || _watcher.isCanceled()) return;
+        const auto result = _watcher.resultAt(i);
+        if (!result.contains("index")) return;
+        _pages = result.value("index").toMap();
+        emit indexed(result.value("category").toString(), result.value("days").toMap(), result.value("partial").toBool());
+    });
     connect(&_watcher, &QFutureWatcher<QVariantMap>::finished, this, [this] {
         if (!_busy || _watcher.isCanceled()) return;
-        const auto result = _watcher.result();
+        const auto result = _watcher.future().resultCount() ? _watcher.result() : QVariantMap{};
         _busy = false;
         emit busyChanged();
-        if (!_busy) emit ready(result);
+        if (!_busy && !result.isEmpty() && !result.contains("index")) emit ready(result);
     });
 }
 
@@ -843,6 +902,46 @@ void MagLabFileQuery::refresh(const QString& category, int mode)
 {
     // Resolve the singleton on its owning thread. Workers receive only immutable inputs.
     _refresh(MagLabPaths::instance()->rootDir(), category, mode);
+}
+
+void MagLabFileQuery::browse(const QString& category, int preferredMode, bool preview)
+{
+    _browse(MagLabPaths::instance()->rootDir(), category, preferredMode, preview);
+}
+
+void MagLabFileQuery::_browse(const QString& root, const QString& category, int preferredMode, bool preview)
+{
+    if (root.isEmpty() || (!category.isEmpty() && category != "photos" && category != "magmap" && category != "photo-overlays")) {
+        cancel();
+        _pages.clear();
+        emit indexed(category, {}, false);
+        return;
+    }
+    _watch(QtConcurrent::run([root, category, preferredMode, preview](QPromise<QVariantMap>& job) {
+        const auto files = preview ? firstPage(root, category, preferredMode, job) : QFileInfoList{};
+        if (job.isCanceled()) return;
+        if (!files.isEmpty()) {
+            auto quick = category.isEmpty() ? surveyRows(root, -1, &job, &files) : imageRows(root, category, {}, &job, &files);
+            if (!quick.isEmpty()) job.addResult(pageIndex(std::move(quick), category, true));
+        }
+        if (job.isCanceled()) return;
+        auto surveys = surveyRows(root, -1, &job);
+        if (!category.isEmpty() && !job.isCanceled()) surveys = imageRows(root, category, surveys, &job);
+        if (!job.isCanceled()) job.addResult(pageIndex(std::move(surveys), category, false));
+    }));
+}
+
+QVariantList MagLabFileQuery::page(int mode, const QString& day) const
+{
+    const QString prefix = QString::number(mode) + "/";
+    if (!day.isEmpty()) return _pages.value(prefix + day).toList();
+    QVariantList all;
+    auto it = _pages.cend();
+    while (it != _pages.cbegin()) {
+        --it;
+        if (it.key().startsWith(prefix)) all.append(it.value().toList());
+    }
+    return all;
 }
 
 void MagLabFileQuery::purgeTrash(const QStringList& paths)

@@ -59,6 +59,15 @@ Item {
                                          && !_vehicle.vehicleLinkManager.communicationLost)
     property bool _ready: false
     property int _pageEpoch: 0
+
+    function sendModels() {
+        if (_ready && webLoader.item)
+            webLoader.item.runJavaScript("window.MagTwinTargets.syncLibrary(" + JSON.stringify(MagTargetLibrary.models) + ")")
+    }
+    Connections {
+        target: MagTargetLibrary
+        function onModelsChanged() { root.sendModels() }
+    }
     onPresentingChanged: {
         if (!presenting) {
             videoRequested = false
@@ -152,6 +161,14 @@ Item {
         _pushDetection()
     }
     SimulationRecorder { id: simRecorder }
+
+    McJreTracker {
+        id: magneticTracker
+        onResultReady: packet => {
+            if (root._ready && webLoader.item)
+                webLoader.item.runJavaScript("window.maglabOffline?.trackResult(" + JSON.stringify(packet) + ")")
+        }
+    }
     property int _simToken: 0
     property string _simFile: ""
     property bool _simSaved: false
@@ -624,6 +641,7 @@ Item {
                 recordingPicker.openForLoad()
             }
             onLoadingChanged: function(loadRequest) {
+                magneticTracker.reset()
                 const epoch = ++root._pageEpoch
                 root._ready = false
                 root._pickedFile = ""
@@ -639,6 +657,7 @@ Item {
                             return
                         }
                         root._ready = true
+                        root.sendModels()
                         root._sendCameraFov()
                         root._sendViewport()
                         root.statusText = qsTr("离线 Three.js 3D")
@@ -657,6 +676,22 @@ Item {
                 }
             }
             onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
+                if (message.startsWith("MAGTWIN_TRACK:")) {
+                    if (root._ready && root.presenting && message.length <= 16400 &&
+                            /^qrc:\/+amap\/offline\/MagTwinTrack\.js$/.test(sourceID))
+                        magneticTracker.submit(message.slice("MAGTWIN_TRACK:".length))
+                    return
+                }
+                if (message.startsWith("MAGTWIN_MODEL:")) {
+                    if (!root._ready || !/^qrc:\/+amap\/offline\/MagTwinTargets\.js$/.test(sourceID)) return
+                    const request = /^MAGTWIN_MODEL:(user_[a-f0-9]{32}):(\d{1,9}):(\d{1,8})$/.exec(message)
+                    if (!request) return
+                    const offset = Number(request[3])
+                    const block = MagTargetLibrary.chunk(request[1], offset)
+                    runJavaScript("window.MagTwinTargets.receiveMesh(" + JSON.stringify(request[1]) + ","
+                                  + Number(request[2]) + "," + offset + "," + JSON.stringify(block) + ")")
+                    return
+                }
                 if (message.startsWith("MAGTWIN_SIM:")) {
                     if (!root._ready || message.length > 16384 ||
                         !/^qrc:\/+amap\/offline\/MagTwin(Marine|Scene)\.js$/.test(sourceID)) return

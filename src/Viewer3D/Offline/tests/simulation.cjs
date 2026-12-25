@@ -98,6 +98,13 @@ console.log('PASS: deterministic turns, constant speed, depth limits, synchroniz
     assert.equal(back.y,4);
     assert.equal(back.heading,270);
     assert.deepEqual(sourcePosition(ship,7),sourcePosition(ship,0));
+    const {referenceMotion,referenceTrail}=MagTwinField;
+    assert.equal(referenceMotion(t,1).vy,2);
+    assert.equal(referenceMotion(t,2).vx,2);
+    assert.equal(referenceMotion(t,3.5).vx,0);
+    assert.equal(referenceMotion(ship,4).vx,-2);
+    assert.deepEqual(referenceTrail(t,2).map(q=>[q.x,q.y]),[[10,-4],[10,-1],[11,-1]]);
+    assert.equal(referenceTrail(ship,70).length,3);
     const movingPlan={...p,targets:[t,ship]};
     const predicted=preview(movingPlan,t);
     const run=MagTwinMarine.create(T,new T.Group(),()=>{},{surfaceZ:0},{...p,targets:[t]},false,false);

@@ -407,6 +407,13 @@ Item {
                         Layout.fillWidth: true
                         SectionTitle { text: qsTr("原始曲线") }
                         Item { Layout.fillWidth: true }
+                        MagUi.Choice {
+                            id: timeMode
+                            Layout.preferredWidth: 116
+                            model: ["Time (s)", "HHMMSS"]
+                            font.family: "Times New Roman"
+                        }
+                        FigureSaveButton { figure: historyFigure }
                         MagUi.Action {
                             objectName: "clearCompensation"
                             text: qsTr("清屏")
@@ -454,23 +461,20 @@ Item {
                             }
                         }
                     }
-                    MagPlot {
+                    MagFigure {
+                        id: historyFigure
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(176, (root.height - 314) / 2)
-                        series: [{values: root.historyData.values || [], color: "#296EC7"}]
-                        times: root.historyData.time || []
-                        indices: root.historyData.indices || []
-                        cleared: root.hideHistory
-                        emptyText: historyQuery.busy || fileQuery.busy ? qsTr("读取中…") : root.historyData.error || qsTr("请选择数据文件")
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: !root.hideHistory && root.historyData.count > 0
-                        text: qsTr("%1    %2 点    均值 %3")
-                              .arg(root.historyPath.split("/").pop()).arg(root.historyData.count || 0).arg(Number(root.historyData.mean || 0).toFixed(2))
-                        font.family: "Times New Roman"
-                        color: root._muted; elide: Text.ElideMiddle
-                        font.pixelSize: 13
+                        Layout.preferredHeight: Math.max(217, (root.height - 300) / 2)
+                        plot: root.hideHistory ? ({}) : root.historyData
+                        sampleRate: root.activeController.sampleRate
+                        clockLabels: timeMode.currentIndex === 1
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !historyFigure.ready && !root.hideHistory
+                            text: historyQuery.busy || fileQuery.busy ? qsTr("读取中…") : root.historyData.error || qsTr("请选择数据文件")
+                            color: root._muted
+                            font.pixelSize: 15
+                        }
                     }
                 }
 
@@ -479,18 +483,13 @@ Item {
                         Layout.fillWidth: true
                         SectionTitle { text: qsTr("补偿对比") }
                         Item { Layout.fillWidth: true }
-                        Text { text: qsTr("原始"); color: "#296EC7"; font.pixelSize: 14 }
-                        Text {
-                            text: root.compensationMode === 0 ? "AMC" : "ITL-ACNN"
-                            font.family: "Times New Roman"
-                            color: "#00877C"
-                            font.pixelSize: 15
-                        }
-                        Text { text: "nT"; font.family: "Times New Roman"; color: root._muted; font.pixelSize: 14 }
+                        MagUi.Check { id: meanToggle; text: qsTr("去均值"); checked: true }
+                        MagUi.Check { id: turnToggle; text: qsTr("转弯阴影"); checked: true }
+                        FigureSaveButton { figure: resultFigure }
                     }
                     Text {
                         Layout.fillWidth: true
-                        visible: text.length > 0
+                        visible: !!root.activeController.errorString || (!root.hideResult && skipped > 0)
                         readonly property string output: root.activeController.outputPath
                         readonly property int skipped: root.activeController.metrics.skippedRows ?? 0
                         text: root.activeController.errorString || (output ? output.split("/").pop()
@@ -516,14 +515,21 @@ Item {
                         font.pixelSize: 15
                         wrapMode: Text.Wrap
                     }
-                    MagPlot {
+                    MagFigure {
+                        id: resultFigure
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(176, (root.height - 314) / 2)
-                        series: [{values: root.activeController.rawSeries, color: "#296EC7"},
-                                 {values: root.activeController.correctedSeries, color: "#00877C"}]
-                        times: root.activeController.timeSeries
-                        cleared: root.hideResult
-                        emptyText: qsTr("等待补偿结果")
+                        Layout.preferredHeight: Math.max(217, (root.height - 300) / 2)
+                        plot: root.hideResult ? ({}) : root.activeController.figure
+                        clockLabels: timeMode.currentIndex === 1
+                        showTurns: turnToggle.checked
+                        centered: meanToggle.checked
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !resultFigure.ready && !root.hideResult
+                            text: qsTr("等待补偿结果")
+                            color: root._muted
+                            font.pixelSize: 15
+                        }
                     }
                 }
             }

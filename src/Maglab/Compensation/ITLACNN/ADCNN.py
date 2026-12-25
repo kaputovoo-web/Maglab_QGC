@@ -87,7 +87,7 @@ def predict(net, X_new, batch_size=1024, device=None):
     if X_new.ndim == 1:
         X_new = X_new.reshape(1, -1)
 
-    net.eval() 
+    net.eval()
     preds = []
     with torch.no_grad():
         for i in range(0, X_new.shape[0], batch_size):
@@ -126,11 +126,11 @@ def adaptive_gate(rot_speed):
 
     sorted_rs = np.sort(rot_speed)
     n = sorted_rs.size
-    x = np.arange(1, n + 1, dtype=float)  
+    x = np.arange(1, n + 1, dtype=float)
     y = sorted_rs
 
     idx_end = n
-    y_end = y[-1]                         
+    y_end = y[-1]
 
     # ---- 肘点检测（基线从 y(1) 到 y(idx_end)）----
     A = y_end - y[0]

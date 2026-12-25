@@ -1,6 +1,7 @@
 #include "ITLACNNCompensationController.h"
 
 #include "../CompensationData.h"
+#include "../CompensationPlot.h"
 
 #ifdef MAGLAB_MODULES_ENABLED
 #include "Common/MagLabPaths.h"
@@ -435,11 +436,6 @@ std::vector<double> adaptiveGate(const std::vector<double>& rot)
     return weights;
 }
 
-void appendSample(QVariantList& list, double value)
-{
-    list.append(value);
-}
-
 #ifdef MAGLAB_HAS_LIBTORCH
 
 torch::Tensor tensorFromMatrix(const std::vector<std::array<double, kDesignColumns>>& rows)
@@ -824,9 +820,7 @@ void ITLACNNCompensationController::run()
         emit outputPathChanged();
     }
     _metrics.clear();
-    _timeSeries.clear();
-    _rawSeries.clear();
-    _correctedSeries.clear();
+    _figure.clear();
     _sampleCount = 0;
     emit metricsChanged();
     emit seriesChanged();
@@ -1000,12 +994,8 @@ void ITLACNNCompensationController::_runItlAcnn()
     _metrics[QStringLiteral("correctedMean")] = correctedMean;
     emit metricsChanged();
 
-    const int stride = std::max(1, int(corrected.size() / 2048));
-    for (size_t i = 0; i < corrected.size(); i += size_t(stride)) {
-        _timeSeries.append(targetData.rows[i].section(QLatin1Char(','), 0, 0).trimmed());
-        appendSample(_rawSeries, targetKinematics.ft[i]);
-        appendSample(_correctedSeries, corrected[i]);
-    }
+    _figure = CompensationPlot::make(targetKinematics.ft, corrected, targetData.rows, targetData.lon, targetData.lat,
+                                     _sampleRate, QStringLiteral("ITL_ACNN"), rawMean, correctedMean);
     _sampleCount = int(corrected.size());
     emit seriesChanged();
 

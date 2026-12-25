@@ -207,3 +207,7 @@ src/Maglab/Compensation/LibTorch/
 
 # YOLO TorchScript exports are machine-specific model artifacts
 src/Maglab/Compensation/Detect/Yolo/*.torchscript
+
+# Local TLS credentials created during development
+/auto.key
+/auto.crt

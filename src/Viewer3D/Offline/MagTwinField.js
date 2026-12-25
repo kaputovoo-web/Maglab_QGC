@@ -219,7 +219,7 @@ SOFTWARE.
     // Track arrays are replaced on edit. The preview and live sampler use
     // the same distance lookup, independent of frame rate or sampling order.
     const lengths=new WeakMap();
-    function alongTrack(s,travel){
+    function trackLengths(s){
         let cumulative=lengths.get(s.track);
         if(!cumulative){
             cumulative=[0];
@@ -230,7 +230,10 @@ SOFTWARE.
             }
             lengths.set(s.track,cumulative);
         }
-        const total=cumulative.at(-1);
+        return cumulative;
+    }
+    function alongTrack(s,travel){
+        const cumulative=trackLengths(s),total=cumulative.at(-1);
         const phase=s.shuttle?travel%(2*total):Math.min(travel,total);
         const reverse=s.shuttle && phase>=total;
         const distance=reverse?2*total-phase:phase;
@@ -250,9 +253,35 @@ SOFTWARE.
         const path=s.motion==='drawn'?alongTrack(s,travel):
             s.motion==='wander' && s.speed?wandering(entry,time):
             {x:travel*Math.sin(angle),y:travel*Math.cos(angle),yaw:angle};
-        const z=s.kind==='submarine' && s.downSpeed
+        const z=s.downSpeed && (s.kind==='submarine'||global.MagTwinTargets?.isSubmersible(s.kind,s.motionCategory))
             ? -Math.max(.001,Math.min(120,s.depth+s.downSpeed*time)):-(s.depth??0);
         return {x:xy[0]+path.x,y:xy[1]+path.y,z,heading:path.yaw/rad};
+    }
+    // Evaluation only. The instantaneous tangent is the same one used for
+    // heading, including a shuttle reversal or a stop at a hand-drawn endpoint.
+    function referenceMotion(entry,time){
+        const s=entry.selection,q=sourcePosition(entry,time);
+        const stopped=s.motion==='drawn' && !s.shuttle && s.speed*time>=trackLengths(s).at(-1);
+        const speed=stopped?0:s.speed;
+        return {x:q.x,y:q.y,vx:speed*Math.sin(q.heading*rad),vy:speed*Math.cos(q.heading*rad)};
+    }
+    function referenceTrail(entry,time){
+        const s=entry.selection,[x,y]=entry.xy,points=[{x,y}];
+        if(!s.speed || time<=0)return points;
+        if(s.motion==='drawn'){
+            // Retracing the same polyline must not darken the line on each lap.
+            const distances=trackLengths(s);
+            for(let i=0;i<s.track.length && distances[i+1]<=time*s.speed;i++){
+                const [dx,dy]=s.track[i];
+                points.push({x:x+dx,y:y+dy});
+            }
+            if(time*s.speed>=distances.at(-1))return points;
+        }else if(s.motion==='wander'){
+            const step=Math.max(1,Math.ceil(time/512));
+            for(let t=step;t<time;t+=step)points.push(sourcePosition(entry,t));
+        }
+        points.push(sourcePosition(entry,time));
+        return points;
     }
     function create(coordinates,date){
         const igrf=model(date);
@@ -276,5 +305,5 @@ SOFTWARE.
         }
         return {sample,background,epoch:igrf.epoch};
     }
-    global.MagTwinField=Object.freeze({model,create,sourcePosition,moment,dipole});
+    global.MagTwinField=Object.freeze({model,create,sourcePosition,referenceMotion,referenceTrail,moment,dipole});
 })(window);

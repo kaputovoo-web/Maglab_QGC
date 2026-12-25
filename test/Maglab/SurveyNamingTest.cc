@@ -2,6 +2,7 @@
 
 #include "Common/MagLabPaths.h"
 #include "Compensation/CompensationData.h"
+#include "Compensation/CompensationPlot.h"
 #include "Survey/SimpleTest/DataRecorder.h"
 
 #include <QDir>
@@ -260,6 +261,38 @@ void SurveyNamingTest::_asyncFilesAndHistory()
     QCOMPARE(ready.takeFirst().first().toMap().value("surveys").toList().size(), 1);
 }
 
+void SurveyNamingTest::_storagePages()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const auto latest = tmp.filePath("survey/vector/2026-12-24/145900-RUNNING");
+    const auto previous = tmp.filePath("survey/vector/2026-12-23/125900-RUNNING");
+    QVERIFY(QDir().mkpath(latest));
+    QVERIFY(QDir().mkpath(previous));
+    for (int i = 0; i < 70; ++i)
+        QVERIFY(createFile(latest + "/" + QString::number(i) + ".txt", "fg1,fg2\n1,2\n"));
+    QVERIFY(createFile(previous + "/older.txt", "fg1,fg2\n1,2\n"));
+
+    MagLabFileQuery query;
+    QList<int> counts;
+    connect(&query, &MagLabFileQuery::indexed, &query, [&](const QString& category, const QVariantMap& days, bool partial) {
+        QVERIFY(category.isEmpty());
+        QCOMPARE(days.value("1").toStringList().value(0), QStringLiteral("2026-12-24"));
+        QCOMPARE(partial, counts.isEmpty());
+        counts.append(query.page(1, "2026-12-24").size());
+    });
+    query._browse(tmp.path(), "photos", 1, true);
+    query._browse(tmp.path(), "", 1, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!query.busy(), 5000);
+    QCOMPARE(counts, (QList<int>{64, 70}));
+    QCOMPARE(query.page(1, "").size(), 71);
+    QVERIFY(query.page(0, "").isEmpty());
+    QVERIFY(createFile(latest + "/new.txt", "fg1,fg2\n1,2\n"));
+    query._browse(tmp.path(), "", 1, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!query.busy(), 5000);
+    QCOMPARE(counts, (QList<int>{64, 70, 71}));
+}
+
 void SurveyNamingTest::_trashSingleFile()
 {
     QTemporaryDir tmp;
@@ -477,6 +510,54 @@ void SurveyNamingTest::_previewPeaks()
     QCOMPARE(ids.last().toInt(), 9999);
     QVERIFY(ids.contains(3031));
     QVERIFY(ids.contains(3032));
+    for (int i = 1; i < ids.size(); ++i) QVERIFY(ids[i].toInt() > ids[i - 1].toInt());
+}
+
+void SurveyNamingTest::_compensationTrackTurns()
+{
+    for (const int hz : {1, 5, 20, 100, 200}) {
+        const int n = hz * 20;
+        std::vector<double> lon(n), lat(n);
+        for (int i = 0; i < n; ++i) {
+            lon[i] = std::remainder(179.999 + i * 0.000083 / hz, 360.);
+            lat[i] = 35.6 + i * 0.000063 / hz;
+        }
+        // An oblique straight line crossing the antimeridian is still straight.
+        QVERIFY(CompensationPlot::turns(lon, lat, hz).isEmpty());
+        for (int i = n / 2; i < n; ++i) lat[i] = lat[n - i - 1];
+        const auto turns = CompensationPlot::turns(lon, lat, hz);
+        QCOMPARE(turns.size(), 1);
+        QVERIFY(turns.first().toPointF().x() < n / 2);
+        QVERIFY(turns.first().toPointF().y() > n / 2);
+        for (int i = n / 2; i < n; ++i) lon[i] = lon[n - i - 1];
+        QCOMPARE(CompensationPlot::turns(lon, lat, hz).size(), 1);
+        lon[n / 2] = lat[n / 2] = 0;
+        QVERIFY(CompensationPlot::turns(lon, lat, hz).isEmpty());
+        for (int i = 0; i < n; ++i) {
+            lon[i] = 119 + 0.000002 * std::sin(i);
+            lat[i] = 35 + 0.000002 * std::cos(i);
+        }
+        QVERIFY(CompensationPlot::turns(lon, lat, hz).isEmpty());
+    }
+}
+
+void SurveyNamingTest::_comparisonPeaks()
+{
+    std::vector<double> raw(10000), corrected(10000);
+    raw[3031] = 240;
+    corrected[3032] = -25;
+    const std::vector<QString> rows(raw.size(), QStringLiteral("120000,119,35"));
+    const auto figure = CompensationPlot::make(raw, corrected, rows, {}, {}, 20, QStringLiteral("AMC"), 0, 0);
+    const auto ids = figure.value("indices").toList();
+    QVERIFY(!ids.isEmpty());
+    QVERIFY(ids.size() <= 4098);
+    QCOMPARE(ids.first().toInt(), 0);
+    QCOMPARE(ids.last().toInt(), 9999);
+    QVERIFY(ids.contains(3031));
+    QVERIFY(ids.contains(3032));
+    QCOMPARE(figure.value("corrected").toList().size(), ids.size());
+    QCOMPARE(figure.value("values").toList().size(), ids.size());
+    QVERIFY(figure.value("turns").toList().isEmpty());
     for (int i = 1; i < ids.size(); ++i) QVERIFY(ids[i].toInt() > ids[i - 1].toInt());
 }
 

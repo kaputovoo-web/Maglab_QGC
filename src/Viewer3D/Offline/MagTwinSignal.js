@@ -15,7 +15,7 @@
         const norm=Math.sqrt(dot(v,v));
         basis.push(v.map(x=>x/norm));
     }
-    function detector(){
+    function detector(onPeak,probe){
         const window=[], values=new Float64Array(count), events=[];
         let config, last, anchor, next, active, serial, position, bestAt, rank;
         function split(){
@@ -60,6 +60,7 @@
                 rank=strength;
                 // Only the centre's nearest real sample is eligible for review.
                 Object.assign(active,{point:window[half].point,amplitude,score,scale});
+                if(onPeak)onPeak(active,window);
             }
         }
         function update(s,o){
@@ -71,9 +72,9 @@
             if(index<0)reset();
             config=key;
             for(++index;index<data.length;index++){
-                const p=data[index],value=p[s.options.channel];
+                const source=data[index],p=probe?probe(source):source,value=p[s.options.channel];
                 if(p.gap || (last && (p.ms-last.ms>2000 || p.ms<last.ms || p.recorded!==last.recorded)))split();
-                last=p;
+                last=source;
                 if(![p.x,p.y,value].every(Number.isFinite)){split();continue;}
                 // Reject discontinuities and avoid integrating stationary jitter.
                 const distance=anchor?Math.hypot(p.x-anchor.x,p.y-anchor.y):0;
@@ -87,8 +88,13 @@
                 if(distance<Math.min(.25,step*.25))continue;
                 while(next<=distance){
                     const t=next/distance;
-                    window.push({point:t<.5?anchor.point:p,value:anchor.value+t*(value-anchor.value),
-                        x:anchor.x+t*(p.x-anchor.x),y:anchor.y+t*(p.y-anchor.y)});
+                    const sample={point:t<.5?anchor.point:p,value:anchor.value+t*(value-anchor.value),
+                        x:anchor.x+t*(p.x-anchor.x),y:anchor.y+t*(p.y-anchor.y)};
+                    if(onPeak){
+                        sample.ms=anchor.point.ms+t*(p.ms-anchor.point.ms);
+                        sample.z=anchor.point.z+t*(p.z-anchor.point.z);
+                    }
+                    window.push(sample);
                     if(window.length===count){
                         evaluate(scale,o.obfMin);
                         window.shift();

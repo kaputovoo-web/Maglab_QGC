@@ -6,7 +6,24 @@ import QGC
 
 ColumnLayout {
     id: root
-    property var files: []
+    property var files: indexQuery && indexedDays.length && indexRevision ? indexQuery.page(mode, selectedDay) : []
+    // Storage uses the worker index. Compact pickers keep their existing array model.
+    property var indexQuery: null
+    property var dateIndex: ({})
+    property int indexRevision: 0
+    property bool latest: true
+    readonly property var indexedDays: dateIndex[String(mode)] || []
+    readonly property string selectedDay: indexQuery && latest ? (indexedDays[0] || "") : day
+    function showIndex(days, partial) {
+        dateIndex = days
+        if (!partial && !indexedDays.length && !locked) {
+            const fallback = [MagSurveySettings.mode, 0, 1, 2, -1].find(m => days[String(m)]?.length)
+            if (fallback !== undefined) mode = fallback
+        }
+        if (!partial && day && !indexedDays.includes(day)) { day = ""; latest = true; task = "" }
+        // A refresh can replace rows without changing a single date or mode.
+        ++indexRevision
+    }
     property string selectedPath: ""
     property string renamedPath: ""
     property bool locked: false
@@ -17,11 +34,11 @@ ColumnLayout {
     property string day: ""
     property string task: ""
     property string kind: ""
-    readonly property bool unclassified: files.some(f => f.mode < 0)
-    readonly property var byMode: files.filter(f => f.mode === mode).sort((a,b) =>
+    readonly property bool unclassified: indexQuery ? !!dateIndex["-1"] : files.some(f => f.mode < 0)
+    readonly property var byMode: indexQuery ? files : files.filter(f => f.mode === mode).sort((a,b) =>
         b.day.localeCompare(a.day) || (b.taskTime || b.task).localeCompare(a.taskTime || a.task) || b.modified.localeCompare(a.modified))
-    readonly property var days: [qsTr("全部日期")].concat(Array.from(new Set(byMode.map(f => f.day))).sort().reverse())
-    readonly property var byDay: day ? byMode.filter(f => f.day === day) : byMode
+    readonly property var days: [qsTr("全部日期")].concat(indexQuery ? Array.from(indexedDays) : Array.from(new Set(byMode.map(f => f.day))).sort().reverse())
+    readonly property var byDay: indexQuery ? files : day ? byMode.filter(f => f.day === day) : byMode
     readonly property var tasks: [qsTr("全部任务")].concat(Array.from(new Set(byDay.map(f => f.task))))
     readonly property string needle: search.text.trim().toLowerCase()
     readonly property var results: byDay.filter(f => (!task || f.task === task) && (!kind || kind === f.kind)
@@ -58,16 +75,17 @@ ColumnLayout {
     function reset(preferredMode) {
         renamedPath = ""
         day = ""
+        latest = true
         task = ""
         kind = ""
         search.clear()
         mode = preferredMode
-        if (!locked && files.length && !files.some(f => f.mode === mode)) mode = files[0].mode
+        if (!indexQuery && !locked && files.length && !files.some(f => f.mode === mode)) mode = files[0].mode
     }
     onFilesChanged: {
         if (renamedPath) Qt.callLater(root.revealFile)
-        if (day && !files.some(f => f.mode === mode && f.day === day)) { day = ""; task = "" }
-        if (task && !files.some(f => f.mode === mode && (!day || f.day === day) && f.task === task)) task = ""
+        if (!indexQuery && day && !files.some(f => f.mode === mode && f.day === day)) { day = ""; task = "" }
+        if (!renamedPath && task && !files.some(f => f.mode === mode && (!day || f.day === day) && f.task === task)) task = ""
     }
     function displayName(file) {
         if (!images) return file.name
@@ -93,14 +111,20 @@ ColumnLayout {
                 required property int index
                 required property string modelData
                 readonly property int value: index === 3 ? -1 : index
-                visible: root.locked ? root.mode === value : (index < 2 || (index === 2 ? root.files.some(f => f.mode === 2) : root.unclassified))
+                visible: root.locked ? root.mode === value : (index < 2 || (index === 2 ? (root.indexQuery ? !!root.dateIndex["2"] : root.files.some(f => f.mode === 2)) : root.unclassified))
                 text: modelData
                 primary: root.mode === value
                 horizontalPadding: 10
-                onClicked: { root.mode = value; root.day = ""; root.task = ""; root.kind = "" }
+                onClicked: { root.mode = value; root.latest = true; root.day = ""; root.task = ""; root.kind = "" }
             }
         }
         Item { Layout.fillWidth: true }
+        BusyIndicator {
+            running: !!root.indexQuery?.busy
+            visible: running
+            Layout.preferredWidth: 20
+            Layout.preferredHeight: 20
+        }
         MagUi.Caption { text: qsTr("%1 项").arg(root.results.length) }
         MagUi.Action { text: qsTr("重置"); flatStyle: true; onClicked: root.reset(root.mode) }
     }
@@ -113,8 +137,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             model: root.days
-            currentIndex: Math.max(0, root.days.indexOf(root.day))
-            onActivated: i => { root.day = i ? root.days[i] : ""; root.task = "" }
+            currentIndex: Math.max(0, root.days.indexOf(root.selectedDay))
+            onActivated: i => { root.day = i ? root.days[i] : ""; root.latest = false; root.task = "" }
         }
         MagUi.Choice {
             Layout.fillWidth: true
@@ -242,7 +266,7 @@ ColumnLayout {
         }
         MagUi.Caption {
             anchors.centerIn: parent
-            visible: list.count === 0
+            visible: list.count === 0 && !root.indexQuery?.busy
             text: qsTr("没有匹配的文件")
         }
     }

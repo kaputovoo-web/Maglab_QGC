@@ -11,19 +11,6 @@ import QGroundControl.Controls
 Rectangle {
     id: root
 
-    function magColor(bandIndex, bandCount) {
-        const count = bandCount || 32
-        const t = (bandIndex + 0.5) / count
-        const stops = [[0.051, 0.278, 0.631], [0.337, 0.706, 0.914],
-                       [0.0, 0.620, 0.451], [1.0, 0.757, 0.027],
-                       [0.827, 0.184, 0.184]]
-        const scaled = Math.max(0, Math.min(0.999999, t)) * (stops.length - 1)
-        const i = Math.min(stops.length - 2, Math.floor(scaled))
-        const f = scaled - i
-        return Qt.rgba(stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f,
-                       stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f,
-                       stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f, 1.0)
-    }
     color: "transparent"
 
     readonly property color _navy: "#0B2239"
@@ -61,27 +48,38 @@ Rectangle {
     property var _frozenSeries: null
     property var _liveSeries: null
     property var savedFiles: []
-    property var assets: []
     property int category: 0
     property var previewAsset: null
     readonly property string assetCategory: module === 2 ? ["", "photos", "magmap", "photo-overlays"][category] : ""
     MagLabFileQuery {
         id: filesQuery
+        onIndexed: (category, days, partial) => {
+            if (root.module === 2 && category === root.assetCategory) storage.showIndex(days, partial)
+        }
         onReady: result => {
-            if (result.category !== root.assetCategory) return
+            if (root.module !== 1 || result.category !== root.assetCategory) return
             root.savedFiles = result.surveys
-            if (result.category) root.assets = result.images
             if (root.historyPath && !root.savedFiles.some(f => f.path === root.historyPath))
                 root.historyPath = ""
         }
     }
     property string requestedCategory: "initial"
     function ensureAssets() {
-        if (requestedCategory !== assetCategory) refreshAssets()
+        if (requestedCategory !== module + assetCategory) refreshAssets()
     }
     function refreshAssets() {
-        requestedCategory = assetCategory
-        filesQuery.refresh(assetCategory, -1)
+        if (!module) return
+        const changed = requestedCategory !== module + assetCategory
+        requestedCategory = module + assetCategory
+        if (module === 2) {
+            if (changed) {
+                storage.dateIndex = ({})
+                storage.reset(MagSurveySettings.mode)
+            }
+            filesQuery.browse(assetCategory, storage.mode, changed)
+        } else {
+            filesQuery.refresh("", -1)
+        }
     }
     property string importError: ""
     property string historyPath: ""
@@ -967,10 +965,8 @@ Rectangle {
                             horizontalPadding: root.width < 520 ? 7 : 13
                             text: modelData
                             onClicked: {
-                                root.assets = []
                                 root.category = index
                                 root.refreshAssets()
-                                storage.reset(MagSurveySettings.mode)
                             }
                         }
                     }
@@ -1004,7 +1000,7 @@ Rectangle {
                     id: storage
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.max(310, root.height - 216)
-                    files: root.module === 2 ? (root.category ? root.assets : root.savedFiles) : []
+                    indexQuery: filesQuery
                     images: root.category !== 0
                     selectedPath: images ? root.previewAsset?.path || "" : root.historyPath
                     allowTrash: true
@@ -1098,6 +1094,7 @@ Rectangle {
                             enabled: generator.magmapPath !== "" && !generator.busy
                             onClicked: generator.generate()
                         }
+                        FigureSaveButton { figure: mapPreview; visible: !generator.busy }
                         MagUi.Action {
                             text: qsTr("取消")
                             visible: generator.busy
@@ -1159,7 +1156,7 @@ Rectangle {
                 }
                 QGCLabel {
                     Layout.fillWidth: true
-                    visible: (generator.errorString || generator.progressText) !== ""
+                    visible: !!generator.errorString || ((generator.busy || showRows.checked) && !!generator.progressText)
                     wrapMode: Text.WordWrap
                     text: generator.errorString || generator.progressText
                     color: generator.errorString !== "" ? root._error : root._muted
@@ -1216,197 +1213,33 @@ Rectangle {
                         }
                     }
                 }
-                Item {
-                    id: mapPreview
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(310, root.height - (root.width < 890 ? 225 : 152))
                     visible: generator.magmapFilePath !== ""
-                    clip: true
-                    property var clickInfo: ({})
-                    readonly property real bottomAxis: 68
-                    readonly property real sideMargin: width < 500 ? 72 : 98
-                    // The axes and hit area must follow the painted image, excluding letterboxing.
-                    Image {
-                        id: mapImage
-                        readonly property real scaleToFit: Math.min((mapPreview.width - 2 * mapPreview.sideMargin) / Math.max(1, implicitWidth),
-                                                                  (mapPreview.height - mapPreview.bottomAxis - 32) / Math.max(1, implicitHeight))
-                        width: Math.max(1, implicitWidth * scaleToFit)
-                        height: Math.max(1, implicitHeight * scaleToFit)
-                        x: (mapPreview.width - width) / 2
-                        y: 32 + (mapPreview.height - mapPreview.bottomAxis - 32 - height) / 2
-                        fillMode: Image.PreserveAspectFit
-                        onSourceChanged: mapPreview.clickInfo = ({})
-                        asynchronous: true
-                        cache: false
-                        sourceSize.width: 1024
-                        sourceSize.height: 1024
-                        source: QGCFileDialogController.localFileToUrl(generator.magmapFilePath)
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.CrossCursor
-                            onClicked: (mouse) => {
-                                mapPreview.clickInfo = generator.valueAtNormalized(
-                                            Math.max(0, Math.min(1, mouse.x / width)),
-                                            Math.max(0, Math.min(1, mouse.y / height)))
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: mapImage
-                        color: "transparent"
-                        border.width: 1
-                        border.color: "#17324D"
-                    }
-                    Repeater {
-                        model: 5
-                        Rectangle {
-                            required property int index
-                            x: mapImage.x + mapImage.width * index / 4
-                            y: mapImage.y + mapImage.height
-                            width: 1
-                            height: 5
-                            color: "#17324D"
-                        }
-                    }
-                    Repeater {
-                        model: 5
-                        Rectangle {
-                            required property int index
-                            x: mapImage.x + mapImage.width
-                            y: mapImage.y + mapImage.height * index / 4
-                            width: 5
-                            height: 1
-                            color: "#17324D"
-                        }
-                    }
-                    Repeater {
-                        model: [0, 0.25, 0.5, 0.75, 1]
-                        Text {
-                            required property int index
-                            required property real modelData
-                            x: mapImage.x + mapImage.width * modelData - width / 2
-                            y: mapImage.y + mapImage.height + 3
-                            text: {
-                                var v = generator.mapMinLon + (generator.mapMaxLon - generator.mapMinLon) * modelData
-                                return isFinite(v) ? v.toFixed(4) : "—"
-                            }
-                            color: root._navy
-                            font.family: ScreenTools.normalFontFamily
-                            font.pixelSize: 14
-                            visible: index === 0 || index === 4 || mapImage.width > 340
-                        }
-                    }
-                    Repeater {
-                        model: [0, 0.25, 0.5, 0.75, 1]
-                        Text {
-                            required property int index
-                            required property real modelData
-                            x: mapImage.x - width - 9
-                            y: mapImage.y + mapImage.height * modelData - height / 2
-                            text: {
-                                var v = generator.mapMaxLat - (generator.mapMaxLat - generator.mapMinLat) * modelData
-                                return isFinite(v) ? v.toFixed(4) : "—"
-                            }
-                            color: root._navy
-                            font.family: ScreenTools.normalFontFamily
-                            font.pixelSize: 14
-                            visible: index === 0 || index === 4 || mapImage.height > 150
-                        }
-                    }
-
-                    Column {
-                        anchors.left: mapImage.right
-                        anchors.leftMargin: 12
-                        anchors.top: mapImage.top
-                        width: 14
-                        height: mapImage.height
-                        Repeater {
-                            model: MagSurveySettings.magMapLevels
-                            Rectangle {
-                                required property int index
-                                width: 14
-                                height: mapImage.height / MagSurveySettings.magMapLevels
-                                // Vertical bar: high values are at the top.
-                                color: root.magColor(MagSurveySettings.magMapLevels - 1 - index,
-                                                     MagSurveySettings.magMapLevels)
-                            }
-                        }
-                    }
+                    spacing: 0
                     Text {
-                        x: mapImage.x + mapImage.width + 12
-                        y: mapImage.y - 23
-                        text: "B (nT)"
-                        color: root._navy
-                        font.family: ScreenTools.normalFontFamily
-                        font.bold: true
-                        font.pixelSize: 14
-                    }
-                    Repeater {
-                        model: 5
-                        Text {
-                            required property int index
-                            x: mapImage.x + mapImage.width + 30
-                            y: mapImage.y + mapImage.height * index / 4 - height / 2
-                            text: {
-                                if (!isFinite(generator.mapMinValue) || !isFinite(generator.mapMaxValue)) return "—"
-                                const range = generator.mapMaxValue - generator.mapMinValue
-                                return (generator.mapMaxValue - range * index / 4).toFixed(range < 10 ? 2 : 1)
-                            }
-                            color: root._navy
-                            font.family: ScreenTools.normalFontFamily
-                            font.pixelSize: 13
-                        }
-                    }
-
-                    Text {
-                        anchors.horizontalCenter: mapImage.horizontalCenter
-                        y: mapImage.y + mapImage.height + mapPreview.bottomAxis - 43
-                        text: qsTr("经度 (°)")
-                        color: root._navy
-                        font.family: ScreenTools.normalFontFamily
-                        font.bold: true
-                        font.pixelSize: 16
-                    }
-                    Text {
-                        visible: mapPreview.width >= 500
-                        x: mapImage.x - 80 - width/2
-                        anchors.verticalCenter: mapImage.verticalCenter
-                        rotation: -90
-                        text: qsTr("纬度 (°)")
-                        color: root._navy
-                        font.family: ScreenTools.normalFontFamily
-                        font.bold: true
-                        font.pixelSize: 16
-                    }
-                    Text {
-                        anchors.left: mapImage.left
-                        anchors.top: mapImage.bottom
-                        anchors.topMargin: mapPreview.bottomAxis - 16
-                        text: {
-                            if (!isFinite(generator.mapMinLon) || !isFinite(generator.mapMaxLon)) return qsTr("比例尺：—")
-                            var dx = (generator.mapMaxLon - generator.mapMinLon) * 111.0 *
-                                     Math.cos((generator.mapMinLat + generator.mapMaxLat) * Math.PI / 360)
-                            var dy = (generator.mapMaxLat - generator.mapMinLat) * 111.0
-                            return qsTr("跨度 %1 km × %2 km").arg(Math.abs(dx).toFixed(2)).arg(Math.abs(dy).toFixed(2))
-                        }
-                        color: root._muted
-                        font.family: ScreenTools.normalFontFamily
-                        font.pixelSize: 12
-                    }
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        visible: mapPreview.clickInfo.lon !== undefined
-                        text: mapPreview.clickInfo.lon !== undefined
-                              ? qsTr("经度 %1  纬度 %2  磁场 %3 nT")
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 19
+                        horizontalAlignment: Text.AlignHCenter
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 12
+                        text: mapPreview.clickInfo.lon === undefined ? "" :
+                              "Lon  %1°   ·   Lat  %2°   ·   %3 nT"
                                 .arg(Number(mapPreview.clickInfo.lon).toFixed(6))
                                 .arg(Number(mapPreview.clickInfo.lat).toFixed(6))
                                 .arg(Number(mapPreview.clickInfo.value).toFixed(2))
-                              : ""
-                        color: root._text
-                        font.family: ScreenTools.normalFontFamily
-                        font.pixelSize: 11
+                        color: root._navy
+                        font.family: "Times New Roman"
+                        font.pixelSize: 16
+                    }
+                    MagFigure {
+                        id: mapPreview
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.max(310, root.height - (root.width < 890 ? 236 : 146))
+                        plot: generator.figure
+                        property var clickInfo: ({})
+                        onPlotChanged: clickInfo = ({})
+                        onMapClicked: (nx, ny) => clickInfo = generator.valueAtNormalized(nx, ny)
                     }
                 }
 

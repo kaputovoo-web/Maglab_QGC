@@ -2,9 +2,10 @@
 (function (global) {
     'use strict';
     const defaults={quality:1,style:'clear',water:true,reflection:true,grid:true,floor:true,fog:1,wave:.15,opacity:1,
-        attitude:true,aircraft:true,track:true,route:true,waypoints:true,home:true,pad:true,projection:true,sensors:false,
+        attitude:true,flightTapes:true,aircraft:true,track:true,route:true,waypoints:true,home:true,pad:true,projection:true,sensors:false,
         chart:true,centerMap:true,photoLayer:true,candidateLayer:true,peaks:true,legend:true,objects:true,target:true,stats:false,
-        tailAngle:28,detectorEnabled:true,detector:'threshold',obfScale:10,obfMin:2,signal:true,signalSmall:false,signalSeconds:15,
+        tailAngle:28,mcJre:false,trackProbe:'a',trackEllipse:true,trackCompare:true,trackReadout:true,
+        detectorEnabled:true,detector:'threshold',obfScale:10,obfMin:2,signal:true,signalSmall:false,signalSeconds:15,
         threshold:10};
     // Native select popups can be clipped or hidden behind the Qt Quick host.
     // Keep the original selects as the model and render one viewport-level list.
@@ -123,6 +124,7 @@
         const scope=global.MagTwinSignal.scope(el,map);
         const durations=[15,30,60,100];
         if(!durations.includes(o.signalSeconds))o.signalSeconds=15;
+        if(o.trackProbe!=='b')o.trackProbe='a';
         if(o.detector!=='obf')o.detector='threshold';
         el('signalToggle').onclick=()=>set('signalSmall',!o.signalSmall);
         el('signalSeconds').onclick=()=>set('signalSeconds',durations[(durations.indexOf(o.signalSeconds)+1)%durations.length]);
@@ -132,6 +134,40 @@
         }
         const syncMenus=installMenus();
         const bindings=[];
+        let comparePin=null;
+        const targetMenu=el('compareTarget');
+        function selectReference(){
+            const demo=api.simulation();
+            comparePin=demo?.target??null;
+            targetMenu.textContent='';
+            for(const pin of demo?.targets||[]){
+                const option=document.createElement('option');
+                option.textContent=pin.userData.label;
+                option.value=String(pin.userData.entry.id);
+                targetMenu.appendChild(option);
+            }
+            if(comparePin)targetMenu.value=String(comparePin.userData.entry.id);
+        }
+        targetMenu.onchange=()=>{
+            comparePin=api.simulation()?.targets?.find(pin=>String(pin.userData.entry.id)===targetMenu.value);
+            refresh();
+        };
+        function compareReadout(item){
+            const result=item?.comparison;
+            const show=o.mcJre && o.trackCompare && o.trackReadout && o.style!=='natural' && !!comparePin;
+            el('datum').hidden=show;
+            el('compareLegend').hidden=!show;
+            el('trackErrors').hidden=!show || !result;
+            if(!show)return;
+            const write=(id,text)=>{const field=el(id);if(field.textContent!==text)field.textContent=text;};
+            write('truthLabel','真值 '+comparePin.userData.label);
+            if(!result)return;
+            el('lastEstimate').hidden=!item.expired;
+            const error=value=>value>0 && value<.01?'<0.01':value.toFixed(2);
+            write('positionError',error(result.position)+' m');
+            el('speedErrorRow').hidden=result.velocity===null;
+            if(result.velocity!==null)write('speedError',error(result.velocity)+' m/s');
+        }
         function set(key,value,mag) {
             if(mag) {
                 if(key==='channel')selectedChannels[system(survey())]=value;
@@ -148,7 +184,11 @@
             for(const update of bindings) update();
             el('detectorMethod').hidden=!o.detectorEnabled;
             el('thresholdOptions').hidden=!o.detectorEnabled || o.detector==='obf';
-            el('obfOptions').hidden=!o.detectorEnabled || o.detector!=='obf';
+            el('trackOptions').hidden=el('trackLayers').hidden=!o.mcJre;
+            el('trackCompareRow').hidden=!comparePin;
+            el('trackReadoutRow').hidden=!comparePin || !o.trackCompare;
+            el('compareTargetRow').hidden=!o.trackCompare || !(api.simulation()?.targets?.length>1);
+            el('obfOptions').hidden=!o.mcJre && (!o.detectorEnabled || o.detector!=='obf');
             const s=survey();
             const n=s.options.levels, table=global.MagTwinCharts.lut(s.options.palette,s.options.reverse,n);
             const stops=Array.from({length:n},(_,i)=>
@@ -181,6 +221,8 @@
             channelList=null;
             syncChannels(lastSurvey);
             map.reset();
+            selectReference();
+            compareReadout(null);
             refresh();
         }
         function bind(input,key,mag,numeric,output) {
@@ -213,7 +255,7 @@
                 bind(input,key,mag,true,output);
             }
         }
-        checks('flightOptions',{attitude:'姿态仪',aircraft:'机体',track:'实际航迹',route:'规划航线',waypoints:'航点',home:'返航点',sensors:'探头中心',
+        checks('flightOptions',{attitude:'姿态仪',flightTapes:'速度与高度',aircraft:'机体',track:'实际航迹',route:'规划航线',waypoints:'航点',home:'返航点',sensors:'探头中心',
             pad:'起飞台',projection:'投影线',centerMap:'局部图跟随'});
         checks('magOptions',{reading:'实时标注',profile:'磁场曲线',curtain:'三维幕帘',surface:'海面测线',map:'磁图',contours:'等值线',
             zero:'去基线',fill:'线间插值'},true);
@@ -229,6 +271,11 @@
         ranges('tailOptions',[['tailAngle','机尾俯角 °',12,42,1]]);
         bind(el('detectorEnabled'),'detectorEnabled',false);
         bind(el('detector'),'detector',false);
+        bind(el('mcJre'),'mcJre',false);
+        bind(el('trackProbe'),'trackProbe',false);
+        bind(el('trackEllipse'),'trackEllipse',false);
+        bind(el('trackCompare'),'trackCompare',false);
+        bind(el('trackReadout'),'trackReadout',false);
         ranges('thresholdOptions',[['threshold','阈值 nT',1,100,1]]);
         ranges('obfOptions',[['obfScale','尺度 m',3,40,1],['obfMin','RMS nT',.5,20,.5]]);
         ranges('seaRanges',[['fog','海雾',0,2,.1],['wave','浪幅 m',0,.55,.01],['opacity','水面不透明度',0,1,.05]]);
@@ -516,7 +563,9 @@
             state.unit='nT';
             state.dockWidth=dockWidth;
             state.dockHeight=dockHeight;
+            state.comparePin=comparePin;
             map.draw(state);
+            if('tracked' in state)compareReadout(state.tracked);
             if(now-lastInfo<50 && lastSource===state.source)return;
             el('tailOptions').hidden=state.source!=='LIVE';
             scope.draw(state);
@@ -566,7 +615,7 @@
             const span=n>1?p.ms-s.history.at(-n).ms:0;
             const rate=span>0?(n-1)*1000/span:null;
             console.log('MAGTWIN_HUD:'+JSON.stringify({...state.frame,source:state.source,
-                attitudeVisible:o.attitude,modeBounds:modeBounds(),
+                attitudeVisible:o.attitude,flightTapesVisible:o.flightTapes,modeBounds:modeBounds(),
                 reviewOpen:!el('review').hidden || !el('simulation').hidden,panelOpen:!drawer.hidden || !el('review').hidden || !el('simulation').hidden,rate:stale?null:rate,mag:stale?quality:(p.vector?'VEC':'S1/S2'),valid:!!state.subject}));
             el('stats').hidden=!o.stats;
             if(now-started>=1000) {

@@ -38,10 +38,10 @@ class ITL_ACNN:
 
         Fx, Fy, Fz = map(lambda a: np.asarray(a, float).ravel(), (Fx, Fy, Fz))
         Ft = np.sqrt(Fx**2 + Fy**2 + Fz**2)
-        # ITL 
+        # ITL
         Xtl, _, _ = construct_design_matrix(Fx, Fy, Fz, Ft, np.mean(Ft))
         comp_tl = Ft - Xtl @ self.p_tl
-        # ACNN 
+        # ACNN
         X = build_nn_features(Fx, Fy, Fz, Ft, comp_tl)
         Xn = (X - self.muX) / self.sX
         nn = predict(self.net, Xn) * self.sY + self.muY
@@ -73,7 +73,7 @@ class ITL_ACNN:
         path = obj.model_dir / name
         try:
             bundle = torch.load(path, map_location="cpu", weights_only=False)
-        except TypeError:                       
+        except TypeError:
             bundle = torch.load(path, map_location="cpu")
         obj.p_tl = bundle["p_tl"]
         obj.num_features = int(bundle["num_features"])

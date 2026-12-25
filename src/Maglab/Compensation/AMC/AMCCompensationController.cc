@@ -1,6 +1,7 @@
 #include "AMCCompensationController.h"
 
 #include "../CompensationData.h"
+#include "../CompensationPlot.h"
 
 #ifdef MAGLAB_MODULES_ENABLED
 #include "Common/MagLabPaths.h"
@@ -293,11 +294,6 @@ bool readDataset(const QString& path, int pumpIndex, Dataset& data, QString& err
     return true;
 }
 
-void appendSample(QVariantList& list, double value)
-{
-    list.append(value);
-}
-
 }  // namespace
 
 AMCCompensationController::AMCCompensationController(QObject* parent) : QObject(parent)
@@ -416,9 +412,7 @@ void AMCCompensationController::run()
         return;
     }
     _metrics.clear();
-    _timeSeries.clear();
-    _rawSeries.clear();
-    _correctedSeries.clear();
+    _figure.clear();
     _sampleCount = 0;
     emit metricsChanged();
     emit seriesChanged();
@@ -586,12 +580,8 @@ void AMCCompensationController::run()
     _metrics[QStringLiteral("correctedMean")] = corrMean;
     emit metricsChanged();
 
-    const int stride = std::max(1, int(target.b.size() / 2048));
-    for (size_t i = 0; i < target.b.size(); i += size_t(stride)) {
-        _timeSeries.append(target.rows[i].section(QLatin1Char(','), 0, 0).trimmed());
-        appendSample(_rawSeries, target.b[i]);
-        appendSample(_correctedSeries, corrected[i]);
-    }
+    _figure = CompensationPlot::make(target.b, corrected, target.rows, target.lon, target.lat,
+                                     _sampleRate, QStringLiteral("AMC"), rawMean, corrMean);
     _sampleCount = int(target.b.size());
     emit seriesChanged();
 

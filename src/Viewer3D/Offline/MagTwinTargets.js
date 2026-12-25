@@ -1,4 +1,4 @@
-// Only the fixed local resources below can be loaded. A type is never a detection result.
+// Packaged meshes and validated local triangle data only. A type is never a detection result.
 (function (global) {
     'use strict';
     const surface='水面船舶', submerged='水下目标', reference='参考模型';
@@ -17,8 +17,95 @@
     };
     const pending=new Map();
     global.MagTwinVessels={};
+    const importedId=/^user_[a-f0-9]{32}$/;
+    const isSubmersible=(kind,fallback)=>kind==='submarine'||(kind?catalog[kind]?.category:fallback)==='underwater';
+    const isSurface=(kind,fallback)=>catalog[kind]?.folder===surface||(kind?catalog[kind]?.category:fallback)==='surface';
+    // A missing mesh must not invalidate the route or change the simulated magnetic source.
+    function detachMissing(s){
+        if(!s || typeof s.kind!=='string' || !importedId.test(s.kind) || catalog[s.kind])return false;
+        s.kind='';
+        // Plans saved before motionCategory was stored can still contain moving sources.
+        if(!s.motionCategory){
+            if(s.downSpeed)s.motionCategory='underwater';
+            else if(s.speed || s.motion==='wander' || s.motion==='drawn')s.motionCategory='surface';
+        }
+        return true;
+    }
+    const imports=new Map();
+    let serial=0;
+    function syncLibrary(rows){
+        const present=new Set();
+        for(const row of rows){
+            if(!importedId.test(row.id)||typeof row.title!=='string' ||
+               !['fixed','underwater','surface'].includes(row.category) ||
+               !Number.isInteger(row.faces)||row.faces<1||row.faces>120000)continue;
+            present.add(row.id);
+            const existing=catalog[row.id];
+            if(existing)existing.title=row.title;
+            else catalog[row.id]={title:row.title,category:row.category,folder:'我的模型',imported:true,
+                faces:row.faces,bow:[0,90,180,-90].includes(row.bow)?row.bow:0};
+        }
+        for(const [kind,info] of Object.entries(catalog)){
+            if(!info.imported || present.has(kind))continue;
+            imports.get(kind)?.done(false);
+            delete catalog[kind];
+        }
+        global.dispatchEvent(new Event('maglab-models'));
+    }
+    // Only request IDs in the native catalogue. No URLs, executable content or paths cross this bridge.
+    function requestMesh(kind){
+        if(catalog[kind].bytes || catalog[kind].used)return null;
+        if(imports.has(kind))return imports.get(kind).promise;
+        const state={token:++serial,offset:0,bytes:new Uint8Array(catalog[kind].faces*48)};
+        state.promise=new Promise((resolve,reject)=>{
+            state.done=ok=>{
+                clearTimeout(state.timer);
+                imports.delete(kind);
+                if(!ok){reject(Error('本地模型读取失败'));return;}
+                catalog[kind].bytes=state.bytes;
+                // A cancelled preview may have no consumer.
+                const bytes=state.bytes;
+                setTimeout(()=>{if(catalog[kind]?.bytes===bytes)delete catalog[kind].bytes;},1000);
+                resolve();
+            };
+        });
+        imports.set(kind,state);
+        state.timer=setTimeout(()=>state.done(false),30000);
+        console.info('MAGTWIN_MODEL:'+kind+':'+state.token+':0');
+        return state.promise;
+    }
+    function receiveMesh(kind,token,offset,base64){
+        const job=imports.get(kind);
+        if(!job || token!==job.token || job.offset!==offset)return;
+        try{
+            const data=atob(base64);
+            if(!data.length || data.length!==Math.min(98304,job.bytes.length-offset))return job.done(false);
+            for(let i=0;i<data.length;i++)job.bytes[offset+i]=data.charCodeAt(i);
+            job.offset+=data.length;
+            if(job.offset===job.bytes.length)job.done(true);
+            else console.info('MAGTWIN_MODEL:'+kind+':'+token+':'+job.offset);
+        }catch(_){job.done(false);}
+    }
+    function importedMesh(T,info){
+        const view=new DataView(info.bytes.buffer);
+        const p=new Float32Array(info.faces*9), colors=new Uint8Array(p.length);
+        for(let i=0;i<info.faces*3;i++)for(let j=0;j<3;j++){
+            const v=view.getFloat32(16*i+4*j,true);
+            if(!Number.isFinite(v)||Math.abs(v)>5000)throw Error('无效的模型顶点');
+            p[i*3+j]=v;
+            colors[i*3+j]=view.getUint8(16*i+12+j);
+        }
+        const geometry=new T.BufferGeometry();
+        geometry.setAttribute('position',new T.BufferAttribute(p,3));
+        geometry.setAttribute('color',new T.BufferAttribute(colors,3,true));
+        geometry.computeVertexNormals();
+        info.used=true;
+        delete info.bytes;
+        return new T.Mesh(geometry,new T.MeshPhongMaterial({vertexColors:true,shininess:14,side:T.DoubleSide}));
+    }
     function load(kind){
         const info=catalog[kind];
+        if(info.imported)return requestMesh(kind);
         const file=info.vessel?info.file:(kind==='ship'||kind==='original')?'MagTwinSceneData':null;
         if(!file)return null;
         const ready=()=>info.vessel?global.MagTwinVessels[file]:global.MagTwinSceneData;
@@ -57,6 +144,7 @@
     }
     function make(T,kind){
         const info=catalog[kind];
+        if(info.imported)return importedMesh(T,info);
         if(info.vessel){
             const geometry=global.MagTwinModels.geometry(T,global.MagTwinVessels[info.file]);
             const mesh=new T.Mesh(geometry,new T.MeshPhongMaterial({vertexColors:true,shininess:13,side:T.DoubleSide}));
@@ -98,6 +186,10 @@
                 mesh.geometry.dispose();
                 mesh.material.dispose();
                 models.delete(kind);
+                if(catalog[kind]?.imported){
+                    delete catalog[kind].used;
+                    delete catalog[kind].bytes;
+                }
             }
         }
         return {acquire,release};
@@ -107,7 +199,10 @@
         // Old workboat origin = keel, new Blender surface exports = waterline.
         const waterline=info.folder===surface && info.vessel;
         const draft=waterline?-mesh.geometry.boundingBox.min.z:info.draft;
-        const z=(waterline?draft:0)-(depth??draft);
+        // Imported meshes are centred. Keep one quarter of the hull below water by default.
+        const halfHeight=-mesh.geometry.boundingBox.min.z;
+        const z=info.imported ? (isSurface(mesh.userData.kind)?halfHeight-(depth??halfHeight*.5):-(depth??0))
+            :(waterline?draft:0)-(depth??draft);
         mesh.position.set(point.x,point.y,z);
         mesh.rotation.z=((info.bow||0)-(heading??0))*Math.PI/180;
         mesh.userData.interpretation=true;
@@ -131,7 +226,7 @@
     }
     function validSource(s){
         if(!s || !validSelection(s))return false;
-        const sub=s.kind==='submarine', mobile=sub || catalog[s.kind].folder===surface;
+        const sub=isSubmersible(s.kind,s.motionCategory), mobile=sub || isSurface(s.kind,s.motionCategory);
         const down=s.downSpeed??0;
         return Number.isFinite(down) && Math.abs(down)<=10 && (!down || (sub && s.depth>0 && s.depth<=120)) &&
             (s.motion===undefined || s.motion==='line' || (mobile && s.motion==='wander') ||
@@ -141,5 +236,5 @@
             Number.isFinite(s.speed) && s.speed>=0 && s.speed<=40 && (!s.speed || mobile) &&
             (!s.momentNED || s.momentNED.every(v=>Math.abs(v)<=1e10));
     }
-    global.MagTwinTargets={catalog,load,create,position,validSelection,validSource,isSurface:kind=>catalog[kind].folder===surface};
+    global.MagTwinTargets={catalog,load,create,position,validSelection,validSource,isSurface,isSubmersible,detachMissing,syncLibrary,receiveMesh};
 })(window);

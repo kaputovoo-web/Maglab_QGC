@@ -249,10 +249,17 @@ Item {
     component Strip: Item {
         id: strip
         required property bool leftSide
+        visible: hud.frame.flightTapesVisible !== false
+                 && (leftSide ? !hud.frame.reviewOpen && !hud.underModeMenu(strip) : !hud.frame.panelOpen)
         readonly property real value: leftSide ? hud.speed : hud.relative
         readonly property real spacing: leftSide ? 1 : 5
         property real trend: 0
         property real previous: NaN
+        onVisibleChanged: {
+            // Don't compute a speed trend across the time the strip was hidden.
+            previous = NaN
+            trend = NaN
+        }
         anchors.centerIn: parent
         anchors.verticalCenterOffset: hud.compactTapes ?
             Math.min(29 * hud.scaleFactor, hud.height / 2 - hud.dock.height - 62 * hud.scaleFactor) : 29 * hud.scaleFactor
@@ -364,12 +371,8 @@ Item {
             }
         }
     }
-    Strip {
-        id: speedTape
-        leftSide: true
-        visible: !hud.frame.reviewOpen && !hud.underModeMenu(speedTape)
-    }
-    Strip { leftSide: false; visible: !hud.frame.panelOpen }
+    Strip { leftSide: true }
+    Strip { leftSide: false }
     Rectangle {
         id: footer
         anchors.bottom: parent.bottom

@@ -103,6 +103,7 @@
                 saved.targets=[{id:1,xy:legacy.target,selection:{...seed(),...legacy.anomaly}}];
                 delete saved.target;delete saved.ship;delete saved.anomaly;
             }
+            for(const t of saved.targets)global.MagTwinTargets.detachMissing(t.selection);
             if(route(saved).length>1)return saved;
         }catch(_){ /* Older preference, or local storage unavailable. */ }
         return defaults();
@@ -193,10 +194,16 @@
             el('sim_cw').setAttribute('aria-pressed',String(draft.clockwise));
             el('sim_ccw').setAttribute('aria-pressed',String(!draft.clockwise));
         }
+        global.addEventListener?.('maglab-models',()=>{
+            if(!draft)return;
+            for(const t of draft.targets)global.MagTwinTargets.detachMissing(t.selection);
+            targetTitle();
+        });
         function targetTitle(){
             const item=current();
             const kind=item?.selection.kind;
-            el('simDraw').hidden=!item || !(kind==='submarine' || global.MagTwinTargets.isSurface(kind));
+            const category=item?.selection.motionCategory;
+            el('simDraw').hidden=!item || !(global.MagTwinTargets.isSubmersible(kind,category) || global.MagTwinTargets.isSurface(kind,category));
             el('simDraw').textContent=item?.selection.motion==='drawn'?'编辑轨迹':'手绘轨迹';
             el('simKind').textContent=item?global.MagTwinTargets.catalog[item.selection.kind].title:'—';
             el('simModel').disabled=el('simRemove').disabled=el('sim_target').disabled=!item;
@@ -317,7 +324,7 @@
                 c.stroke();
             }
             draft.targets.forEach((item,i)=>pin('target',item.xy,label(item.id),
-                global.MagTwinTargets.isSurface(item.selection.kind)?'#e4eef6':'#ffca67',i));
+                global.MagTwinTargets.isSurface(item.selection.kind,item.selection.motionCategory)?'#e4eef6':'#ffca67',i));
         }
         function select(kind,index=-1){
             if(kind==='target'){
@@ -499,6 +506,7 @@
         return {open(plan){
             editTrack(false);
             draft=JSON.parse(JSON.stringify(plan));
+            for(const t of draft.targets)global.MagTwinTargets.detachMissing(t.selection);
             speedEdited=false;
             selected=Math.max(0,draft.targets.findIndex(t=>t.id===draft.focusId));
             el('simMounts').open=false;

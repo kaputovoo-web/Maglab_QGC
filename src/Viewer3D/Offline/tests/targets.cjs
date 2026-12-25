@@ -14,7 +14,10 @@ function el(name){
     });
     return elements.get(name);
 }
-const context=vm.createContext({atob,document:{createElement:()=>el(Symbol()),
+const events=new EventTarget(), requests=[];
+const context=vm.createContext({atob,Event,clearTimeout,setTimeout,
+    addEventListener:events.addEventListener.bind(events),dispatchEvent:events.dispatchEvent.bind(events),
+    console:{warn(){},info(message){requests.push(message);}},document:{createElement:()=>el(Symbol()),
     head:{appendChild(script){loads.set(script.src,script);}}}});
 context.window=context;
 function load(file){
@@ -112,6 +115,92 @@ async function run(){
     assert.equal(model.userData.kind,'destroyer');
     review.reset();
     assert(!model.parent);
+    // Native models use opaque IDs, not names or paths. Deliver two packets as WebEngine would.
+    load('MagTwinPlan.js');
+    load('MagTwinField.js');
+    const lib=context.MagTwinTargets, id='user_'+'c'.repeat(32);
+    const data={id,title:'勘探船',faces:2049,bow:90,category:'surface'};
+    lib.syncLibrary([data,{...data,id:'ship'},{...data,id:'../unknown'}]);
+    assert.equal(lib.catalog.ship.title,'近海工作船');
+    assert(!lib.catalog['../unknown']);
+    assert(lib.isSurface(id));
+    review.candidate(candidate);
+    const pick=el('kind-'+id);
+    assert.equal(pick.textContent,data.title);
+    const wait=pick.onclick();
+    const [prefix,kind,token]=requests.shift().split(':');
+    assert.equal(prefix,'MAGTWIN_MODEL');
+    assert.equal(kind,id);
+    assert(el('applyReview').disabled);
+    const bytes=Buffer.alloc(data.faces*48);
+    for(let p=0;p<bytes.length;p+=48){
+        bytes.writeFloatLE(-2,p); bytes.writeFloatLE(-1,p+8);
+        bytes.writeFloatLE(2,p+16); bytes.writeFloatLE(1,p+24);
+        bytes.writeFloatLE(1,p+36);
+        bytes[p+12]=142;
+    }
+    lib.receiveMesh(id,+token+1,0,'');
+    lib.receiveMesh(id,+token,98304,'');
+    lib.receiveMesh(id,+token,0,bytes.subarray(0,98304).toString('base64'));
+    assert.equal(requests.shift(),'MAGTWIN_MODEL:'+id+':'+token+':98304');
+    lib.syncLibrary([{...data,title:'观测船 <02>'}]);
+    assert.equal(pick.textContent,'观测船 <02>');
+    assert.equal(el('modelName').textContent,pick.textContent);
+    lib.receiveMesh(id,+token,98304,bytes.subarray(98304).toString('base64'));
+    await wait;
+    review.renderPreview(renderer);
+    assert.equal(model.userData.kind,id);
+    assert.equal(model.geometry.attributes.position.count,data.faces*3);
+    assert.equal(model.geometry.attributes.color.array[0],142);
+    assert.equal(lib.catalog[id].bytes,undefined);
+    el('reviewForm').onsubmit({preventDefault(){}});
+    const hull=scene.getObjectByName('ManualInterpretations').children[0];
+    assert.equal(hull.geometry,model.geometry);
+    assert.equal(hull.position.z,.5);
+    assert.equal(hull.rotation.z,Math.PI/2);
+    assert.equal(JSON.parse(requests.shift().split('MAGTWIN_REVIEW:')[1]).modelName,pick.textContent);
+    // The same mesh is now shared between a confirmed mark and an open preview.
+    review.candidate(candidate);
+    let disposed=0;
+    hull.geometry.addEventListener('dispose',()=>++disposed);
+    pick.remove=()=>{pick.removed=true;};
+    lib.syncLibrary([]);
+    assert(pick.removed && !lib.catalog[id] && !hull.parent);
+    assert.equal(disposed,1);
+    assert.equal(el('modelName').textContent,lib.catalog[''].title);
+    assert(canvas.hidden && !el('applyReview').disabled);
+    assert.equal(lib.catalog.ship.title,'近海工作船');
+    review.reset();
+
+    const plan=context.MagTwinPlan.defaults(), target=plan.targets[0];
+    const under=id.replace('cc','ab'), fixed=id.replace('cc','cd');
+    lib.syncLibrary([{...data,id:under,category:'underwater'},{...data,id:fixed,category:'fixed'}]);
+    Object.assign(target.selection,{kind:under,downSpeed:1,speed:2});
+    context.localStorage={getItem:()=>JSON.stringify(plan)};
+    assert.equal(context.MagTwinPlan.load().targets[0].selection.kind,under);
+    assert.equal(context.MagTwinField.sourcePosition(target,2).z,-10);
+    assert(!lib.validSource({...target.selection,kind:fixed}));
+    assert(lib.validSource({...target.selection,kind:fixed,downSpeed:0,speed:0}));
+    const failed=lib.load(fixed);
+    lib.receiveMesh(fixed,Number(requests.shift().split(':')[2]),0,'');
+    await assert.rejects(failed,/本地模型读取失败/);
+    plan.length=220;
+    Object.assign(target.selection,{motion:'drawn',track:[[0,7],[10,8]],shuttle:true});
+    const stale=lib.load(under);
+    const staleToken=Number(requests.shift().split(':')[2]);
+    lib.syncLibrary([]);
+    await assert.rejects(stale,/本地模型读取失败/);
+    lib.receiveMesh(under,staleToken,0,bytes.subarray(0,98304).toString('base64'));
+    assert(!lib.catalog[under]);
+    const restored=context.MagTwinPlan.load(), marker=restored.targets[0];
+    assert.equal(restored.length,220);
+    assert.equal(marker.selection.kind,'');
+    assert.equal(marker.selection.momentNED[2],1200);
+    assert.equal(marker.selection.track.length,2);
+    assert.equal(context.MagTwinField.sourcePosition(marker,2).z,-10);
+    assert(lib.validSource(marker.selection));
+    console.log('PASS: deleted model released, in-flight request cancelled, route and moving point retained');
+    console.log('PASS: local mesh packets, rename, manual placement, shared geometry, simulation restore and depth');
     console.log('PASS: lazy assets, reordered loads, failure/retry, independent orbit, zoom, reset, resize, scissor and release');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

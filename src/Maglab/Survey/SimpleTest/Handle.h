@@ -61,6 +61,7 @@ public:
     Q_PROPERTY(QString progressText   READ progressText   NOTIFY progressTextChanged)
     Q_PROPERTY(QString errorString    READ errorString    NOTIFY errorStringChanged)
     Q_PROPERTY(QVariantMap sourceInfo READ sourceInfo     NOTIFY magmapPathChanged)
+    Q_PROPERTY(QVariantMap figure READ figure NOTIFY mapInfoChanged)
     Q_PROPERTY(double mapMinLon READ mapMinLon NOTIFY mapInfoChanged)
     Q_PROPERTY(double mapMaxLon READ mapMaxLon NOTIFY mapInfoChanged)
     Q_PROPERTY(double mapMinLat READ mapMinLat NOTIFY mapInfoChanged)
@@ -77,6 +78,7 @@ public:
     QString progressText()   const { return _progressText; }
     QString errorString()    const { return _errorString; }
     QVariantMap sourceInfo() const;
+    QVariantMap figure() const;
     double mapMinLon() const { return _mapMinLon; }
     double mapMaxLon() const { return _mapMaxLon; }
     double mapMinLat() const { return _mapMinLat; }
@@ -139,6 +141,8 @@ private:
     QString _dataMode = QStringLiteral("difference");
     bool _removeMean = false;
     QString _magmapFilePath;
+    QImage _raster;
+    int _bands = 32;
     double _mapMinLon = qQNaN();
     double _mapMaxLon = qQNaN();
     double _mapMinLat = qQNaN();

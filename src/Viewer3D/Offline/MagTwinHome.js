@@ -6,62 +6,104 @@
     const outline=[[-radius+bevel,-radius],[radius-bevel,-radius],[radius,-radius+bevel],
         [radius,radius-bevel],[radius-bevel,radius],[-radius+bevel,radius],[-radius,radius-bevel],[-radius,-radius+bevel]];
 
-    // A single local texture holds the non-slip deck, landing markings and original HYH artwork.
+    // One static 1024 px texture for the deck, painted markings and local emblems.
     function deckPaint(T) {
         const canvas=document.createElement('canvas');
         canvas.width=canvas.height=1024;
         const c=canvas.getContext('2d');
-        const panels=[-382,382];
         c.translate(512,512);
-        c.fillStyle='#152c3b';
-        c.fillRect(-512,-512,1024,1024);
-        c.strokeStyle='#284250';
-        c.lineWidth=2;
-        c.beginPath();
-        for(let i=-448;i<=448;i+=128){
-            c.moveTo(-512,i);c.lineTo(512,i);c.moveTo(i,-512);c.lineTo(i,512);
+        const white='#f6fffc', mint='#affeeb', amber='#ffd06a', trim='#168b84';
+        function gradient(y,top,bottom) {
+            const g=c.createLinearGradient(0,-y,0,y);
+            g.addColorStop(0,top);
+            g.addColorStop(1,bottom);
+            return g;
         }
-        c.stroke();
-        function rim(size,width,color) {
+        function rim(scale,width,color) {
             c.beginPath();
-            for(const [x,y] of outline)c.lineTo(x*size,y*size);
+            for(const [x,y] of outline)c.lineTo(x*scale,y*scale);
             c.closePath();c.lineWidth=width;c.strokeStyle=color;c.stroke();
         }
-        rim(155,6,'#77dadd');
-        rim(149,2,'#6d8895');
+        function disc(x,r,color) {
+            c.beginPath();c.arc(x,0,r,0,2*Math.PI);c.fillStyle=color;c.fill();
+        }
         function arc(r,start,end,width,color) {
             c.beginPath();c.arc(0,0,r,start,end);c.lineWidth=width;c.strokeStyle=color;c.stroke();
         }
-        c.fillStyle='#1e3949';
-        c.beginPath();c.arc(0,0,284,0,2*Math.PI);c.fill();
-        arc(280,0,Math.PI*2,3,'#75d9df');
-        arc(206,0,Math.PI*2,3,'#75d9df');
+        // Sea-glass panels. Keep the survey contours outside the central landing mark.
+        c.fillStyle=gradient(512,'#87e2ce','#42bfb0');
+        c.fillRect(-512,-512,1024,1024);
+        for(const sign of [-1,1]){
+            c.save();c.scale(sign,sign);
+            c.lineWidth=2;c.strokeStyle='rgba(232,255,251,.30)';
+            for(let j=0;j<9;j++){
+                const y=326+j*13;
+                c.beginPath();c.moveTo(-470,y);
+                c.bezierCurveTo(-242,y-137+j*8,-150,y+77-j*7,52,y-10);
+                c.bezierCurveTo(230,y-85+j*6,264,y+37,468,y-6);
+                c.stroke();
+            }
+            c.restore();
+        }
+        rim(156,34,trim);
+        rim(153,5,white);
+        rim(148,2,'#238f88');
         for(let i=0;i<4;i++){
             c.rotate(Math.PI/2);
-            arc(248,.09,Math.PI/2-.09,18,'#effafa');
-            c.fillStyle='#ffb54e';
-            c.beginPath();c.moveTo(0,-255);c.lineTo(-17,-288);c.lineTo(17,-288);c.fill();
-            for(let j=0;j<5;j++){
-                c.save();c.translate(366+j*23,458-j*23);c.rotate(-Math.PI/4);
-                c.fillRect(-11,-14,15,28);c.restore();
+            for(const x of [-270,132]){
+                c.fillStyle=trim;
+                c.fillRect(x,-497,138,24);
+                c.fillStyle=mint;
+                c.fillRect(x+6,-489,126,8);
             }
-            c.fillStyle='#64e6de';
-            for(const x of [-262,152])c.fillRect(x,-461,110,7);
+            c.save();c.translate(408,-408);c.rotate(Math.PI/4);
+            c.fillStyle=trim;c.fillRect(-81,-12,162,28);
+            c.fillStyle=amber;
+            for(let j=-2;j<=2;j++)c.fillRect(j*30-9,-9,18,21);
+            c.restore();
         }
-        c.fillStyle='#f5fbfb';
+
+        // The central field has enough contrast for the H from a low chase camera.
+        disc(0,288,'#d6fff1');
+        disc(0,280,gradient(280,'#14ab9e','#057b79'));
+        arc(266,0,2*Math.PI,2,mint);
+        arc(209,0,2*Math.PI,2,'#7edfd1');
+        for(let i=0;i<4;i++){
+            c.rotate(Math.PI/2);
+            arc(239,.108,Math.PI/2-.108,18,white);
+            c.fillStyle=amber;
+            c.beginPath();c.moveTo(0,-220);c.lineTo(-18,-255);c.lineTo(18,-255);c.fill();
+        }
+        c.fillStyle=white;
         c.fillRect(-104,-133,51,266);c.fillRect(53,-133,51,266);c.fillRect(-60,-23,120,46);
-        for(const x of panels){
-            c.beginPath();c.roundRect(x-84,-88,168,176,19);c.fill();
-        }
+
         const texture=new T.CanvasTexture(canvas);
-        texture.anisotropy=4;
-        const logo=new Image();
-        logo.onload=()=>{
-            for(const x of panels)c.drawImage(logo,x-79,-64,158,128);
-            texture.needsUpdate=true;
-        };
-        texture.addEventListener('dispose',()=>{logo.onload=null;});
-        logo.src='HYH.webp';
+        texture.anisotropy=8;
+        const pending=new Set();
+        // Let each badge arrive independently. The deck stays usable if an asset is unavailable.
+        function badge(x,src,paint){
+            const image=new Image();
+            pending.add(image);
+            image.onerror=()=>pending.delete(image);
+            image.onload=()=>{
+                pending.delete(image);
+                disc(x,86,'#238f88');
+                disc(x,83,'#bcfae9');
+                disc(x,76,white);
+                c.imageSmoothingQuality='high';
+                paint(image,x);
+                texture.needsUpdate=true;
+            };
+            image.src=src;
+        }
+        texture.addEventListener('dispose',()=>{
+            for(const image of pending)image.onload=image.onerror=null;
+            pending.clear();
+        });
+        const heu=global.location?.protocol==='qrc:'?'/maglab/heu.svg':'../../Maglab/Images/heu.svg';
+        badge(-380,heu,(image,x)=>c.drawImage(image,x-71,-71,142,142));
+        // The upper portion of the original 1122 × 906 lockup contains the HYH symbol.
+        badge(380,'HYH.webp',(image,x)=>c.drawImage(image,274,18,576,576,x-62,-62,124,124));
         return texture;
     }
 
@@ -75,9 +117,9 @@
         surface.name='HYH_Deck';
         root.add(surface);
         const rim=new T.ExtrudeGeometry(shape,{depth:1,bevelEnabled:false});
-        const graphite=new T.MeshPhongMaterial({color:0x203747,shininess:32});
-        const alloy=new T.MeshPhongMaterial({color:0x627a89,shininess:55});
-        const light=new T.MeshBasicMaterial({color:0x42e0dd});
+        const teal=new T.MeshPhongMaterial({color:0x137b75,shininess:26});
+        const alloy=new T.MeshPhongMaterial({color:0x83c9bc,shininess:48});
+        const light=new T.MeshBasicMaterial({color:0x9affeb});
         function band(low,high,scale,material){
             const layer=new T.Mesh(rim,material);
             layer.position.z=low;
@@ -86,14 +128,14 @@
         }
         band(-.075,-.003,1,alloy);
         band(-.11,-.075,.993,light);
-        band(-.33,-.11,.99,graphite);
+        band(-.33,-.11,.99,teal);
         band(-.385,-.33,.95,alloy);
         const legs=new T.Group();
         legs.position.z=-.385;
         const column=new T.CylinderGeometry(.2,.24,1,12);
         column.rotateX(Math.PI/2);
         for(const [x,y] of corners){
-            const pile=new T.Mesh(column,graphite);
+            const pile=new T.Mesh(column,teal);
             pile.position.set(x*2.36,y*2.36,-.5);
             legs.add(pile);
         }

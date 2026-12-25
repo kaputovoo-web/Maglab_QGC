@@ -16,6 +16,13 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Common/SingletonTest/SingletonTest.h
     Planning/LLMPlan/LLMPlanCreator.cc
     Planning/LLMPlan/LLMPlanCreator.h
+    Common/MagFigure.cc
+    Common/MagFigure.h
+    Compensation/CompensationPlot.h
+    Compensation/TRACK/McJre.cc
+    Compensation/TRACK/McJre.h
+    Compensation/McJreTracker.cc
+    Compensation/McJreTracker.h
     Common/MagLabPaths.cc
     Common/MagLabPaths.h
     Compensation/AMC/AMCCompensationController.cc
@@ -82,6 +89,13 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE MAGLAB_MODULES_ENABLED)
 
 # Optional, offline-only desktop ASR package. No downloads at configure/build time.
 if(NOT ANDROID AND NOT IOS)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE Common/MagTargetLibrary.h Models/MagTargetLibrary.cc)
+    set_source_files_properties(Models/TargetLibraryPage.qml PROPERTIES QT_RESOURCE_ALIAS TargetLibraryPage.qml)
+    qt_add_resources(${CMAKE_PROJECT_NAME} maglab_target_library
+        PREFIX "/maglab"
+        FILES Models/TargetLibraryPage.qml Models/convert.py Models/solidworks.vbs Images/TargetModel.svg
+    )
+
     set(MAGLAB_VOICE_DIR "${CMAKE_BINARY_DIR}/voice" CACHE PATH "Local whisper.cpp CPU build and GGML model")
     set(_voice_cli "whisper-cli${CMAKE_EXECUTABLE_SUFFIX}")
     if(EXISTS "${MAGLAB_VOICE_DIR}/${_voice_cli}" AND EXISTS "${MAGLAB_VOICE_DIR}/model.bin")
@@ -246,7 +260,7 @@ qt_add_resources(${CMAKE_PROJECT_NAME} maglab_collection_page
     PREFIX "/maglab"
     FILES Survey/SimpleTest/CollectionPage.qml Survey/SimpleTest/MediaCapturePage.qml
           Survey/SimpleTest/MagMapGalleryPage.qml MagLabPanel.qml MagUi.qml MagSurveyNamePopup.qml MagTrashPopup.qml MagRecycleBin.qml MagStoragePreview.qml
-          MagFileBrowser.qml MagFilePicker.qml MagPlot.qml StartupBrandOverlay.qml
+          MagFileBrowser.qml MagFilePicker.qml MagPlot.qml FigureSaveButton.qml StartupBrandOverlay.qml
           Images/Adjust.svg
           Images/Survey.svg
           Images/Capture.svg

@@ -186,6 +186,14 @@ Rectangle {
                 url: "qrc:/maglab/SurveySettingsPage.qml",
                 iconUrl: "qrc:/maglab/Images/Survey.svg"
             })
+            if (Qt.platform.os !== "android" && Qt.platform.os !== "ios") {
+                settingsPagesModel.append({
+                    name: qsTr("三维模型库"),
+                    nameKey: "Maglab Target Library",
+                    url: "qrc:/maglab/TargetLibraryPage.qml",
+                    iconUrl: "qrc:/maglab/Images/TargetModel.svg"
+                })
+            }
             settingsPagesModel.append({
                 name: qsTr("拍照与录像"),
                 nameKey: "Camera Snapshot and Recording",

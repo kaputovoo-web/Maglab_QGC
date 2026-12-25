@@ -1,7 +1,7 @@
 // Session-local interpretation layer. A sample location is not a measured target depth.
 (function (global) {
     'use strict';
-    const {catalog,isSurface}=global.MagTwinTargets;
+    const {catalog,isSurface,isSubmersible,detachMissing}=global.MagTwinTargets;
     function create(T,scene,el,inspect) {
         const panel=el('review'), form=el('reviewForm'), choices=el('kindChoices'), depth=el('estimateDepth');
         const moments=['N','E','D'].map(axis=>el('moment'+axis));
@@ -11,7 +11,7 @@
         let latestState=null, editing=null, epoch=0, selectedKind='',configure=null,activeDemo=null;
         function centerOf(mesh){
             const kind=mesh.userData.kind;
-            if(catalog[kind].vessel)return mesh.geometry.boundingBox.getCenter(new T.Vector3())
+            if((catalog[kind].vessel||catalog[kind].imported))return mesh.geometry.boundingBox.getCenter(new T.Vector3())
                 .applyQuaternion(mesh.quaternion).add(mesh.position);
             if(kind==='ship'){
                 const center=mesh.position.clone();
@@ -22,8 +22,8 @@
         }
         function focus(mesh){
             const kind=mesh.userData.kind;
-            inspect(centerOf(mesh),isSurface(kind)||kind==='submarine'||kind==='wreck',
-                catalog[kind].vessel?mesh.geometry.boundingBox.getSize(new T.Vector3()).length()/2:0);
+            inspect(centerOf(mesh),isSurface(kind)||isSubmersible(kind)||kind==='wreck',
+                (catalog[kind].vessel||catalog[kind].imported)?mesh.geometry.boundingBox.getSize(new T.Vector3()).length()/2:0);
         }
         const buttons=new Map(), folders=new Map(), search=el('targetSearch');
         const apply=el('applyReview');
@@ -39,12 +39,15 @@
             el('simLine').setAttribute('aria-pressed',String(value==='line'));
             el('simWander').setAttribute('aria-pressed',String(value==='wander'));
         }
+        // Retain motion controls when a simulation loses its visual model.
+        const motionCategory=kind=>kind?catalog[kind]?.category:
+            (selectedEntry?.selection.kind===''?selectedEntry.selection.motionCategory:undefined);
         function parameters(){
             const components=moments.map(input=>input.value===''?null:Number(input.value));
             return {kind:selectedKind,depth:depth.value===''?null:Number(depth.value),
                 momentNED:components.every(v=>v===null)?null:components,
                 yaw:yaw.value===''?null:Number(yaw.value),
-                ...(sourceForm()?{chi:Number(chi.value),volume:Number(volume.value),
+                ...(sourceForm()?{chi:Number(chi.value),volume:Number(volume.value),motionCategory:motionCategory(selectedKind),
                     speed:speed.disabled?0:Number(speed.value),motion:speed.disabled?'line':motion,
                     ...(motion==='drawn' && !speed.disabled?{track:selectedEntry.selection.track,shuttle:selectedEntry.selection.shuttle}:{}),
                     downSpeed:down.disabled?0:Number(down.value)}:{})};
@@ -84,21 +87,21 @@
         for(const input of [depth,...moments,yaw,chi,volume,speed,down])input.oninput=schedule;
         async function selectKind(kind){
             const token=++epoch, info=catalog[kind];
-            const datum=k=>isSurface(k)?'船底深度':k==='wreck'?'残骸底深':k==='submarine'?'艇心深度':'估计深度';
+            const datum=k=>isSurface(k)?'船底深度':k==='wreck'?'残骸底深':isSubmersible(k)?'中心深度':'估计深度';
             if(datum(selectedKind)!==datum(kind))depth.value='';
-            const sub=sourceForm() && kind==='submarine';
-            const canMove=sourceForm() && (isSurface(kind) || sub);
+            const sub=sourceForm() && isSubmersible(kind,motionCategory(kind));
+            const canMove=sourceForm() && (isSurface(kind,motionCategory(kind)) || sub);
             el('motionTypeField').hidden=el('motionField').hidden=speed.disabled=!canMove;
             el('verticalField').hidden=down.disabled=!sub;
             if(!sub)down.value=0;
             if(!canMove){speed.value=0;setMotion('line');}
             if(configure && kind && !isSurface(kind) && depth.value===''){
-                depth.value=kind==='submarine'?20:kind==='wreck'?40:8;
+                depth.value=isSubmersible(kind)?20:kind==='wreck'?40:8;
             }
             selectedKind=kind;
             schedule();
             el('depthTitle').textContent=datum(kind)+' · m';
-            depth.placeholder=isSurface(kind)?'默认浮于水面':sourceForm()?'海面 0 m':'未知';
+            depth.placeholder=isSurface(kind)?'默认浮于水面':sourceForm()||editing?.tracked?'海面 0 m':'未知';
             for(const [key,button] of buttons)button.setAttribute('aria-pressed',String(key===kind));
             message.textContent='';
             preview.clear();
@@ -124,27 +127,56 @@
             }
         }
         // A collapsible file list within the WebEngine surface avoids native popup focus issues.
-        for(const [key,info] of Object.entries(catalog)){
-            const button=document.createElement('button');
-            button.type='button';
-            button.id='kind-'+(key||'unknown');
-            button.textContent=info.title;
-            button.title=info.file?info.file+'.blend':info.title;
-            button.onclick=()=>selectKind(key);
-            if(info.folder && !folders.has(info.folder)){
-                const folder=document.createElement('details'), title=document.createElement('summary');
-                title.textContent=info.folder;
-                folder.open=info.folder!=='参考模型';
-                folder.appendChild(title);
-                choices.appendChild(folder);
-                folders.set(info.folder,folder);
+        function syncChoices(){
+            for(const [kind,button] of buttons){
+                if(catalog[kind])continue;
+                button.remove();
+                buttons.delete(kind);
             }
-            (folders.get(info.folder)||choices).appendChild(button);
-            buttons.set(key,button);
+            for(const [key,record] of records){
+                if(!detachMissing(record))continue;
+                pool.release(record.mesh);
+                record.mesh=null;
+                if(record.item.pin)detachMissing(key.userData.entry.selection);
+            }
+            if(!catalog[selectedKind]){
+                if(editing || configure){
+                    detachMissing(selectedEntry?.selection);
+                    selectKind('');
+                    el('inspect').disabled=!records.get(editing?.key)?.mesh;
+                }else selectedKind='';
+            }
+            for(const [key,info] of Object.entries(catalog)){
+                if(buttons.has(key)){
+                    if(info.imported)buttons.get(key).title=buttons.get(key).textContent=info.title;
+                    continue;
+                }
+                const button=document.createElement('button');
+                button.type='button';
+                button.id='kind-'+(key||'unknown');
+                button.textContent=info.title;
+                button.title=info.file?info.file+'.blend':info.title;
+                button.onclick=()=>selectKind(key);
+                if(info.folder && !folders.has(info.folder)){
+                    const folder=document.createElement('details'), title=document.createElement('summary');
+                    title.textContent=info.folder;
+                    folder.open=info.folder!=='参考模型';
+                    folder.appendChild(title);
+                    choices.appendChild(folder);
+                    folders.set(info.folder,folder);
+                }
+                (folders.get(info.folder)||choices).appendChild(button);
+                buttons.set(key,button);
+            }
+            if(editing || configure)el('modelName').textContent=catalog[selectedKind].title;
+            for(const [key,button] of buttons)button.setAttribute('aria-pressed',String(key===selectedKind));
+            filter();
         }
+        syncChoices();
+        global.addEventListener?.('maglab-models',syncChoices);
         function filter(){
             const normalize=s=>s.toLowerCase().replace(/[ ._-]/g,'');
-            const query=normalize(search.value);
+            const query=normalize(search.value || '');
             for(const folder of folders.values())folder.hidden=true;
             let count=0;
             for(const [key,button] of buttons){
@@ -197,6 +229,7 @@
                 origin:item.candidate?'YOLO':item.key.source,sourceFile:item.key.data||item.file,
                 id:item.key.id??item.key.seq,confidence:item.key.confidence,ms:item.key.ms,
                 obf:item.obf,measurement:item.measurement,channel:item.channel,value:item.value,kind:record?.kind||null,depth:record?.depth,
+                modelName:catalog[record?.kind]?.imported?catalog[record.kind].title:undefined,
                 momentNED:record?.momentNED,yaw:record?.yaw}));
         }
         function candidate(d){
@@ -240,9 +273,14 @@
             configure=commit;
             showForm({key:{},location,text:id},selection);
         }
+        function updateObservation(item){
+            const {lat,lon}=item.location;
+            const text=item.text+'\n纬度 '+lat.toFixed(6)+'°  ·  经度 '+lon.toFixed(6)+'°';
+            if(el('observation').textContent!==text)el('observation').textContent=text;
+        }
         function showForm(item,record){
             const source=sourceForm();
-            el('reviewTitle').textContent=source?'仿真目标':'磁异常判读';
+            el('reviewTitle').textContent=source?'仿真目标':item.tracked?'MC-JRE · 目标判读':'磁异常判读';
             el('sourcePhysics').hidden=chi.disabled=volume.disabled=!source;
             el('momentTitle').textContent=(source?'剩磁矩':'磁矩')+' · A·m²';
             chi.value=record?.chi??0;
@@ -254,9 +292,8 @@
             if(source && plan)el('responseAltitude').textContent=plan.altitude+' m';
             el('applyReview').textContent=source?'应用目标':'应用判断';
             el('inspect').hidden=el('undoReview').hidden=!!configure;
-            const {lon,lat}=item.location;
             el('observation').title=item.key.data||item.file||'';
-            el('observation').textContent=item.text+'\n纬度 '+lat.toFixed(6)+'°  ·  经度 '+lon.toFixed(6)+'°';
+            updateObservation(item);
             depth.value='';
             selectKind(record?.kind??'');
             search.value='';
@@ -306,16 +343,17 @@
                 activeDemo.editTarget(key,selection);
                 editing=demoItem(activeDemo,key);
             }
+            const tracked=editing.tracked;
             const mesh=install(editing,value);
             archive(editing,records.has(key)?'confirm':'remove',records.get(key));
             close();
-            if(mesh)focus(mesh);
+            if(mesh && !tracked)focus(mesh);
         };
         function install(item,selection){
             const {kind,depth:z,yaw:heading}=selection||{};
-            const mesh=kind && (isSurface(kind)||z!==null)?pool.acquire(kind):null;
+            const mesh=kind && (item.tracked||isSurface(kind)||z!==null)?pool.acquire(kind):null;
             if(mesh){
-                global.MagTwinTargets.position(mesh,item,z,heading);
+                global.MagTwinTargets.position(mesh,item,item.tracked && !isSurface(kind)?z??0:z,heading??item.heading);
                 mesh.visible=!item.pin||latestState.settings.target;
                 group.add(mesh);
             }
@@ -330,6 +368,7 @@
         }
         async function restoreTarget(demo,pin){
             const {selection}=pin.userData.entry;
+            detachMissing(selection);
             const item=demoItem(demo,pin);
             const entry={...selection,item,mesh:null};
             records.set(pin,entry);
@@ -338,7 +377,7 @@
                 if(loading)await loading;
                 if(activeDemo===demo && records.get(pin)===entry)install(item,selection);
             }catch(error){
-                if(activeDemo===demo && records.get(pin)===entry)el('status').textContent='模型加载失败，请重新选择';
+                if(entry.kind && activeDemo===demo && records.get(pin)===entry)el('status').textContent='模型加载失败，请重新选择';
             }
         }
         function inspectTarget(){
@@ -376,16 +415,20 @@
                 if(demo)for(const pin of demo.targets)restoreTarget(demo,pin);
             }
             // Expire picks and models when their original sample leaves the bounded history.
-            const valid=key=>demo?.targets.includes(key) || state.fixes.includes(key) || (key && key.ms>=survey.history[0]?.ms && key.ms<=survey.latest.ms &&
+            const valid=key=>state.tracked?.key===key || demo?.targets.includes(key) || state.fixes.includes(key) || (key && key.ms>=survey.history[0]?.ms && key.ms<=survey.latest.ms &&
                 survey.history.includes(key));
             if(editing && !valid(editing.key))close();
+            if(editing?.tracked)updateObservation(editing);
             for(const key of records.keys())if(!valid(key))remove(key);
             for(const [key,r] of records){
                 if(!r.mesh)continue;
                 r.mesh.visible=!r.item.pin || state.settings.target;
-                if(r.item.pin){
+                if(r.item.tracked){
+                    const depth=isSurface(r.kind)?r.depth:r.depth??0;
+                    global.MagTwinTargets.position(r.mesh,r.item,depth,r.yaw??r.item.heading);
+                }else if(r.item.pin){
                     const pose=key.userData.source;
-                    global.MagTwinTargets.position(r.mesh,key.position,r.kind==='submarine'?-pose.z:r.depth,pose.heading);
+                    global.MagTwinTargets.position(r.mesh,key.position,isSubmersible(r.kind)?-pose.z:r.depth,pose.heading);
                 }
             }
         }
@@ -397,7 +440,7 @@
             }
             function add(item,record,automatic=false) {
                 if(editing && editing.key!==item.key)return;
-                const pos=record?.mesh?centerOf(record.mesh):{x:item.x,y:item.y,z:.12};
+                const pos=record?.mesh && !item.tracked?centerOf(record.mesh):{x:item.x,y:item.y,z:.12};
                 const point=project(pos);
                 if(!point)return;
                 const [x,y]=point;
@@ -405,34 +448,44 @@
                 if(automatic && nearby(26,26))return;
                 const label=!nearby(item.candidate?90:55,24);
                 candidates.push({point,item});
-                const id=item.candidate?'YOLO '+item.key.label:item.pin?item.key.userData.label:
+                const id=item.tracked?'MC-JRE':item.candidate?'YOLO '+item.key.label:item.pin?item.key.userData.label:
                     (item.obf?'OBF #':'#')+String(item.number??item.key.seq).padStart(2,'0');
-                const title=record?.kind?id+' · '+catalog[record.kind].title:id;
+                const name=record?.kind ? catalog[record.kind].title : '';
+                const chars=Array.from(name);
+                const title=name?id+' · '+(chars.length>10?chars.slice(0,9).join('')+'…':name):id;
                 const highlighted=item.key===state.hoverPeak || editing?.key===item.key;
                 const color=highlighted?'#fff6cd':record?'#73fff1':item.candidate?'#95deff':'#ffcc6c';
                 const inspecting=record?.mesh && state.camera.position.distanceTo(pos)<3;
                 const hullView=record?.mesh && isClose(record.mesh);
                 c.strokeStyle=c.fillStyle=color;
-                c.beginPath();c.arc(x,y,inspecting?22:highlighted?11:7,0,2*Math.PI);c.stroke();
-                if(!record?.mesh){c.beginPath();c.arc(x,y,2.5,0,2*Math.PI);c.fill();}
+                if(!item.tracked){
+                    c.beginPath();c.arc(x,y,inspecting?22:highlighted?11:7,0,2*Math.PI);c.stroke();
+                    if(!record?.mesh){c.beginPath();c.arc(x,y,2.5,0,2*Math.PI);c.fill();}
+                }
                 if(label && o.objects && y>140 && y<innerHeight-76){
-                    const left=x>innerWidth-145;
-                    c.textAlign=left?'right':'left';
                     // Keep the label beside a close-up model, clear of the central pitch ladder.
                     const dx=inspecting?Math.max(60,innerHeight*.095):11;
+                    if(item.tracked){
+                        global.MagTwinTrack.caption(c,x,hullView?Math.max(165,y-innerHeight*.21):y,
+                            title,item.speed,state.trackGuide,dx);
+                        return;
+                    }
+                    const left=x>innerWidth-145;
+                    c.textAlign=left?'right':'left';
                     const labelY=hullView?Math.max(150,y-innerHeight*.21):y+(inspecting?4:-12);
                     c.fillText(title,x+(left?-dx:dx),labelY);
                     c.textAlign='left';
                 }
             }
-            for(const r of records.values())if(!r.item.pin)add(r.item,r);
+            if(state.tracked)add(state.tracked,records.get(state.tracked.key));
+            for(const r of records.values())if(!r.item.pin && !r.item.tracked)add(r.item,r);
             if(o.candidateLayer && !editing){
                 for(const d of state.fixes)if(!records.has(d))add(candidate(d),null,true);
             }
             if(demo && o.target) {
                 for(const pin of demo.targets)add(demoItem(demo,pin),records.get(pin));
             }
-            if(editing && !editing.pin && !records.has(editing.key))add(editing);
+            if(editing && !editing.pin && !editing.tracked && !records.has(editing.key))add(editing);
             const inspectingModel=group.children.some(mesh=>mesh.visible && isClose(mesh));
             if(!inspectingModel && !editing)
                 for(const peak of peaks)if(!records.has(peak.point))

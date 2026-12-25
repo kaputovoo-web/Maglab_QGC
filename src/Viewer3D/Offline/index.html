@@ -37,7 +37,15 @@
                 <button data-mode="overview">总览</button><button data-mode="side">侧视</button><button data-mode="under">水下</button>
             </nav>
         </div>
-        <div id="context"><b id="source" hidden></b><span id="datum"></span></div>
+        <div id="context">
+            <b id="source" hidden></b><span id="datum"></span>
+            <span id="compareLegend" hidden><span>MC-JRE</span><span id="truthLabel"></span></span>
+            <div id="trackErrors" hidden>
+                <span id="lastEstimate" hidden>末次</span>
+                <span>Δp <b id="positionError"></b></span>
+                <span id="speedErrorRow">Δv <b id="speedError"></b></span>
+            </div>
+        </div>
     </div>
     <div id="actions">
     <button id="simEnd" hidden>结束仿真</button>
@@ -87,6 +95,21 @@
                 <span id="detectorMethod"><select id="detector" aria-label="检测算法"><option value="threshold">阈值</option><option value="obf">一维 OBF</option></select></span>
             </div>
             <div id="thresholdOptions"></div>
+            <div class="detectorRow">
+                <label title="一维 OBF 自动选段">MC-JRE<input id="mcJre" type="checkbox" role="switch"></label>
+                <span id="trackOptions" hidden>
+                    <span id="trackStatus" role="status"></span>
+                    <select id="trackProbe" aria-label="跟踪探头"><option value="a">1 号总场</option><option value="b">2 号总场</option></select>
+                </span>
+            </div>
+            <div id="trackLayers" hidden>
+                <div class="checks">
+                    <label title="水平位置 · 95% 高斯近似">定位椭圆<input id="trackEllipse" type="checkbox" role="switch"></label>
+                    <label id="trackCompareRow" title="水平位置与速度向量误差">真值对比<input id="trackCompare" type="checkbox" role="switch"></label>
+                    <label id="compareTargetRow" hidden>目标<select id="compareTarget" aria-label="对比目标"></select></label>
+                    <label id="trackReadoutRow" hidden>图例与误差<input id="trackReadout" type="checkbox" role="switch"></label>
+                </div>
+            </div>
             <div id="obfOptions" hidden></div>
             <div id="fusionOptions"></div>
             <small id="fusionSummary"></small>
@@ -336,6 +359,7 @@
 <script src="MagTwinReview.js"></script>
 <script src="MagTwinHome.js"></script>
 <script src="MagTwinSignal.js"></script>
+<script src="MagTwinTrack.js"></script>
 <script src="MagTwinMap.js"></script>
 <script src="MagTwinScene.js"></script>
 <script src="MagTwinUAVData.js"></script>
@@ -1183,6 +1207,7 @@
         else if(viewMode==='overview')fitOverview();
     }
     window.maglabAmap=window.maglabOffline={
+        trackResult:ui.map.trackResult,
         setSurveySettings(style,active,listening,error) {
             recording=active;
             if(active && (marine||player))switchTo('marine');

@@ -2,6 +2,7 @@
 (function (global) {
     'use strict';
     function create(T,scene,el,api) {
+        const tracking=global.MagTwinTrack.create(el('trackStatus'));
         const review=global.MagTwinReview.create(T,scene,el,api.inspect);
         let current=null;
         const chart=el('chart'), canvas=el('overlay'), tag=el('reading');
@@ -153,6 +154,7 @@
         function zoom(f){radius=Math.max(12,Math.min(50000,radius*f));lastDraw=-Infinity;}
         function reset(){
             detector.reset();
+            tracking.reset();
             signalPeaks=[];hoverPeak=null;
             review.reset();
             current=null;
@@ -246,7 +248,8 @@
             ctx.font='bold 20px sans-serif';
             if(state.demo && o.target && o.style!=='natural'){
                 for(const pin of state.demo.targets){
-                    ctx.strokeStyle=global.MagTwinTargets.isSurface(pin.userData.entry.selection.kind)?'#e4eff9':'#ffb85f';
+                    const {kind,motionCategory}=pin.userData.entry.selection;
+                    ctx.strokeStyle=global.MagTwinTargets.isSurface(kind,motionCategory)?'#e4eff9':'#ffb85f';
                     ctx.lineWidth=3;
                     ctx.beginPath();ctx.arc(x(pin.position),y(pin.position),7,0,Math.PI*2);ctx.stroke();
                 }
@@ -260,6 +263,7 @@
                 ctx.beginPath();ctx.moveTo(0,-18);ctx.lineTo(13,13);ctx.lineTo(0,7);ctx.lineTo(-13,13);ctx.closePath();
                 ctx.stroke();ctx.fill();ctx.restore();
             }
+            if(o.style!=='natural')tracking.paint(ctx,q=>[x(q),y(q)],true);
             ctx.fillStyle='#f2f8fc';ctx.fillText('N',w-77,32);
             ctx.fillRect(w-72,38,3,26);
             ctx.fillRect(15,h-17,spacing,3);ctx.fillText(unit+' m',15,h-25);
@@ -295,9 +299,9 @@
             c.lineWidth=1.25;c.font='bold 12px sans-serif';
             c.shadowColor='#04111d';c.shadowBlur=3;
             const v=new T.Vector3();
-            function project(q,z=q.z) {
+            function project(q,z=q.z,clipXY=true) {
                 v.set(q.x,q.y,z).project(camera);
-                if(Math.abs(v.x)>1 || Math.abs(v.y)>1 || Math.abs(v.z)>1) return null;
+                if(Math.abs(v.z)>1 || (clipXY && (Math.abs(v.x)>1 || Math.abs(v.y)>1))) return null;
                 return [(v.x+1)*w/2,(1-v.y)*h/2];
             }
             function mark(point,label,color,width=5) {
@@ -338,6 +342,7 @@
                 points.forEach((pt,i)=>mark(project(pt),wing && state.distance<14?String(i+1):'','#91f7f0',3));
             }
             picks=[];
+            state.tracked=tracking.update(state);
             review.begin(state);
             if(!measuring){
                 if(showMini)mini(chart.getContext('2d'),state,[]);
@@ -383,6 +388,8 @@
             }
             finishPeak();
             if(showMini)mini(chart.getContext('2d'),state,peaks);
+            // Canvas clips segments crossing the viewport even if both endpoints are offscreen.
+            state.trackGuide=tracking.paint(c,q=>project(q,.12,false),false);
             review.draw(state,project,c,peaks);
             tag.hidden=true;
             if(!located||!o.reading) return;
@@ -425,7 +432,7 @@
             tag.textContent=info+(compact?'':'\n'+detail)+(selected?'\n'+stamp+'\n'+(p.sensorTime??'')+'  '+p.alt.toFixed(1)+' m · FIX '+p.fix:'');
             tag.title=stamp+'\n'+detail+'\n'+(p.alignment||p.source||'')+(p.axes?'\nXYZ  '+p.axes.join('  '):'');
         }
-        return {draw,reset,track,configureTarget:review.configureTarget,inspectTarget:review.inspectTarget,
+        return {draw,reset,track,trackResult:tracking.receive,configureTarget:review.configureTarget,inspectTarget:review.inspectTarget,
             renderPreview:review.renderPreview,close:review.close,syncVisibility:review.syncVisibility,
             signalPeaks:()=>signalPeaks,editingKey:review.editingKey,
             hoverPeak:point=>{hoverPeak=point;},
