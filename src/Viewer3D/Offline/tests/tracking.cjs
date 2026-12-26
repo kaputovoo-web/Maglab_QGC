@@ -132,7 +132,9 @@ assert.equal(item.ellipse,null);
 assert.equal(item.comparison.velocity,2); // Equal speeds but opposite headings.
 track.receive({...result,points:[{...result.points[1],ms:demo.survey.latest.ms-20000}]});
 track.update(state);
-assert(item.expired);
+assert(!item.expired);
+assert.equal(status.textContent,'预测');
+assert.equal(item.key.ms,demo.survey.latest.ms);
 assert.equal(item.comparison.truth.x,-item.key.ms/1000);
 settings.trackCompare=false;
 assert.equal(track.update(state).comparison,null);
@@ -171,14 +173,36 @@ assert.equal(pass.samples[16][2],1);
 const end=live.latest.ms;
 track.receive({epoch:pass.epoch,id:2,points:[{id:1,ms:end-50000,x:0,y:0,vx:1,vy:0},
     {id:2,ms:end-20000,x:30,y:0,vx:1,vy:0}]});
-assert.equal(track.update(input).x,45);
-assert.equal(track.update(input).speed,null);
+assert.equal(track.update(input).x,50);
+assert.equal(track.update(input).speed,1);
+assert.equal(status.textContent,'预测');
+// Outlive both the original 15 s cap and the interval between accepted passes.
+const advance=(ms,extra={})=>{
+    now+=ms;
+    live.history.push({...live.latest,ms:live.latest.ms+ms,seq:live.latest.seq+1,...extra});
+    return track.update(input);
+};
+assert.equal(advance(15000).x,65);
+now+=5000;
+assert.equal(track.update(input).x,65); // paused replay, no new samples
+track.receive({epoch:pass.epoch,id:3,points:[{id:3,ms:end+14000,x:64,y:4,vx:1,vy:0}]});
+assert.equal(track.update(input).y,0);
+const halfway=advance(160);
+assert.equal(halfway.x,65.16);
+assert.equal(halfway.y,2);
+assert.equal(advance(160).y,4);
+assert.equal(status.textContent,'跟踪');
+input.stale=true;
+assert.equal(advance(1000).x,65.32);
 assert.equal(status.textContent,'暂停');
-live.history.push({...live.latest,ms:end+100,recorded:false});
-assert.equal(track.update(input).x,45);
+input.stale=false;
+assert.equal(advance(1000,{y:NaN}).speed,null);
+assert.equal(advance(1000,{y:0}).x,68.32);
+assert.equal(advance(100,{recorded:false}).x,68.32);
+assert.equal(track.update(input).speed,null);
 assert.equal(track.update(input).comparison,null);
 input.settings.trackProbe='b';
 assert.equal(track.update(input),null);
 track.receive({epoch:pass.epoch,points:result.points});
 assert.equal(track.update(input),null);
-console.log('PASS: OBF pass coalescing, ENU, total-field selection, gap, revision, expiry, switch and stale replies');
+console.log('PASS: OBF pass coalescing, ENU, total-field selection, gap, moving handoff, extended prediction, pause, switch and stale replies');

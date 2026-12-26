@@ -1,10 +1,11 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGC
 import QGroundControl
-import QGroundControl.Controls
 
 Rectangle {
     id: root
@@ -129,9 +130,15 @@ Rectangle {
     }
 
     Flickable {
+        id: settingsScroll
         anchors.fill: parent
         clip: true
         contentHeight: body.implicitHeight + 32
+        function revealAI() {
+            if (!root.showAI || !aiPanel.item) return
+            cancelFlick()
+            contentY = Math.max(0, Math.min(body.y + aiHeader.y - 12, contentHeight - height))
+        }
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
         ColumnLayout {
@@ -167,6 +174,8 @@ Rectangle {
                                     model: [qsTr("标量"), qsTr("矢量")]
                                     MagUi.Action {
                                         Layout.fillWidth: true
+                                        required property int index
+                                        required property string modelData
                                         text: modelData
                                         primary: root.draftMode === index
                                         onClicked: root.selectMode(index)
@@ -364,6 +373,7 @@ Rectangle {
                             Repeater {
                                 model: root.sensor.surveyMode === 1 ? ["fg1x", "fg1y", "fg1z", "fg2x", "fg2y", "fg2z"] : ["scalar1", "scalar2", "D"]
                                 MagUi.Readout {
+                                    required property string modelData
                                     label: (modelData === "scalar1" ? "B1" : modelData === "scalar2" ? "B2" : modelData.toUpperCase()) + " · nT"
                                     value: root.reading(modelData === "D" ? root.sensor.scalar1 - root.sensor.scalar2 : root.sensor[modelData])
                                 }
@@ -381,74 +391,93 @@ Rectangle {
                             MagUi.Choice {
                                 Layout.fillWidth: true
                                 model: ["tri", "linear", "nearest", "cubic", "rbf"]
-                                currentIndex: Math.max(0, model.indexOf(config.magMapInterpolation))
-                                onActivated: (index) => config.magMapInterpolation = model[index]
+                                currentIndex: Math.max(0, model.indexOf(root.config.magMapInterpolation))
+                                onActivated: (index) => root.config.magMapInterpolation = model[index]
                             }
                             MagUi.Caption { text: qsTr("分级数") }
                             MagUi.Field {
                                 Layout.fillWidth: true
-                                text: config.magMapLevels
+                                text: root.config.magMapLevels
                                 inputMethodHints: Qt.ImhDigitsOnly
-                                onEditingFinished: config.magMapLevels = parseInt(text) || 30
+                                onEditingFinished: root.config.magMapLevels = parseInt(text) || 30
                             }
                             MagUi.Caption { text: qsTr("网格尺寸") }
                             MagUi.Field {
                                 Layout.fillWidth: true
-                                text: config.magMapGridSize
+                                text: root.config.magMapGridSize
                                 inputMethodHints: Qt.ImhDigitsOnly
-                                onEditingFinished: config.magMapGridSize = parseInt(text) || 200
+                                onEditingFinished: root.config.magMapGridSize = parseInt(text) || 200
                             }
                             MagUi.Caption { text: qsTr("照片叠加姿态") }
                             MagUi.Choice {
                                 Layout.fillWidth: true
                                 model: [qsTr("仅旋转偏航角"), qsTr("全部姿态")]
-                                currentIndex: config.photoAttitudeMode === "full" ? 1 : 0
-                                onActivated: (index) => config.photoAttitudeMode = index === 1 ? "full" : "yaw"
+                                currentIndex: root.config.photoAttitudeMode === "full" ? 1 : 0
+                                onActivated: (index) => root.config.photoAttitudeMode = index === 1 ? "full" : "yaw"
                             }
                             MagUi.Caption { text: qsTr("相机水平 FOV (°)") }
                             MagUi.Field {
                                 Layout.fillWidth: true
-                                text: config.photoHfov.toFixed(2)
+                                text: root.config.photoHfov.toFixed(2)
                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                onEditingFinished: config.photoHfov = Math.max(1, Math.min(179, parseFloat(text) || 71.9))
+                                onEditingFinished: root.config.photoHfov = Math.max(1, Math.min(179, parseFloat(text) || 71.9))
                             }
                             MagUi.Caption { text: qsTr("相机垂直 FOV (°)") }
                             MagUi.Field {
                                 Layout.fillWidth: true
-                                text: config.photoVfov.toFixed(2)
+                                text: root.config.photoVfov.toFixed(2)
                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                onEditingFinished: config.photoVfov = Math.max(1, Math.min(179, parseFloat(text) || 49.3))
+                                onEditingFinished: root.config.photoVfov = Math.max(1, Math.min(179, parseFloat(text) || 49.3))
                             }
                             MagUi.Caption { text: qsTr("B 最小值 (nT)") }
                             MagUi.Field {
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("自动读取磁图")
-                                text: config.photoMagMin
+                                text: root.config.photoMagMin
                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                onEditingFinished: config.photoMagMin = text
+                                onEditingFinished: root.config.photoMagMin = text
                             }
                             MagUi.Caption { text: qsTr("B 最大值 (nT)") }
                             MagUi.Field {
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("自动读取磁图")
-                                text: config.photoMagMax
+                                text: root.config.photoMagMax
                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                onEditingFinished: config.photoMagMax = text
+                                onEditingFinished: root.config.photoMagMax = text
                             }
                         }
                     }
                 }
             }
-            MagUi.Action {
-                text: root.showAI ? qsTr("收起 AI 设置") : qsTr("AI 设置")
-                onClicked: root.showAI = !root.showAI
+            RowLayout {
+                id: aiHeader
+                Layout.fillWidth: true
+                MagUi.Heading { text: qsTr("AI 设置") }
+                MagUi.Action {
+                    objectName: "toggleAISettings"
+                    text: root.showAI ? qsTr("收起") : qsTr("展开")
+                    primary: root.showAI
+                    onClicked: {
+                        forceActiveFocus()
+                        root.showAI = !root.showAI
+                    }
+                }
             }
             Loader {
+                id: aiPanel
                 Layout.fillWidth: true
-                Layout.preferredHeight: active ? 500 : 0
-                visible: active
+                objectName: "aiSettingsPanel"
+                Layout.preferredHeight: item?.implicitHeight ?? 0
+                visible: status === Loader.Ready
+                onLoaded: Qt.callLater(settingsScroll.revealAI)
+                onImplicitHeightChanged: if (visible) Qt.callLater(settingsScroll.revealAI)
                 active: root.showAI
-                source: active ? "qrc:/maglab/LLMSettingsPage.qml" : ""
+                source: "qrc:/maglab/LLMSettingsPage.qml"
+            }
+            MagUi.Caption {
+                visible: aiPanel.status === Loader.Error
+                text: qsTr("AI 设置加载失败")
+                color: "#AB5A1F"
             }
         }
     }

@@ -309,9 +309,20 @@
                         <button type="button" id="sim_ccw">逆时针</button>
                     </nav>
                 </div>
-                <button type="button" id="simModel" aria-haspopup="dialog"><span>目标模型</span><b id="simKind"></b>
+                <button type="button" id="simModel" aria-haspopup="dialog"><span>目标模型</span><span id="simWaveId"></span><b id="simKind"></b>
                     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m6 3 5 5-5 5"/></svg>
                 </button>
+                <figure id="simWave" hidden aria-label="选中目标的航线磁响应">
+                    <figcaption>
+                        <nav aria-label="波形通道">
+                            <button type="button" id="simWaveA" title="1 号总场 − IGRF" aria-pressed="true">ΔT₁</button>
+                            <button type="button" id="simWaveB" title="2 号总场 − IGRF" aria-pressed="false">ΔT₂</button>
+                            <button type="button" id="simWaveD" title="1 号总场 − 2 号总场" aria-pressed="false">D</button>
+                        </nav>
+                        <output id="simWaveValue" title="绝对值最大的有符号峰值"></output>
+                    </figcaption>
+                    <canvas id="simWaveCurve" width="720" height="180" aria-label="单目标磁场响应，沿时间轴查看航线位置"></canvas>
+                </figure>
             </section>
         </div>
         <footer><button id="simReset" type="button">恢复默认</button><span id="simMessage" role="alert"></span>
@@ -1207,7 +1218,7 @@
         else if(viewMode==='overview')fitOverview();
     }
     window.maglabAmap=window.maglabOffline={
-        trackResult:ui.map.trackResult,
+        trackResult:ui.map.trackResult,restoreDisplay:ui.restoreDisplay,
         setSurveySettings(style,active,listening,error) {
             recording=active;
             if(active && (marine||player))switchTo('marine');

@@ -46,20 +46,22 @@
     }
     // One magnetic source only, including the differential channel's Earth gradient.
     // Yield between small batches. A long route is bounded and marked approximate.
-    function* response(T,plan,entry){
-        const route=global.MagTwinPlan.route(plan);
+    function* response(T,plan,entry,limit=12000,route){
+        route??=global.MagTwinPlan.route(plan);
         if(route.length<2)return null;
-        const {read,duration}=sampler(T,plan,route);
-        const last=Math.floor(duration*20+1e-8), end=Math.min(last,12000);
+        const {read,pose,duration}=sampler(T,plan,route);
+        const last=Math.floor(duration*20+1e-8), end=Math.min(last,limit);
+        const sequence=i=>Math.round(i*last/Math.max(1,end));
         const values=[[],[],[]], sources=[entry];
         for(let i=0;i<=end;i++){
-            const q=read(Math.round(i*last/Math.max(1,end)),sources);
+            const q=read(sequence(i),sources);
             values[0].push(q.aResidual);
             values[1].push(q.bResidual);
             values[2].push(q.a-q.b);
-            if(i%128===127)yield;
+            // Finish a drag preview in one frame, before another move cancels it.
+            if(end>240 && i%128===127)yield;
         }
-        return {values,approximate:end<last};
+        return {values,approximate:end<last,pose,timeAt:i=>sequence(i)/20};
     }
     let serial=0;
     function create(THREE, scene, release, ocean, plan=global.MagTwinPlan.load(), bridge=false, autoSave=false) {

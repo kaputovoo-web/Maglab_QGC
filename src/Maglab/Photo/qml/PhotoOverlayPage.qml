@@ -776,7 +776,7 @@ Rectangle {
                             FieldLabel { text: qsTr("数据类型"); color: root._muted }
                             MagUi.Choice {
                                 Layout.fillWidth: true
-                                model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC"), qsTr("ITL-ACNN")]
+                                model: [qsTr("1 号总场"), qsTr("2 号总场"), qsTr("总场差 (1−2)"), qsTr("AMC"), qsTr("ITL-ACNN")]
                                 currentIndex: mapGenerator.dataMode === "pump1" ? 0 :
                                               mapGenerator.dataMode === "pump2" ? 1 :
                                               mapGenerator.dataMode === "compensated" || mapGenerator.dataMode === "amc" ? 3 :

@@ -18,6 +18,7 @@
 #pragma once
 
 #include <QImage>
+#include <QPainterPath>
 #include <QMetaObject>
 #include <QObject>
 #include <QString>
@@ -142,6 +143,7 @@ private:
     bool _removeMean = false;
     QString _magmapFilePath;
     QImage _raster;
+    QPainterPath _trajectory;
     int _bands = 32;
     double _mapMinLon = qQNaN();
     double _mapMaxLon = qQNaN();

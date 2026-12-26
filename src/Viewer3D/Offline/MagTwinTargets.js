@@ -236,5 +236,32 @@
             Number.isFinite(s.speed) && s.speed>=0 && s.speed<=40 && (!s.speed || mobile) &&
             (!s.momentNED || s.momentNED.every(v=>Math.abs(v)<=1e10));
     }
-    global.MagTwinTargets={catalog,load,create,position,validSelection,validSource,isSurface,isSubmersible,detachMissing,syncLibrary,receiveMesh};
+    // Ground truth: an open, segmented reticle, distinct from the detection
+    // diamonds. Leave the model visible through the centre when inspecting it.
+    function sourceColor(selection){
+        return isSurface(selection.kind,selection.motionCategory)?'#8effda':'#ffbd73';
+    }
+    function sourceMarker(c,x,y,color,r,selected=false,open=false){
+        c.save();
+        c.lineCap='round';
+        c.beginPath();
+        for(let i=0;i<4;i++){
+            const a=i*Math.PI/2;
+            c.moveTo(x+Math.cos(a+.27)*r,y+Math.sin(a+.27)*r);
+            c.arc(x,y,r,a+.27,a+Math.PI/2-.27);
+        }
+        if(selected){
+            c.moveTo(x+r+4,y);
+            c.arc(x,y,r+4,0,2*Math.PI);
+        }
+        c.lineWidth=4.5;c.strokeStyle='#05263b';c.stroke();
+        c.lineWidth=2;c.strokeStyle=selected?'#fff':color;c.stroke();
+        if(!open){
+            c.beginPath();c.arc(x,y,r*.37,0,Math.PI*2);
+            c.strokeStyle='#05263b';c.stroke();
+            c.fillStyle=color;c.fill();
+        }
+        c.restore();
+    }
+    global.MagTwinTargets={catalog,sourceMarker,sourceColor,load,create,position,validSelection,validSource,isSurface,isSubmersible,detachMissing,syncLibrary,receiveMesh};
 })(window);

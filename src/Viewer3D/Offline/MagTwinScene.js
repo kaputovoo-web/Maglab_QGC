@@ -111,26 +111,53 @@
         const map=global.MagTwinMap.create(T,scene,el,api);
         let lastSurvey=null, lastRange=null, lastMid=null, lastSource='', lastLegend='';
         let frames=0, started=performance.now(), prior=started, interval=[], maxFrame=0, lastInfo=0;
-        try {
-            const saved=JSON.parse(localStorage.getItem('maglab.twin.display.v3')||'{}');
-            for(const key of Object.keys(o))if(typeof saved[key]===typeof o[key])o[key]=saved[key];
-            if(![0,1,2].includes(o.quality))o.quality=1;
-            for(const key of ['reading','profile','curtain','surface','map','contours','reverse','zero'])
-                if(typeof saved.survey?.[key]==='boolean')prefs[key]=saved.survey[key];
-            if(typeof saved.survey?.fill==='boolean')prefs.fill=saved.survey.fill;
-            if(saved.magColors===1 && global.MagTwinCharts.palettes[saved.survey?.palette])
-                prefs.palette=saved.survey.palette;
-        } catch (_) { /* WebEngine private profile */ }
-        const scope=global.MagTwinSignal.scope(el,map);
+        const storageKey='maglab.twin.display.v3';
+        // Only restore presentation options. Never deserialize samples, file paths,
+        // recording state or a request to start the simulator.
+        function restore(saved) {
+            if(!saved || typeof saved!=='object' || Array.isArray(saved))return;
+            const ranges={fog:[0,2],wave:[0,.55],opacity:[0,1],tailAngle:[12,42],threshold:[1,100],
+                obfScale:[3,40],obfMin:[.5,20]};
+            const choices={quality:[0,1,2],style:['natural','clear','analysis'],trackProbe:['a','b'],
+                detector:['threshold','obf'],signalSeconds:durations};
+            function readRanges(src,dst,spec) {
+                for(const [key,[lo,hi]] of Object.entries(spec)){
+                    const v=src[key];
+                    if(Number.isFinite(v) && v>=lo && v<=hi)dst[key]=v;
+                }
+            }
+            for(const key of Object.keys(defaults))
+                if(typeof defaults[key]==='boolean' && typeof saved[key]==='boolean')o[key]=saved[key];
+            readRanges(saved,o,ranges);
+            for(const [key,values] of Object.entries(choices))if(values.includes(saved[key]))o[key]=saved[key];
+            const mag=saved.survey||{};
+            for(const key of ['reading','profile','curtain','surface','map','contours','reverse','zero','fill'])
+                if(typeof mag[key]==='boolean')prefs[key]=mag[key];
+            readRanges(mag,prefs,{offset:[0,12],gain:[.1,3],radius:[1,12],interval:[1,25],opacity:[.05,1]});
+            if([-1,0,10,30,60].includes(mag.window))prefs.window=mag.window;
+            if(['fixed','auto','p95'].includes(mag.scale))prefs.scale=mag.scale;
+            if(saved.magColors===1 && Object.hasOwn(global.MagTwinCharts.palettes,mag.palette))
+                prefs.palette=mag.palette;
+            for(const key of ['simulation','scalar','vector','scalar-itl','scalar-amc','vector-itl','vector-amc']){
+                const channel=saved.channels?.[key];
+                if(typeof channel==='string' && /^(?:[abd][xyz]?|itl|amc|[ab]Residual)$/.test(channel))
+                    selectedChannels[key]=channel;
+            }
+        }
         const durations=[15,30,60,100];
-        if(!durations.includes(o.signalSeconds))o.signalSeconds=15;
-        if(o.trackProbe!=='b')o.trackProbe='a';
-        if(o.detector!=='obf')o.detector='threshold';
+        try { restore(JSON.parse(localStorage.getItem(storageKey))); } catch (_) { /* private profile */ }
+        const scope=global.MagTwinSignal.scope(el,map);
         el('signalToggle').onclick=()=>set('signalSmall',!o.signalSmall);
         el('signalSeconds').onclick=()=>set('signalSeconds',durations[(durations.indexOf(o.signalSeconds)+1)%durations.length]);
         const survey=()=>api.survey();
         function save() {
-            try { localStorage.setItem('maglab.twin.display.v3',JSON.stringify({...o,magColors:1,survey:prefs})); } catch (_) {}
+            const data=JSON.stringify({...o,magColors:1,survey:prefs,channels:selectedChannels});
+            try { localStorage.setItem(storageKey,data); } catch (_) { /* Qt persists private profiles */ }
+            console.log('MAGTWIN_DISPLAY:'+data);
+        }
+        function restoreDisplay(data) {
+            try { restore(JSON.parse(data)); } catch (_) { return; }
+            changeSurvey();
         }
         const syncMenus=installMenus();
         const bindings=[];
@@ -279,7 +306,7 @@
         ranges('thresholdOptions',[['threshold','阈值 nT',1,100,1]]);
         ranges('obfOptions',[['obfScale','尺度 m',3,40,1],['obfMin','RMS nT',.5,20,.5]]);
         ranges('seaRanges',[['fog','海雾',0,2,.1],['wave','浪幅 m',0,.55,.01],['opacity','水面不透明度',0,1,.05]]);
-        const simulation=global.MagTwinPlan.editor(el,api.runSimulation,map.configureTarget);
+        const simulation=global.MagTwinPlan.editor(T,el,api.runSimulation,map.configureTarget);
         el('setupSimulation').onclick=el('editSimulation').onclick=()=>{
             const marine=api.simulation();
             if(!marine)return;
@@ -552,6 +579,7 @@
             const s=state.survey,p=s.latest;
             const stale=!p || state.ms-p.ms>2000;
             const now=performance.now();
+            if(!el('simulation').hidden && el('review').hidden)simulation.tick(now);
             const frameMs=now-prior;
             prior=now;
             ++frames;
@@ -630,7 +658,7 @@
                 frames=0;started=now;interval=[];maxFrame=0;
             }
         }
-        return {o,draw,viewport,mode,map,stageReplay,setDetection,setSurveySettings,setEvidence,detect:()=>set('style','clear',false),close:()=>open(false)};
+        return {o,draw,viewport,mode,map,restoreDisplay,stageReplay,setDetection,setSurveySettings,setEvidence,detect:()=>set('style','clear',false),close:()=>open(false)};
     }
     global.MagTwinScene={create};
 })(window);

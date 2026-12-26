@@ -800,7 +800,11 @@ QString MissionArchiveManager::_planPath(const QString& id) const
 
 void MissionArchiveManager::_loadIndex()
 {
-    QFile file(_indexPath());
+    const QString path = _indexPath();
+    if (path.isEmpty()) {
+        return;
+    }
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         return;
     }

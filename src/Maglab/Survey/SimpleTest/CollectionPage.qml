@@ -906,7 +906,7 @@ Rectangle {
                         font.bold: true
                     }
                     Item { Layout.fillWidth: true }
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         text: root.clock(root.sensor.recordingElapsedSeconds)
                         color: root._navy
                         font.bold: true
@@ -916,16 +916,14 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: root._margin
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         text: qsTr("采样 %1").arg(root.sensor.sampleCount)
                         color: root._muted
-                        font.pixelSize: 13
                     }
-                    QGCLabel {
+                    MagUi.FieldLabel {
                         Layout.fillWidth: true
                         text: root.sensor.recordingDirectory || qsTr("存储不可用")
                         color: root._muted
-                        font.pixelSize: 13
                         elide: Text.ElideMiddle
                     }
                     MagUi.Action {
@@ -941,13 +939,12 @@ Rectangle {
                         }
                     }
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     visible: root.sensor.errorString.length > 0
                     text: root.sensor.errorString
                     color: root._error
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 13
                 }
             }
 
@@ -1039,7 +1036,7 @@ Rectangle {
                             onImportRequested: csvDialog.openForLoad()
                             onActivated: index => { root.importError = ""; generator.selectSource(root.savedFiles[index].path) }
                         }
-                        QGCLabel {
+                        MagUi.FieldLabel {
                             Layout.fillWidth: true
                             text: generator.sourceInfo.name || qsTr("或拖入 TXT / CSV")
                             elide: Text.ElideMiddle
@@ -1058,7 +1055,8 @@ Rectangle {
                         QGCLabel { text: qsTr("数据类型"); color: root._muted }
                         MagUi.Choice {
                             Layout.preferredWidth: root.width < 490 ? 128 : 180
-                            model: [qsTr("光泵1"), qsTr("光泵2"), qsTr("光泵1-光泵2"), qsTr("AMC"), qsTr("ITL-ACNN")]
+                            enabled: !generator.busy
+                            model: [qsTr("1 号总场"), qsTr("2 号总场"), qsTr("总场差 (1−2)"), qsTr("AMC"), qsTr("ITL-ACNN")]
                             currentIndex: generator.dataMode === "pump1" ? 0 :
                                           generator.dataMode === "pump2" ? 1 :
                                           generator.dataMode === "compensated" || generator.dataMode === "amc" ? 3 :
@@ -1075,6 +1073,7 @@ Rectangle {
                         Item { Layout.fillWidth: root.width < 890 }
                         MagUi.Check {
                             text: qsTr("去均值")
+                            enabled: !generator.busy
                             checked: generator.removeMean
                             onClicked: {
                                 generator.removeMean = checked
@@ -1094,7 +1093,7 @@ Rectangle {
                             enabled: generator.magmapPath !== "" && !generator.busy
                             onClicked: generator.generate()
                         }
-                        FigureSaveButton { figure: mapPreview; visible: !generator.busy }
+                        FigureSaveButton { figure: mapPreview; visible: !generator.busy && !generator.errorString }
                         MagUi.Action {
                             text: qsTr("取消")
                             visible: generator.busy
@@ -1102,7 +1101,7 @@ Rectangle {
                         }
                     }
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     visible: showRows.checked && !!(generator.sourceInfo && generator.sourceInfo.name)
                     text: qsTr("%1 · %2 · 修改于 %3")
@@ -1110,7 +1109,6 @@ Rectangle {
                         .arg(generator.sourceInfo.path || "")
                         .arg(generator.sourceInfo.modified || "—")
                     color: root._muted
-                    font.pixelSize: 13
                     elide: Text.ElideMiddle
                 }
 
@@ -1129,20 +1127,17 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.margins: root._margin
                         spacing: 2
-                        QGCLabel {
+                        MagUi.FieldLabel {
                             text: qsTr("数据预览")
                             color: root._muted
-                            font.pixelSize: 13
                         }
                         Repeater {
                             model: generator.sourceInfo && generator.sourceInfo.lines ? generator.sourceInfo.lines : []
-                            QGCLabel {
+                            MagUi.FieldLabel {
                                 required property string modelData
                                 Layout.fillWidth: true
                                 text: modelData
                                 color: root._text
-                                font.family: ScreenTools.normalFontFamily
-                                font.pixelSize: 13
                                 elide: Text.ElideRight
                             }
                         }
@@ -1154,20 +1149,18 @@ Rectangle {
                     running: generator.busy
                     visible: running
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     visible: !!generator.errorString || ((generator.busy || showRows.checked) && !!generator.progressText)
                     wrapMode: Text.WordWrap
                     text: generator.errorString || generator.progressText
                     color: generator.errorString !== "" ? root._error : root._muted
-                    font.pixelSize: 13
                 }
-                QGCLabel {
+                MagUi.FieldLabel {
                     Layout.fillWidth: true
                     visible: root.importError !== ""
                     text: root.importError
                     color: root._error
-                    font.pixelSize: 13
                 }
             }
 
@@ -1178,7 +1171,7 @@ Rectangle {
                     Layout.preferredHeight: Math.max(280, root.height - (root.width < 890 ? 225 : 152))
                     color: "#F7FAFC"
                     radius: 8
-                    visible: generator.magmapFilePath === ""
+                    visible: generator.magmapFilePath === "" || !!generator.errorString
                     Column {
                         anchors.centerIn: parent
                         spacing: 12
@@ -1205,7 +1198,7 @@ Rectangle {
                                 }
                             }
                         }
-                        QGCLabel {
+                        MagUi.FieldLabel {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: generator.busy ? qsTr("生成中…") : qsTr("磁图预览")
                             font.pixelSize: 15
@@ -1215,10 +1208,70 @@ Rectangle {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: generator.magmapFilePath !== ""
+                    visible: generator.magmapFilePath !== "" && !generator.errorString
                     spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        MagUi.Toggle {
+                            id: trajectory
+                            objectName: "mapTrajectory"
+                            Accessible.name: qsTr("叠加轨迹")
+                        }
+                        MagUi.FieldLabel { text: qsTr("叠加轨迹") }
+                        Item { Layout.fillWidth: true }
+                        MagUi.Action {
+                            id: planMode
+                            objectName: "mapPlanning"
+                            checkable: true
+                            primary: checked
+                            text: qsTr("航线规划")
+                            enabled: mapPreview.ready && !generator.busy && !generator.errorString && root.module === 1
+                            onCheckedChanged: if (!checked) region.reset()
+                            onEnabledChanged: if (!enabled) checked = false
+                        }
+                    }
+                    Flow {
+                        id: planBar
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        visible: planMode.checked
+                        spacing: 8
+                        RowLayout {
+                            height: generatePlan.height
+                            MagUi.FieldLabel { text: qsTr("间距 (m)") }
+                            MagUi.Field {
+                                id: lineSpacing
+                                Layout.preferredWidth: 72
+                                text: "5"
+                                validator: DoubleValidator { bottom: 0.01; decimals: 2; locale: "C"; notation: DoubleValidator.StandardNotation }
+                            }
+                        }
+                        MagUi.FieldLabel {
+                            height: generatePlan.height
+                            verticalAlignment: Text.AlignVCenter
+                            text: !region.selected ? qsTr("点选或拖框") :
+                                  !region.valid ? qsTr("请调整选区") :
+                                  qsTr("%1 × %2 m").arg(region.widthMeters.toFixed(1)).arg(region.heightMeters.toFixed(1))
+                            color: region.selected && !region.valid ? root._error : root._muted
+                        }
+                        MagUi.Action {
+                            text: qsTr("重选")
+                            enabled: region.selected
+                            onClicked: region.reset()
+                        }
+                        MagUi.Action {
+                            id: generatePlan
+                            primary: true
+                            text: qsTr("生成航线")
+                            enabled: planMode.checked && region.valid && !region.pressed &&
+                                     lineSpacing.acceptableInput && Number(lineSpacing.text) > 0
+                            onClicked: confirmPlan.open()
+                        }
+                    }
                     Text {
                         Layout.fillWidth: true
+                        visible: !planMode.checked && mapPreview.clickInfo.lon !== undefined
                         Layout.preferredHeight: 19
                         horizontalAlignment: Text.AlignHCenter
                         fontSizeMode: Text.HorizontalFit
@@ -1235,10 +1288,25 @@ Rectangle {
                     MagFigure {
                         id: mapPreview
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(310, root.height - (root.width < 890 ? 236 : 146))
+                        Layout.preferredHeight: Math.max(310, root.height - (root.width < 890 ? 262 : 172) - (planBar.visible ? planBar.height : 0))
                         plot: generator.figure
                         property var clickInfo: ({})
-                        onPlotChanged: clickInfo = ({})
+                        showTrajectory: trajectory.checked
+                        readonly property rect rasterRect: plotArea(width, height)
+                        onPlotChanged: {
+                            clickInfo = ({})
+                            if (planMode.checked) planMode.checked = false
+                        }
+                        MapSurveyRegion {
+                            id: region
+                            objectName: "mapRegion"
+                            bounds: mapPreview.plot
+                            visible: planMode.checked
+                            x: mapPreview.rasterRect.x
+                            y: mapPreview.rasterRect.y
+                            width: mapPreview.rasterRect.width
+                            height: mapPreview.rasterRect.height
+                        }
                         onMapClicked: (nx, ny) => clickInfo = generator.valueAtNormalized(nx, ny)
                     }
                 }
@@ -1260,6 +1328,31 @@ Rectangle {
             if (drop.hasUrls && drop.urls.length > 0) {
                 root.importPath(drop.urls[0].toString())
             }
+        }
+    }
+
+    Dialog {
+        id: confirmPlan
+        objectName: "mapPlanConfirmation"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(370, root.width - 16)
+        modal: true
+        title: qsTr("生成扫测航线")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: QGCLabel {
+            wrapMode: Text.WordWrap
+            text: qsTr("将替换规划页当前任务，继续？")
+        }
+        onAccepted: {
+            if (!generatePlan.enabled || root.module !== 1) return
+            const host = root.Window.window
+            if (!host || typeof host.createSurveyPlan !== "function") {
+                root.importError = qsTr("无法打开航线规划")
+                return
+            }
+            host.createSurveyPlan(region.coordinate, region.widthMeters, region.heightMeters,
+                                  Number(lineSpacing.text), region.vertices, false)
         }
     }
 

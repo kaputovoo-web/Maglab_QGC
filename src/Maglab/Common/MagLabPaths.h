@@ -112,11 +112,11 @@ public:
     Q_INVOKABLE void refresh(const QString& category, int mode);
     Q_INVOKABLE void browse(const QString& category, int preferredMode, bool preview = true);
     Q_INVOKABLE QVariantList page(int mode, const QString& day) const;
-    Q_INVOKABLE void loadHistory(const QString& path, int column, bool removeMean);
+    Q_INVOKABLE void loadHistory(const QString& path, int column, bool removeMean, double turnRate = 0);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void purgeTrash(const QStringList& paths);
     static QVariantMap readHistory(const QString& path, int column, bool removeMean,
-                                   const QPromise<QVariantMap>* job = nullptr);
+                                   const QPromise<QVariantMap>* job = nullptr, double turnRate = 0);
 
 signals:
     void ready(const QVariantMap& result);

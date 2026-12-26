@@ -6,7 +6,6 @@ import QtQuick.Layouts
 
 import QGC
 import QGroundControl
-import QGroundControl.Controls
 
 Item {
     id: root
@@ -31,60 +30,88 @@ Item {
     readonly property real _pad: 14
     readonly property real _radius: 11
 
-    readonly property var sensor: SimpleTest
-    readonly property int compensationMode: sensor.surveyMode
+    // Offline files select the processing pipeline independently of the live receiver.
+    property int dataSource: 0
+    readonly property int compensationMode: dataSource === 0 ? 0 : 1
+    readonly property bool processing: compensation.busy || itlacnn.busy
     readonly property var activeController: compensationMode === 1 ? itlacnn : compensation
     property bool hideHistory: false
     property bool hideResult: false
+    property bool resultCurrent: false
+    onActiveControllerChanged: resultCurrent = false
     function clearPlots() {
         hideHistory = true
         hideResult = true
     }
     Connections {
         target: root.activeController
-        function onSeriesChanged() { root.hideResult = false }
+        function onTrainingPathChanged() { root.resultCurrent = false }
+        function onTargetPathChanged() { root.resultCurrent = false }
+        function onSeriesChanged() {
+            root.resultCurrent = true
+            root.hideResult = false
+        }
     }
     property var savedFiles: []
+    readonly property real historyRate: activeController?.sampleRate ?? 20
+    onHistoryRateChanged: if (historyPath && !hideHistory) loadHistory()
     property string historyPath: ""
     property var historyData: ({})
     property int historyColumn: -1
     property bool historyRemoveMean: false
-    property int compTrainingIndex: 0
-    property int compTargetIndex: 0
     property int compPumpIndex: 0
-    property int itlTrainingIndex: 0
-    property int itlTargetIndex: 0
 
-    function pathInFiles(files, path) {
-        if (!files || path === "") return false
-        for (var i = 0; i < files.length; ++i) {
-            if (files[i].path === path) return true
+    function selectInput(file, training) {
+        if (!file || processing) return
+        const switched = dataSource !== file.mode
+        if (switched) {
+            dataSource = file.mode
+            // Simulation exports vector columns. Keep the two files in one
+            // acquisition group, even when both groups use ITL-ACNN.
+            activeController.trainingPath = file.path
+            activeController.targetPath = file.path
+        } else if (training) {
+            activeController.trainingPath = file.path
+        } else {
+            activeController.targetPath = file.path
         }
-        return false
+        if (switched || !training) previewFile(file)
     }
-    function firstFile(files, index) {
-        if (!files || files.length === 0) return ""
-        // A just-exported (or older invalid) correction must not become the default training input.
-        const raw = files.find(file => file.kind === "raw")
-        return raw?.path || files[Math.min(Math.max(0, index), files.length - 1)].path
+    function previewFile(file) {
+        if (!file) return
+        historyColumn = -1
+        historyPath = file.path
+        loadHistory()
     }
-    property bool reloadHistory: true
+    component InputPicker: MagFilePicker {
+        required property bool training
+        readonly property string path: training ? root.activeController.trainingPath : root.activeController.targetPath
+        Layout.fillWidth: true
+        enabled: !root.processing
+        preferredMode: root.dataSource
+        model: root.savedFiles
+        currentIndex: model.findIndex(file => file.path === path)
+        onRefreshRequested: root.refreshFiles()
+        onActivated: index => root.selectInput(model[index], training)
+    }
     MagLabFileQuery {
         id: fileQuery
         onReady: result => {
-            if (result.mode !== root.compensationMode) return
-            root.savedFiles = result.surveys
-            const files = root.savedFiles
+            root.savedFiles = result.surveys.filter(file => file.mode >= 0 && file.mode <= 2)
+            if (!root.processing && root.savedFiles.length && !root.savedFiles.some(f => f.mode === root.dataSource))
+                root.dataSource = root.savedFiles[0].mode
+            const files = root.savedFiles.filter(file => file.mode === root.dataSource)
+            const fallback = (files.find(file => file.kind === "raw") || files[0])?.path || ""
             const controller = root.activeController
-            const vector = root.compensationMode === 1
-            if (!root.pathInFiles(files, controller.trainingPath))
-                controller.trainingPath = root.firstFile(files, vector ? root.itlTrainingIndex : root.compTrainingIndex)
-            if (!root.pathInFiles(files, controller.targetPath))
-                controller.targetPath = root.firstFile(files, vector ? root.itlTargetIndex : root.compTargetIndex)
-            const path = root.pathInFiles(files, root.historyPath) ? root.historyPath : root.firstFile(files, 0)
-            if (path !== root.historyPath || root.reloadHistory) {
-                if (root.historyPath !== path) root.historyColumn = -1
-                root.historyPath = path
+            if (!root.processing) {
+                if (!files.some(file => file.path === controller.trainingPath))
+                    controller.trainingPath = fallback
+                if (!files.some(file => file.path === controller.targetPath))
+                    controller.targetPath = fallback
+            }
+            if (!root.savedFiles.some(file => file.path === root.historyPath)) {
+                root.historyColumn = -1
+                root.historyPath = fallback
                 root.loadHistory()
             }
         }
@@ -98,36 +125,21 @@ Item {
         }
     }
     function refreshFiles() {
-        fileQuery.refresh("", compensationMode)
-    }
-    function resetMode() {
-        hideResult = true
-        historyColumn = -1
-        compTrainingIndex = 0
-        compTargetIndex = 0
-        itlTrainingIndex = 0
-        itlTargetIndex = 0
-        historyPath = ""
-        compensation.trainingPath = ""
-        compensation.targetPath = ""
-        itlacnn.trainingPath = ""
-        itlacnn.targetPath = ""
-        historyQuery.cancel()
-        historyData = ({})
-        savedFiles = []
-        reloadHistory = true
-        refreshFiles()
+        fileQuery.refresh("", -1)
     }
     function loadHistory() {
-        reloadHistory = false
         hideHistory = false
         historyData = ({})
-        if (historyPath) historyQuery.loadHistory(historyPath, historyColumn, historyRemoveMean)
+        if (historyPath) historyQuery.loadHistory(historyPath, historyColumn, historyRemoveMean, historyRate)
         else historyQuery.cancel()
     }
-    Component.onCompleted: refreshFiles()
+    Component.onCompleted: {
+        dataSource = MagSurveySettings.mode
+        refreshFiles()
+    }
     Connections {
         target: MagLabPaths
+        function onSurveySaved(path, prefix) { Qt.callLater(root.refreshFiles) }
         function onFileRestored(path) {
             if (path.includes("/survey/")) Qt.callLater(root.refreshFiles)
         }
@@ -143,12 +155,6 @@ Item {
             Qt.callLater(root.refreshFiles)
         }
     }
-    Connections {
-        target: MagSurveySettings
-        function onModeChanged() { Qt.callLater(root.resetMode) }
-    }
-
-    QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
     AMCCompensationController { id: compensation }
     ITLACNNCompensationController { id: itlacnn }
@@ -205,31 +211,9 @@ Item {
                         columnSpacing: 14
                         rowSpacing: 8
                         MagUi.FieldLabel { text: qsTr("训练数据") }
-                        MagFilePicker {
-                            Layout.fillWidth: true
-                            model: root.savedFiles
-                            locked: true
-                            onRefreshRequested: root.refreshFiles()
-                            currentIndex: root.savedFiles.findIndex(file => file.path === compensation.trainingPath)
-                            onActivated: (index) => {
-                                root.compTrainingIndex = index
-                                if (index >= 0 && index < root.savedFiles.length)
-                                    compensation.trainingPath = root.savedFiles[index].path
-                            }
-                        }
+                        InputPicker { training: true }
                         MagUi.FieldLabel { text: qsTr("目标数据") }
-                        MagFilePicker {
-                            Layout.fillWidth: true
-                            model: root.savedFiles
-                            locked: true
-                            onRefreshRequested: root.refreshFiles()
-                            currentIndex: root.savedFiles.findIndex(file => file.path === compensation.targetPath)
-                            onActivated: (index) => {
-                                root.compTargetIndex = index
-                                if (index >= 0 && index < root.savedFiles.length)
-                                    compensation.targetPath = root.savedFiles[index].path
-                            }
-                        }
+                        InputPicker { training: false }
                         MagUi.FieldLabel { text: qsTr("光泵") }
                         MagUi.Choice {
                             Layout.fillWidth: true
@@ -311,31 +295,9 @@ Item {
                         columnSpacing: 14
                         rowSpacing: 8
                         MagUi.FieldLabel { text: qsTr("训练数据") }
-                        MagFilePicker {
-                            Layout.fillWidth: true
-                            model: root.savedFiles
-                            locked: true
-                            onRefreshRequested: root.refreshFiles()
-                            currentIndex: root.savedFiles.findIndex(file => file.path === itlacnn.trainingPath)
-                            onActivated: (index) => {
-                                root.itlTrainingIndex = index
-                                if (index >= 0 && index < root.savedFiles.length)
-                                    itlacnn.trainingPath = root.savedFiles[index].path
-                            }
-                        }
+                        InputPicker { training: true }
                         MagUi.FieldLabel { text: qsTr("目标数据") }
-                        MagFilePicker {
-                            Layout.fillWidth: true
-                            model: root.savedFiles
-                            locked: true
-                            onRefreshRequested: root.refreshFiles()
-                            currentIndex: root.savedFiles.findIndex(file => file.path === itlacnn.targetPath)
-                            onActivated: (index) => {
-                                root.itlTargetIndex = index
-                                if (index >= 0 && index < root.savedFiles.length)
-                                    itlacnn.targetPath = root.savedFiles[index].path
-                            }
-                        }
+                        InputPicker { training: false }
                         MagUi.FieldLabel { text: qsTr("采样率 (Hz)") }
                         MagUi.Field {
                             Layout.fillWidth: true
@@ -403,10 +365,15 @@ Item {
                 Layout.alignment: Qt.AlignTop
                 spacing: root._gap
                 Card {
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        SectionTitle { text: qsTr("原始曲线") }
-                        Item { Layout.fillWidth: true }
+                        columns: root.width < 540 ? 3 : 5
+                        SectionTitle {
+                            text: qsTr("原始曲线")
+                            Layout.fillWidth: true
+                            Layout.columnSpan: root.width < 540 ? 2 : 1
+                        }
+                        MagUi.Check { id: turnToggle; text: qsTr("转弯阴影"); checked: true }
                         MagUi.Choice {
                             id: timeMode
                             Layout.preferredWidth: 116
@@ -426,16 +393,10 @@ Item {
                         MagFilePicker {
                             Layout.fillWidth: true
                             model: root.savedFiles
-                            locked: true
+                            preferredMode: root.dataSource
                             onRefreshRequested: root.refreshFiles()
                             currentIndex: root.savedFiles.findIndex(file => file.path === root.historyPath)
-                            onActivated: (index) => {
-                                if (index >= 0 && index < root.savedFiles.length) {
-                                    root.historyColumn = -1
-                                    root.historyPath = root.savedFiles[index].path
-                                    root.loadHistory()
-                                }
-                            }
+                            onActivated: index => root.previewFile(root.savedFiles[index])
                         }
                         Text { text: qsTr("Y 轴"); color: root._muted; font.family: "Times New Roman"; font.pixelSize: 14 }
                         MagUi.Choice {
@@ -455,7 +416,7 @@ Item {
                         MagUi.Action {
                             text: qsTr("刷新")
                             onClicked: {
-                                root.reloadHistory = true
+                                root.loadHistory()
                                 root.refreshFiles()
                                 root.hideResult = false
                             }
@@ -466,7 +427,8 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(217, (root.height - 300) / 2)
                         plot: root.hideHistory ? ({}) : root.historyData
-                        sampleRate: root.activeController.sampleRate
+                        sampleRate: root.historyRate
+                        showTurns: turnToggle.checked
                         clockLabels: timeMode.currentIndex === 1
                         Text {
                             anchors.centerIn: parent
@@ -484,12 +446,11 @@ Item {
                         SectionTitle { text: qsTr("补偿对比") }
                         Item { Layout.fillWidth: true }
                         MagUi.Check { id: meanToggle; text: qsTr("去均值"); checked: true }
-                        MagUi.Check { id: turnToggle; text: qsTr("转弯阴影"); checked: true }
                         FigureSaveButton { figure: resultFigure }
                     }
                     Text {
                         Layout.fillWidth: true
-                        visible: !!root.activeController.errorString || (!root.hideResult && skipped > 0)
+                        visible: root.resultCurrent && (!!root.activeController.errorString || (!root.hideResult && skipped > 0))
                         readonly property string output: root.activeController.outputPath
                         readonly property int skipped: root.activeController.metrics.skippedRows ?? 0
                         text: root.activeController.errorString || (output ? output.split("/").pop()
@@ -505,7 +466,7 @@ Item {
                     Text {
                         readonly property var stats: root.activeController.metrics
                         Layout.fillWidth: true
-                        visible: !root.hideResult && stats.correctedRmse !== undefined
+                        visible: root.resultCurrent && !root.hideResult && stats.correctedRmse !== undefined
                         text: qsTr("RMSE  %1 → %2 nT    改善 %3%")
                                 .arg(Number(stats.rawRmse).toFixed(2))
                                 .arg(Number(stats.correctedRmse).toFixed(2))
@@ -519,7 +480,7 @@ Item {
                         id: resultFigure
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(217, (root.height - 300) / 2)
-                        plot: root.hideResult ? ({}) : root.activeController.figure
+                        plot: root.resultCurrent && !root.hideResult ? root.activeController.figure : ({})
                         clockLabels: timeMode.currentIndex === 1
                         showTurns: turnToggle.checked
                         centered: meanToggle.checked

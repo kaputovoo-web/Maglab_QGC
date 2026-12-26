@@ -1,6 +1,7 @@
 #include "MagLabPaths.h"
 #include "SurveyTaskFolder.h"
 #include "Archive/MissionArchiveManager.h"
+#include "Compensation/CompensationPlot.h"
 #include "Survey/MagSurveySettings.h"
 
 #include <QtCore/QDateTime>
@@ -9,6 +10,7 @@
 #include <QtCore/QUrl>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <QPromise>
 #include <QTextStream>
 #include <QtConcurrent/QtConcurrentRun>
@@ -103,7 +105,8 @@ QString modeFolder(int mode)
 int sourceMode(const QFileInfo& info, int fallback = -1)
 {
     // Simulated NED data uses the vector layout but must not enter real survey lists.
-    if (info.absolutePath().contains("/survey/sim/") || info.absolutePath().contains("/magmap/sim/")) return 2;
+    const QString path = info.absoluteFilePath();
+    if (path.contains("/survey/sim/") || path.contains("/magmap/sim/")) return 2;
     if (info.suffix().compare("txt", Qt::CaseInsensitive) == 0 ||
         info.suffix().compare("csv", Qt::CaseInsensitive) == 0) {
         QFile file(info.absoluteFilePath());
@@ -984,15 +987,15 @@ void MagLabFileQuery::_refresh(const QString& root, const QString& category, int
     }));
 }
 
-void MagLabFileQuery::loadHistory(const QString& path, int column, bool removeMean)
+void MagLabFileQuery::loadHistory(const QString& path, int column, bool removeMean, double turnRate)
 {
-    _watch(QtConcurrent::run([path, column, removeMean](QPromise<QVariantMap>& job) {
-        if (!job.isCanceled()) job.addResult(readHistory(path, column, removeMean, &job));
+    _watch(QtConcurrent::run([path, column, removeMean, turnRate](QPromise<QVariantMap>& job) {
+        if (!job.isCanceled()) job.addResult(readHistory(path, column, removeMean, &job, turnRate));
     }));
 }
 
 QVariantMap MagLabFileQuery::readHistory(const QString& path, int columnIndex, bool removeMean,
-                                          const QPromise<QVariantMap>* job)
+                                          const QPromise<QVariantMap>* job, double turnRate)
 {
     QVariantMap out;
     out[QStringLiteral("ok")] = false;
@@ -1039,6 +1042,19 @@ QVariantMap MagLabFileQuery::readHistory(const QString& path, int columnIndex, b
         out[QStringLiteral("headers")] = headers;
         return out;
     }
+    // Only compensation requests turn shading. Keep the accepted channel's sample
+    // indices aligned with the full-resolution coordinates, even on a missing fix.
+    const auto coordinateColumn = [&](const QString& names) {
+        const QRegularExpression pattern(names, QRegularExpression::CaseInsensitiveOption);
+        for (int i = 0; i < headers.size(); ++i) {
+            if (pattern.match(headers.at(i)).hasMatch()) return i;
+        }
+        return -1;
+    };
+    const int east = coordinateColumn(QStringLiteral(R"(^(?:经度|lon|lng|longitude)(?:$|[^a-z]))"));
+    const int north = coordinateColumn(QStringLiteral(R"(^(?:纬度|lat|latitude)(?:$|[^a-z]))"));
+    const bool locate = turnRate > 0 && east >= 0 && north >= 0;
+    std::vector<double> longitude, latitude;
     QVariantList times;
     QList<double> values;
     while (!stream.atEnd()) {
@@ -1052,7 +1068,17 @@ QVariantMap MagLabFileQuery::readHistory(const QString& path, int columnIndex, b
         if (!ok || !std::isfinite(value)) continue;
         times.append(fields.at(0).trimmed());
         values.append(value);
+        if (locate) {
+            const auto coordinate = [&](int index) {
+                bool valid = false;
+                const double v = fields.value(index).toDouble(&valid);
+                return valid ? v : std::numeric_limits<double>::quiet_NaN();
+            };
+            longitude.push_back(coordinate(east));
+            latitude.push_back(coordinate(north));
+        }
     }
+    if (locate) out[QStringLiteral("turns")] = CompensationPlot::turns(longitude, latitude, turnRate);
     if (values.size() < 2) {
         out[QStringLiteral("headers")] = headers;
         const auto& header = headers.at(columnIndex);

@@ -28,6 +28,7 @@
 // ---------------------------------------------------------------------------
 struct MagmapResult {
     QImage      raster;
+    QPainterPath trajectory;
     int         bands = 32;
     bool        ok = false;
     QString     error;
@@ -361,6 +362,26 @@ double interpolateIdw(const QVector<MagPoint>& pts, double lon, double lat, int 
     return den > 1e-18 ? num / den : qQNaN();
 }
 
+// Preserve acquisition order and GPS gaps, independently of triangulation and colour mapping.
+QPainterPath normalizedTrajectory(const QVector<MagPoint>& samples, double west, double east, double south,
+                                  double north, const QVector<qsizetype>& breaks = {})
+{
+    QPainterPath path;
+    if (west >= east || south >= north) return path;
+    qsizetype gap = 0;
+    for (qsizetype i = 0; i < samples.size(); ++i) {
+        const auto& p = samples[i];
+        const QPointF point((p.lon - west) / (east - west), (north - p.lat) / (north - south));
+        if (i == 0 || (gap < breaks.size() && breaks[gap] == i)) {
+            if (i) ++gap;
+            path.moveTo(point);
+        } else {
+            path.lineTo(point);
+        }
+    }
+    return path;
+}
+
 MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int resolution, bool reuseTriangulation,
                             const QVector<MagPoint>& cachedPts,
                             const std::vector<Triangle>& cachedTris,
@@ -426,7 +447,10 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
         return res;
     }
 
+    QVector<qsizetype> breaks;
+    qsizetype row = 0, lastValidRow = 0;
     while (!file.atEnd()) {
+        ++row;
         if (cancel->load()) {
             res.error = QStringLiteral("已取消生成");
             return res;
@@ -492,6 +516,8 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
             res.error = QStringLiteral("数据点超过 %1 个，请拆分后导入，避免移动端内存不足").arg(kMaxImportSamples);
             return res;
         }
+        if (!pts.isEmpty() && row != lastValidRow + 1) breaks.append(pts.size());
+        lastValidRow = row;
         pts.append({ lonVal, latVal, value });
     }
     file.close();
@@ -522,6 +548,7 @@ MagmapResult generateMagmap(const QString& csvPath, const QString& basePath, int
         res.error = QStringLiteral("坐标范围退化或跨越反经线，无法生成磁图");
         return res;
     }
+    res.trajectory = normalizedTrajectory(pts, lonMin, lonMax, latMin, latMax, breaks);
     res.lonMin = lonMin; res.lonMax = lonMax;
     res.latMin = latMin; res.latMax = latMax;
     res.magMin = magMin; res.magMax = magMax;
@@ -731,6 +758,7 @@ void Handle::selectSource(QString magmapPath)
     _progressText.clear();
     _magmapFilePath.clear();
     _raster = {};
+    _trajectory = {};
     _mapMinLon = _mapMaxLon = _mapMinLat = _mapMaxLat = qQNaN();
     _mapMinValue = _mapMaxValue = qQNaN();
     emit mapInfoChanged();
@@ -772,7 +800,7 @@ QVariantMap Handle::sourceInfo() const
 QVariantMap Handle::figure() const
 {
     if (_raster.isNull()) return {};
-    return {{"raster", _raster}, {"bands", _bands}, {"minLon", _mapMinLon}, {"maxLon", _mapMaxLon},
+    return {{"trajectory", QVariant::fromValue(_trajectory)}, {"raster", _raster}, {"bands", _bands}, {"minLon", _mapMinLon}, {"maxLon", _mapMaxLon},
             {"minLat", _mapMinLat}, {"maxLat", _mapMaxLat}, {"minValue", _mapMinValue}, {"maxValue", _mapMaxValue}};
 }
 
@@ -900,6 +928,7 @@ void Handle::generateMagImage(QVector<MagPoint> samples, int N)
         tf.close();
     }
 
+    _trajectory = normalizedTrajectory(samples, xmin, xmax, ymin, ymax);
     _raster = img;
     _bands = 32;
     _mapMinLon = xmin; _mapMaxLon = xmax;
@@ -985,6 +1014,7 @@ void Handle::_onGenerationFinished()
     _cachedPts  = res.pts;
     _cachedTris = res.tris;
     _sampleCount = res.sampleCount;
+    _trajectory = res.trajectory;
     _raster = res.raster;
     _bands = res.bands;
     _magmapFilePath = res.imagePath;

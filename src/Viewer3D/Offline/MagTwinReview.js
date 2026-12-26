@@ -1,7 +1,25 @@
 // Session-local interpretation layer. A sample location is not a measured target depth.
 (function (global) {
     'use strict';
-    const {catalog,isSurface,isSubmersible,detachMissing}=global.MagTwinTargets;
+    const {catalog,isSurface,isSubmersible,detachMissing,sourceMarker,sourceColor}=global.MagTwinTargets;
+    // Use the same source colours on the scene, north-up inset and signal strip.
+    // A round centre distinguishes a detection from the gold, square-centred track.
+    function colorFor(item){
+        return item.candidate?'#8acbff':item.obf?global.MagTwinSignal.obfColor:'#ff9275';
+    }
+    function marker(c,x,y,color,r,open=false){
+        c.save();
+        c.lineJoin='round';
+        c.beginPath();
+        c.moveTo(x,y-r);c.lineTo(x+r,y);c.lineTo(x,y+r);c.lineTo(x-r,y);c.closePath();
+        c.strokeStyle='#062337';c.lineWidth=4.6;c.stroke();
+        if(!open){c.fillStyle='#092438dc';c.fill();}
+        c.strokeStyle=color;c.lineWidth=2;c.stroke();
+        if(!open){
+            c.beginPath();c.arc(x,y,r*.29,0,Math.PI*2);c.fillStyle=color;c.fill();
+        }
+        c.restore();
+    }
     function create(T,scene,el,inspect) {
         const panel=el('review'), form=el('reviewForm'), choices=el('kindChoices'), depth=el('estimateDepth');
         const moments=['N','E','D'].map(axis=>el('moment'+axis));
@@ -454,13 +472,14 @@
                 const chars=Array.from(name);
                 const title=name?id+' · '+(chars.length>10?chars.slice(0,9).join('')+'…':name):id;
                 const highlighted=item.key===state.hoverPeak || editing?.key===item.key;
-                const color=highlighted?'#fff6cd':record?'#73fff1':item.candidate?'#95deff':'#ffcc6c';
+                const color=highlighted?'#fff':item.pin?sourceColor(item.key.userData.entry.selection):colorFor(item);
                 const inspecting=record?.mesh && state.camera.position.distanceTo(pos)<3;
                 const hullView=record?.mesh && isClose(record.mesh);
                 c.strokeStyle=c.fillStyle=color;
-                if(!item.tracked){
-                    c.beginPath();c.arc(x,y,inspecting?22:highlighted?11:7,0,2*Math.PI);c.stroke();
-                    if(!record?.mesh){c.beginPath();c.arc(x,y,2.5,0,2*Math.PI);c.fill();}
+                if(item.pin){
+                    sourceMarker(c,x,y,color,inspecting?22:9,highlighted,!!record?.mesh);
+                }else if(!item.tracked){
+                    marker(c,x,y,color,inspecting?22:highlighted?11:8,!!record?.mesh);
                 }
                 if(label && o.objects && y>140 && y<innerHeight-76){
                     // Keep the label beside a close-up model, clear of the central pitch ladder.
@@ -531,5 +550,5 @@
         }
         return {begin,draw,reset,resetDemo,renderPreview,configureTarget,inspectTarget,candidate:d=>open(candidate(d)),syncVisibility,close,pick,editingKey:()=>editing?.key,review:(state,q,number,peak)=>open(sample(state,q,number,peak))};
     }
-    global.MagTwinReview={create};
+    global.MagTwinReview={create,marker,colorFor};
 })(window);

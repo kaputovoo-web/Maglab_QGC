@@ -351,7 +351,7 @@ small:empty {display:none}
 #simInfo {margin-right:auto;color:#006e66;font-size:12px;font-weight:650}
 #simPins #simUndo {margin-left:auto}
 #simChart {display:block;width:100%;height:auto;aspect-ratio:800 / 570;margin:7px 0;touch-action:none;cursor:crosshair;border-radius:12px}
-#simParams {display:grid;gap:10px;padding:1px 2px}
+#simParams {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:1px 2px}
 #simMounts {padding:0 1px 6px;border-bottom:var(--edge);font-weight:600;color:#365968}
 #simMounts output {float:right;color:#007a70}
 #simMounts .simPair {margin:7px 0 3px}
@@ -367,19 +367,38 @@ small:empty {display:none}
 #simulation #simModel {display:flex;align-items:center;gap:5px;background:#dcefed;color:#00675f;padding:10px;border-radius:8px}
 #simulation #simModel:hover {background:#c6e7e4}
 #simModel b {margin-left:auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#simWaveId {color:#407973;font-size:11px;letter-spacing:.04em;font-variant-numeric:tabular-nums}
+#simWave {margin:0;min-width:0;padding:1px 0 0}
+#simWave figcaption {display:flex;gap:5px;align-items:center;justify-content:space-between}
+#simWave nav {gap:1px;padding:2px;background:#dfedee;border-radius:8px}
+#simulation #simWave button {border-radius:6px;background:transparent;color:#466472;padding:3px 8px;font-weight:600}
+#simulation #simWave button:hover {color:#006f67}
+#simulation #simWave button[aria-pressed=true] {background:#fff;color:#00776d;box-shadow:0 1px 3px #0a465321}
+#simWaveValue {color:#006e66;white-space:nowrap;font:650 13px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#simWaveCurve {width:100%;height:64px;display:block;margin-top:5px;cursor:crosshair;touch-action:pan-y}
 #simMessage {font-size:12px;color:#943b34}
 #simulation footer {flex:none;padding-top:12px;border-top:var(--edge)}
 #stage:has(#simulation:not([hidden])) :is(#ned,#tools,#mini,#legend,#signal,#reading,#stats) {visibility:hidden}
 #stage:has(#simulation:not([hidden])) #view {pointer-events:none}
 #stage:has(#review:not([hidden])) #simulation {visibility:hidden;pointer-events:none}
 #stage:has(#simulation:not([hidden])) #status {visibility:hidden}
-@media(max-width:940px),(max-height:740px) {
+@media(max-width:940px),(max-height:810px) {
     #simulation {width:min(772px,100% - 104px);padding:10px 12px}
     #simulation .simGrid {gap:12px;margin:8px 0}
     #simParams {gap:6px}
+    #simWaveCurve {height:51px}
     #simParams input {padding-block:5px}
     #simulation button {padding:5px 8px}
     #simulation footer {padding-top:8px}
+}
+@media(max-height:760px),(max-width:720px) {
+    #simWave {grid-row:2}
+}
+@media(max-height:740px) {
+    #simulation #simModel {padding:6px 9px}
+    #simParams {gap:5px}
+    #simParams input {padding-block:4px}
+    #simChart {width:auto;max-width:100%;max-height:max(220px,100vh - var(--top) - 346px);margin-inline:auto}
 }
 @media(max-width:720px) {
     #simulation {width:calc(100% - 84px);left:calc(50% + 32px)}

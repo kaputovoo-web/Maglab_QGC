@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtWebEngine
+import QtCore as Core
 
 import QGC
 import QGroundControl
@@ -10,6 +11,14 @@ import QGroundControl.Controls
 /// Read-only vehicle view for the offline Three.js backend (map3DMode 3).
 Item {
     id: root
+
+    // A qrc page may use a private WebEngine profile. Keep the last display
+    // snapshot in the application settings even when the page is destroyed.
+    Core.Settings {
+        id: displaySettings
+        category: "Maglab/Offline3D"
+        property string layers: ""
+    }
 
     // A tool drawer can cover the flight page without hiding its item tree.
     readonly property var hostWindow: Window.window
@@ -657,6 +666,8 @@ Item {
                             return
                         }
                         root._ready = true
+                        if (displaySettings.layers)
+                            runJavaScript("window.maglabOffline.restoreDisplay(" + JSON.stringify(displaySettings.layers) + ")")
                         root.sendModels()
                         root._sendCameraFov()
                         root._sendViewport()
@@ -676,6 +687,13 @@ Item {
                 }
             }
             onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
+                if (message.startsWith("MAGTWIN_DISPLAY:")) {
+                    if (root._ready && message.length <= 4096 &&
+                            /^qrc:\/+amap\/offline\/MagTwinScene\.js$/.test(sourceID)) {
+                        displaySettings.layers = message.substring("MAGTWIN_DISPLAY:".length)
+                    }
+                    return
+                }
                 if (message.startsWith("MAGTWIN_TRACK:")) {
                     if (root._ready && root.presenting && message.length <= 16400 &&
                             /^qrc:\/+amap\/offline\/MagTwinTrack\.js$/.test(sourceID))

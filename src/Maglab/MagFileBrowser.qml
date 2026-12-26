@@ -16,7 +16,7 @@ ColumnLayout {
     readonly property string selectedDay: indexQuery && latest ? (indexedDays[0] || "") : day
     function showIndex(days, partial) {
         dateIndex = days
-        if (!partial && !indexedDays.length && !locked) {
+        if (!partial && !indexedDays.length) {
             const fallback = [MagSurveySettings.mode, 0, 1, 2, -1].find(m => days[String(m)]?.length)
             if (fallback !== undefined) mode = fallback
         }
@@ -26,7 +26,6 @@ ColumnLayout {
     }
     property string selectedPath: ""
     property string renamedPath: ""
-    property bool locked: false
     property bool images: false
     property bool allowTrash: false
     signal trashRequested(string path)
@@ -80,7 +79,7 @@ ColumnLayout {
         kind = ""
         search.clear()
         mode = preferredMode
-        if (!indexQuery && !locked && files.length && !files.some(f => f.mode === mode)) mode = files[0].mode
+        if (!indexQuery && files.length && !files.some(f => f.mode === mode)) mode = files[0].mode
     }
     onFilesChanged: {
         if (renamedPath) Qt.callLater(root.revealFile)
@@ -111,7 +110,8 @@ ColumnLayout {
                 required property int index
                 required property string modelData
                 readonly property int value: index === 3 ? -1 : index
-                visible: root.locked ? root.mode === value : (index < 2 || (index === 2 ? (root.indexQuery ? !!root.dateIndex["2"] : root.files.some(f => f.mode === 2)) : root.unclassified))
+                visible: index < 2 || (index === 3 ? root.unclassified :
+                         !root.images || (root.indexQuery ? !!root.dateIndex["2"] : root.files.some(f => f.mode === 2)))
                 text: modelData
                 primary: root.mode === value
                 horizontalPadding: 10

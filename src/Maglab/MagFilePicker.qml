@@ -9,7 +9,7 @@ MagUi.Action {
     property int currentIndex: -1
     property string externalPath: ""
     property string title: qsTr("选择航磁数据")
-    property bool locked: false
+    property int preferredMode: MagSurveySettings.mode
     property bool images: false
     property bool allowImport: false
     readonly property var selected: currentIndex >= 0 && currentIndex < model.length ? model[currentIndex] : null
@@ -35,7 +35,7 @@ MagUi.Action {
     function browse() {
         refreshRequested()
         popup.open()
-        browser.reset(selected?.mode ?? MagSurveySettings.mode)
+        browser.reset(selected?.mode ?? preferredMode)
     }
     onClicked: browse()
     Popup {
@@ -65,7 +65,6 @@ MagUi.Action {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 files: popup.visible ? root.model : []
-                locked: root.locked
                 images: root.images
                 selectedPath: root.externalPath || root.selected?.path || ""
                 onPicked: file => {

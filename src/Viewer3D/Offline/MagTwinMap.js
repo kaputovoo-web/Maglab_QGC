@@ -229,29 +229,26 @@
                 const [nw,,se]=state.corners;
                 if(overlay.material.map.image)ctx.drawImage(overlay.material.map.image,x(nw),y(nw),x(se)-x(nw),y(se)-y(nw));
             }
-            if(o.peaks && peaks.length){
-                ctx.strokeStyle='#ffc674';ctx.lineWidth=2.5;
-                for(const {point:p} of peaks){
-                    ctx.beginPath();ctx.arc(x(p),y(p),6,0,Math.PI*2);ctx.stroke();
-                }
-            }
-            if(o.candidateLayer && o.style!=='natural'){
-                ctx.fillStyle='#95deff';
-                for(const d of state.fixes)ctx.fillRect(x(d)-4,y(d)-4,8,8);
-            }
             if(o.route) {
                 line(route,'#45dbff',3);
                 ctx.fillStyle='#45dbff';
                 for(const p of route)if(p.waypoint!==false)ctx.fillRect(x(p)-4,y(p)-4,8,8);
             }
             if(o.track) line(track,'#fff',2);
+            const {marker,colorFor}=global.MagTwinReview;
+            if(o.peaks)for(const peak of peaks){
+                const p=peak.point,active=p===state.hoverPeak || p===review.editingKey();
+                marker(ctx,x(p),y(p),active?'#fff':colorFor(peak),active?10:7);
+            }
+            if(o.candidateLayer && o.style!=='natural'){
+                const color=colorFor({candidate:true});
+                for(const d of state.fixes)marker(ctx,x(d),y(d),color,7);
+            }
             ctx.font='bold 20px sans-serif';
             if(state.demo && o.target && o.style!=='natural'){
                 for(const pin of state.demo.targets){
-                    const {kind,motionCategory}=pin.userData.entry.selection;
-                    ctx.strokeStyle=global.MagTwinTargets.isSurface(kind,motionCategory)?'#e4eff9':'#ffb85f';
-                    ctx.lineWidth=3;
-                    ctx.beginPath();ctx.arc(x(pin.position),y(pin.position),7,0,Math.PI*2);ctx.stroke();
+                    const color=global.MagTwinTargets.sourceColor(pin.userData.entry.selection);
+                    global.MagTwinTargets.sourceMarker(ctx,x(pin.position),y(pin.position),color,8);
                 }
             }
             if(home && o.home)homePin(ctx,x(home),y(home),1.28,true);

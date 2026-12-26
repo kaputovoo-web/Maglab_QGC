@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
@@ -236,6 +237,8 @@ void SurveyNamingTest::_asyncFilesAndHistory()
     const auto path = paths.vectorSurveyDir() + "/vector.txt";
     QVERIFY(createFile(path, "time,fg1,fg2\n100000,1,10\n100001,3,30\n"));
     QVERIFY(createFile(paths.scalarSurveyDir() + "/scalar.txt"));
+    const auto sim = paths.surveyDirForMode(2) + "/sim_001.txt";
+    QVERIFY(createFile(sim, "time,fg1x,fg1y,fg1z\n100000,21,22,23\n100001,31,32,33\n"));
     QVERIFY(createFile(paths.photoDir() + "/photo.jpg"));
     MagLabFileQuery query;
     QSignalSpy ready(&query, &MagLabFileQuery::ready);
@@ -243,8 +246,17 @@ void SurveyNamingTest::_asyncFilesAndHistory()
     query._refresh(tmp.path(), "photos", -1);
     QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
     const auto rows = ready.takeFirst().first().toMap();
-    QCOMPARE(rows.value("surveys").toList().size(), 2);
+    const auto surveys = rows.value("surveys").toList();
+    QCOMPARE(surveys.size(), 3);
+    QSet<int> modes;
+    for (const auto& file : surveys) modes.insert(file.toMap().value("mode").toInt());
+    QCOMPARE(modes, QSet<int>({0, 1, 2}));
     QCOMPARE(rows.value("images").toList().size(), 1);
+    query.loadHistory(sim, -1, false);
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
+    const auto simHistory = ready.takeFirst().first().toMap();
+    QCOMPARE(simHistory.value("column").toInt(), 1);
+    QCOMPARE(simHistory.value("values").toList(), QVariantList({21.0, 31.0}));
     QVERIFY(!query.busy());
     query.loadHistory(path, 1, false);
     query.loadHistory(path, 2, true);

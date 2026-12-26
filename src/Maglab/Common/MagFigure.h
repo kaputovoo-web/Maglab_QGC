@@ -13,6 +13,7 @@ class MagFigure : public QQuickPaintedItem
     Q_PROPERTY(double sampleRate MEMBER _sampleRate NOTIFY styleChanged)
     Q_PROPERTY(bool clockLabels MEMBER _clockLabels NOTIFY styleChanged)
     Q_PROPERTY(bool showTurns MEMBER _showTurns NOTIFY styleChanged)
+    Q_PROPERTY(bool showTrajectory MEMBER _showTrajectory NOTIFY styleChanged)
     Q_PROPERTY(bool centered MEMBER _centered NOTIFY styleChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY plotChanged)
     Q_PROPERTY(bool saving READ saving NOTIFY savingChanged)
@@ -24,6 +25,7 @@ public:
 
     bool saving() const { return _writer.isRunning(); }
 
+    Q_INVOKABLE QRectF plotArea(qreal w, qreal h) const { return mapRect({w, h}); }
     Q_INVOKABLE void savePng(const QUrl& url);
 
 signals:
@@ -44,6 +46,7 @@ private:
     QVariantMap _plot;
     double _sampleRate = 20.0;
     bool _clockLabels = false;
+    bool _showTrajectory = false;
     bool _showTurns = true;
     bool _centered = true;
     QFutureWatcher<QString> _writer;

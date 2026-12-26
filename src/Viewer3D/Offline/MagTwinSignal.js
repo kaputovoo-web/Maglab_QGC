@@ -1,6 +1,7 @@
 // Offline single-track signal processing. Distances in metres, field in nT.
 (function(global){
     'use strict';
+    const obfColor='#d1acff';
     const half=16, count=2*half+1;
     const dot=(a,b)=>{let sum=0;for(let i=0;i<count;i++)sum+=a[i]*b[i];return sum;};
     // Dipole span (Appl. Sci. 14, 902, eq. 6). Orthogonalize on our actual
@@ -202,8 +203,8 @@
                 const x=(w-2)*(q.ms-start)/(seconds*1000)+1,y=h/2-(h-6)*(v-mid)/span;
                 const active=hover===peak || editing===q;
                 markers.push({x,peak});
-                c.fillStyle=active?'#ffffff':'#ffce64';
-                c.strokeStyle=active?'#fff':'#ffcd68a0';c.lineWidth=1;
+                c.fillStyle=active?'#fff':obfColor;
+                c.strokeStyle=active?'#fff':obfColor+'a0';c.lineWidth=1;
                 c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();
                 c.beginPath();c.arc(x,y,active?4:3,0,Math.PI*2);c.fill();
                 if(active){
@@ -215,5 +216,5 @@
         }
         return {draw};
     }
-    global.MagTwinSignal=Object.freeze({detector,scope});
+    global.MagTwinSignal=Object.freeze({detector,scope,obfColor});
 })(window);

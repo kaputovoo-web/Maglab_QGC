@@ -108,13 +108,151 @@
         }catch(_){ /* Older preference, or local storage unavailable. */ }
         return defaults();
     }
-    function editor(el,apply,configureTarget){
+    // Preview just the selected source. Use the flight sampler's clock and
+    // geometry so the cursor lands on the right turn even on a spiral.
+    function wavePreview(T,el,redraw){
+        const panel=el('simWave'),curve=el('simWaveCurve'),readout=el('simWaveValue');
+        const channels=['simWaveA','simWaveB','simWaveD'].map(el);
+        let channel=0,hover=null,request=null,job=null,data=null,reference=null;
+        let id=null,refineAt=0,quickAt=0,fadeAt=0;
+        function clear(){
+            request=job=data=reference=id=hover=null;
+            quickAt=0;
+            panel.hidden=true;
+            readout.textContent='';
+        }
+        function schedule(plan,line,entry,moved){
+            if(!entry || line.length<2)return clear();
+            if(id!==entry.id)clear();
+            id=entry.id;
+            if(moved){
+                reference??=data;
+                fadeAt=performance.now()+1400;
+            }else reference=null;
+            hover=null;
+            job=null;
+            request={plan,line,entry};
+            refineAt=performance.now()+90;
+            panel.hidden=false;
+            if(!data)paint();
+        }
+        function peakIndex(v){
+            let best=0;
+            for(let i=1;i<v.length;i++)if(Math.abs(v[i])>Math.abs(v[best]))best=i;
+            return best;
+        }
+        function paint(fade=1){
+            const c=curve.getContext('2d'),w=curve.width,h=curve.height,mid=h/2;
+            c.clearRect(0,0,w,h);
+            if(!data){readout.textContent='…';return;}
+            const v=data.values[channel],peak=peakIndex(v),prior=reference?.values[channel];
+            const i=hover===null?peak:Math.round(hover*(v.length-1));
+            const value=v[i],a=Math.abs(value);
+            const digits=a>0 && a<.1?3:2;
+            const text=a>=1e5 || (a>0 && a<.001)?value.toExponential(2):value.toFixed(digits);
+            readout.textContent=(data.approximate?'≈ ':'')+(value>0?'+':'')+text+' nT';
+            readout.title=hover===null?'绝对值最大的有符号峰值':'航线采样值';
+            // Keep both placements on one symmetric scale during comparison.
+            const current=Math.max(Math.abs(v[peak]),1e-8);
+            const shared=prior?Math.max(current,Math.abs(prior[peakIndex(prior)])):current;
+            // Fade out the reference before zooming in on a weaker signal.
+            const range=current+(shared-current)*Math.min(1,fade*2);
+            const x=(k,n)=>12+(w-24)*k/Math.max(1,n-1);
+            const y=b=>mid-b*(mid-14)/range;
+            c.save();
+            c.beginPath();
+            for(let k=1;k<4;k++){c.moveTo(w*k/4,4);c.lineTo(w*k/4,h-4);}
+            c.strokeStyle='#dae9ed';c.lineWidth=2;c.stroke();
+            c.beginPath();c.moveTo(0,mid);c.lineTo(w,mid);
+            c.strokeStyle='#b3cdd3';c.stroke();
+            function trace(series){
+                c.beginPath();
+                for(let k=0;k<series.length;k++)c.lineTo(x(k,series.length),y(series[k]));
+            }
+            c.lineJoin=c.lineCap='round';
+            if(prior && fade>.5){
+                c.globalAlpha=2*fade-1;
+                c.setLineDash([9,10]);c.strokeStyle='#86a1af';c.lineWidth=3;
+                trace(prior);c.stroke();c.setLineDash([]);c.globalAlpha=1;
+            }
+            const fill=c.createLinearGradient(0,0,0,h);
+            fill.addColorStop(0,'#0bb7a74a');fill.addColorStop(.5,'#0bb7a707');fill.addColorStop(1,'#0bb7a74a');
+            trace(v);c.strokeStyle='#00877e';c.lineWidth=5;c.stroke();
+            c.lineTo(w-12,mid);c.lineTo(12,mid);c.closePath();c.fillStyle=fill;c.fill();
+            const px=x(i,v.length),py=y(value);
+            if(hover!==null){
+                c.strokeStyle='#438a93';c.lineWidth=2;c.beginPath();c.moveTo(px,0);c.lineTo(px,h);c.stroke();
+                c.textAlign=px>w/2?'right':'left';c.font='600 32px system-ui';
+                const at=px+(px>w/2?-14:14),time=data.timeAt(i).toFixed(1)+' s';
+                c.strokeStyle='#f5fbfd';c.lineWidth=8;c.strokeText(time,at,34);
+                c.fillStyle='#235360';c.fillText(time,at,34);
+            }
+            c.beginPath();c.arc(px,py,10,0,2*Math.PI);
+            c.fillStyle='#e7962c';c.fill();c.strokeStyle='#fff';c.lineWidth=4;c.stroke();
+            c.restore();
+        }
+        function tick(now,dragging){
+            if(!request && !job && !reference)return;
+            let dirty=false;
+            if(reference && dragging)fadeAt=now+1400;
+            const fade=Math.max(0,1-(now-fadeAt)/320);
+            if(reference && fade<1){dirty=true;if(!fade)reference=null;}
+            try{
+                if(request && (now>=quickAt || now>=refineAt)){
+                    const {plan,line,entry}=request;
+                    const quick=now<refineAt;
+                    job=global.MagTwinMarine.response(T,plan,entry,quick?240:12000,line);
+                    if(!quick)request=null;
+                    quickAt=now+50;
+                }
+                if(job){
+                    const until=performance.now()+2;
+                    for(let i=0;i<4;i++){
+                        const step=job.next();
+                        if(step.done){
+                            data=step.value;job=null;dirty=true;
+                            if(hover!==null)redraw();
+                            if(!data?.approximate)request=null;
+                            break;
+                        }
+                        if(performance.now()>=until)break;
+                    }
+                }
+                if(dirty)paint(Math.min(1,fade));
+            }catch(e){
+                clear();
+                console.warn('Simulation waveform:',e.message);
+            }
+        }
+        channels.forEach((button,i)=>button.onclick=()=>{
+            channel=i;
+            channels.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+            paint();
+        });
+        curve.onpointermove=curve.onpointerdown=e=>{
+            if(!data)return;
+            const r=curve.getBoundingClientRect();
+            hover=Math.max(0,Math.min(1,((e.clientX-r.left)*curve.width/r.width-12)/(curve.width-24)));
+            paint();redraw();
+        };
+        curve.onpointercancel=curve.onpointerleave=()=>{
+            if(hover===null)return;
+            hover=null;paint();redraw();
+        };
+        function location(){
+            if(hover===null || !data)return null;
+            return data.pose(data.timeAt(Math.round(hover*(data.values[channel].length-1))));
+        }
+        return {schedule,clear,tick,location};
+    }
+    function editor(T,el,apply,configureTarget){
         const panel=el('simulation'), canvas=el('simChart'), form=el('simForm');
         let draft, tool, scale, cx, cy, vertices=[], drag=null,active=-1;
         const igrf=global.MagTwinField.model();
         const fields=Object.keys(ranges);
         let speedEdited=false,selected=0;
         const current=()=>draft.targets[selected];
+        const wave=wavePreview(T,el,()=>draw(false,false));
         // Keep strokes separate until Done. Cancelling never mutates the simulation.
         let ink=null;
         const inkSpeed=el('inkSpeed'),shuttle=el('inkShuttle');
@@ -148,7 +286,7 @@
             if(ink.undo.length)ink.points=ink.undo.pop();
             draw();
         };
-        inkSpeed.oninput=()=>draw();
+        inkSpeed.oninput=shuttle.onchange=()=>draw();
         function sketch(e,first=false,final=false){
             const {u,v,xy}=pointer(e);
             if(u<0 || u>canvas.width || v<0 || v>canvas.height || xy.some(n=>Math.abs(n)>5000))return;
@@ -176,7 +314,7 @@
             input.onchange=()=>{
                 if(!input.checkValidity())return;
                 draft.wingMounts[key]=Number(input.value);
-                baseline();
+                baseline();draw();
             };
         }
         function aircraft(){
@@ -198,6 +336,7 @@
             if(!draft)return;
             for(const t of draft.targets)global.MagTwinTargets.detachMissing(t.selection);
             targetTitle();
+            if(!panel.hidden)draw();
         });
         function targetTitle(){
             const item=current();
@@ -205,6 +344,7 @@
             const category=item?.selection.motionCategory;
             el('simDraw').hidden=!item || !(global.MagTwinTargets.isSubmersible(kind,category) || global.MagTwinTargets.isSurface(kind,category));
             el('simDraw').textContent=item?.selection.motion==='drawn'?'编辑轨迹':'手绘轨迹';
+            el('simWaveId').textContent=item?label(item.id):'';
             el('simKind').textContent=item?global.MagTwinTargets.catalog[item.selection.kind].title:'—';
             el('simModel').disabled=el('simRemove').disabled=el('sim_target').disabled=!item;
             el('simAdd').disabled=draft.targets.length>=limit;
@@ -227,10 +367,19 @@
             const ll=xy?frame(draft).coordinates({x:xy[0],y:xy[1]}):null;
             for(const key of ['lon','lat'])el('sim_'+key).value=ll?ll[key].toFixed(7):'';
         }
-        function draw(fit=false){
+        function draw(fit=false,refreshWave=true,moved=false){
             let line;
             try{line=route(draft);}
-            catch(e){el('simMessage').textContent=e.message;el('simRun').disabled=true;return;}
+            catch(e){wave.clear();el('simMessage').textContent=e.message;el('simRun').disabled=true;return;}
+            if(refreshWave){
+                let entry=current();
+                if(ink){
+                    const selection={...entry.selection,motion:'drawn',track:ink.points.slice(),
+                        speed:Number(inkSpeed.value),shuttle:shuttle.checked};
+                    entry=global.MagTwinTargets.validSource(selection)?{...entry,selection}:null;
+                }
+                wave.schedule(draft,line,entry,moved);
+            }
             el('simMessage').textContent='';
             const ambient=igrf.field(draft.lat,draft.lon,draft.altitude);
             el('simBackground').textContent='IGRF-14 · '+Math.round(Math.hypot(...ambient))+' nT';
@@ -272,14 +421,27 @@
             c.beginPath();c.strokeStyle='#50e4d0';c.lineWidth=4;c.lineJoin='round';
             for(const p of line)c.lineTo(x(p.x),y(p.y));
             c.stroke();
+            const sample=wave.location();
+            if(sample){
+                const u=x(sample.x),v=y(sample.y);
+                c.beginPath();c.arc(u,v,15,0,2*Math.PI);c.fillStyle='#54ead74d';c.fill();
+                c.beginPath();c.arc(u,v,8,0,2*Math.PI);c.fillStyle='#f6ae45';c.fill();
+                c.strokeStyle='#fff';c.lineWidth=3;c.stroke();
+            }
             vertices=[];
             function pin(kind,coords,label,color,index=-1){
                 const u=x(coords[0]),v=y(coords[1]);
                 vertices.push({kind,index,u,v});
-                c.fillStyle=color;c.beginPath();c.arc(u,v,kind==='point'?7:10,0,Math.PI*2);c.fill();
-                c.lineWidth=3;c.strokeStyle='#092837';c.stroke();
-                if(tool===kind && (kind==='start'||active===index)){
-                    c.strokeStyle=color;c.beginPath();c.arc(u,v,16,0,Math.PI*2);c.stroke();
+                c.fillStyle=color;
+                const chosen=tool===kind && (kind==='start'||active===index);
+                if(kind==='target'){
+                    global.MagTwinTargets.sourceMarker(c,u,v,color,11,chosen);
+                }else{
+                    c.beginPath();c.arc(u,v,kind==='point'?7:10,0,Math.PI*2);c.fill();
+                    c.lineWidth=3;c.strokeStyle='#092837';c.stroke();
+                    if(chosen){
+                        c.strokeStyle=color;c.beginPath();c.arc(u,v,16,0,Math.PI*2);c.stroke();
+                    }
                 }
                 c.lineWidth=5;c.strokeStyle='#0b3548';
                 const left=kind==='start'||u>w-75;
@@ -324,7 +486,7 @@
                 c.stroke();
             }
             draft.targets.forEach((item,i)=>pin('target',item.xy,label(item.id),
-                global.MagTwinTargets.isSurface(item.selection.kind,item.selection.motionCategory)?'#e4eef6':'#ffca67',i));
+                global.MagTwinTargets.sourceColor(item.selection),i));
         }
         function select(kind,index=-1){
             if(kind==='target'){
@@ -376,7 +538,7 @@
                 }
                 t.xy=xy;
             }
-            coordinates();draw();return true;
+            coordinates();draw(false,true,tool==='target');return true;
         }
         function pointer(e){
             const r=canvas.getBoundingClientRect();
@@ -400,7 +562,8 @@
                 if(tool==='point')active=-1;
                 if(!place(xy))return;
             }
-            drag=e.pointerId;canvas.setPointerCapture(drag);draw();
+            drag=e.pointerId;canvas.setPointerCapture(drag);
+            if(pin)draw();
         };
         canvas.onpointermove=e=>{
             if(drag!==e.pointerId)return;
@@ -412,7 +575,7 @@
             if(ink)sketch(e,false,true);
             drag=null;
         };
-        canvas.onlostpointercapture=()=>drag=null;
+        canvas.onpointercancel=canvas.onlostpointercapture=()=>drag=null;
         for(const name of modes)el('sim_'+name).onclick=()=>{draft.mode=name;sync();};
         for(const [id,type] of Object.entries(planes))el('sim_'+id).onclick=()=>{
             if(draft.airframe===type)return;
@@ -483,15 +646,15 @@
                 draw(true);
             }else{
                 const lon=el('sim_lon').value,lat=el('sim_lat').value;
-                if(lon!=='' && lat!=='' && place(frame(draft).local(+lon,+lat)))draw(true);
+                if(lon!=='' && lat!=='' && place(frame(draft).local(+lon,+lat)))draw(true,false);
             }
         };
         el('simUndo').onclick=()=>{draft.points.pop();sync(false);};
-        el('simFit').onclick=()=>draw(true);
-        el('simPlus').onclick=()=>{scale=Math.min(80,scale*1.35);draw();};
-        el('simMinus').onclick=()=>{scale=Math.max(.06,scale/1.35);draw();};
+        el('simFit').onclick=()=>draw(true,false);
+        el('simPlus').onclick=()=>{scale=Math.min(80,scale*1.35);draw(false,false);};
+        el('simMinus').onclick=()=>{scale=Math.max(.06,scale/1.35);draw(false,false);};
         el('simReset').onclick=()=>{draft=defaults();speedEdited=false;sync();};
-        const close=()=>{panel.hidden=true;editTrack(false);};
+        const close=()=>{wave.clear();panel.hidden=true;editTrack(false);};
         el('simCancel').onclick=close;
         form.onsubmit=e=>{
             e.preventDefault();
@@ -512,7 +675,7 @@
             el('simMounts').open=false;
             panel.hidden=false;sync();
             el('simGrid').scrollTop=0;
-        },close};
+        },close,tick:now=>wave.tick(now,drag!==null)};
     }
     global.MagTwinPlan=Object.freeze({defaults,load,route,arcPosition,frame,editor,label});
 })(window);

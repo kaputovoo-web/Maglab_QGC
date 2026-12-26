@@ -7,189 +7,143 @@
  *
  ****************************************************************************/
 
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGC as Backend
 import QGroundControl
-import QGroundControl.FactControls
 import QGroundControl.Controls
+import QGroundControl.FactControls
 
-Rectangle {
-    id:             settingsRoot
-    color:          qgcPal.window
-    anchors.fill:   parent
-    anchors.margins: ScreenTools.defaultFontPixelWidth
-
+ColumnLayout {
+    id: root
+    spacing: 14
     Backend.LLMSettings { id: settings }
-    QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
-    readonly property var _llmSettings: settings
-    readonly property bool _narrow: width < ScreenTools.defaultFontPixelWidth * 65
-    property real   _labelWidth:    _narrow ? 0 : ScreenTools.defaultFontPixelWidth * 18
-    property real   _margins:       ScreenTools.defaultFontPixelWidth
+    component Input: FactTextField {
+        id: input
+        Layout.fillWidth: true
+        Layout.minimumWidth: 60
+        Layout.preferredWidth: 240
+        implicitHeight: ScreenTools.isMobile ? 40 : 34
+        font.pointSize: Math.max(11, ScreenTools.defaultFontPointSize)
+        showUnits: false
+        Component.onCompleted: cursorPosition = 0
+        onUpdated: cursorPosition = 0
+        ToolTip.visible: hovered && !activeFocus && echoMode === TextInput.Normal
+                         && contentWidth > width - leftPadding - rightPadding
+        ToolTip.text: echoMode === TextInput.Normal ? text : ""
+        ToolTip.delay: 500
+        color: "#18344D"
+        background: Rectangle {
+            radius: 6
+            color: "#F7FAFC"
+            border.color: input.validationError ? "#C83D50" : input.activeFocus ? "#087B7B" : "#DCE5ED"
+        }
+    }
 
-    Flickable {
-        anchors.fill:   parent
-        clip:           true
-        contentHeight:  column.height + (_margins * 2)
-        boundsBehavior: Flickable.StopAtBounds
+    component ServiceFields: ColumnLayout {
+        id: service
+        required property string title
+        required property Backend.Fact endpoint
+        required property Backend.Fact modelName
+        required property Backend.Fact apiKey
+        Layout.fillWidth: true
+        spacing: 12
 
-        ColumnLayout {
-            id:         column
-            spacing:    ScreenTools.defaultFontPixelHeight * 0.8
-            width:      settingsRoot.width
-
-            // ---- LLM API Section -------------------------------------------
-            QGCLabel {
-                text:           qsTr("航线模型")
-                font.pointSize: ScreenTools.largeFontPointSize
+        MagUi.Heading { text: service.title }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            columnSpacing: 14
+            rowSpacing: 10
+            MagUi.Caption { text: qsTr("接口地址") }
+            Input { fact: service.endpoint }
+            MagUi.Caption { text: qsTr("模型") }
+            Input { fact: service.modelName }
+            MagUi.Caption { text: qsTr("密钥") }
+            Input {
+                fact: service.apiKey
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhHiddenText | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
             }
-            Rectangle {
-                Layout.fillWidth:   true
-                implicitHeight:     llmApiGrid.implicitHeight + (settingsRoot._margins * 2)
-                color:              qgcPal.windowShade
-                radius:             10
+        }
+    }
 
-                GridLayout {
-                    id:             llmApiGrid
-                    width:          parent.width - _margins * 2
-                    anchors.left:   parent.left
-                    anchors.top:    parent.top
-                    anchors.margins: _margins
-                    columns:        settingsRoot._narrow ? 1 : 2
-                    columnSpacing:  _margins
-                    rowSpacing:     ScreenTools.defaultFontPixelHeight
+    GridLayout {
+        Layout.fillWidth: true
+        columns: root.width >= 828 ? 2 : 1
+        columnSpacing: 14
+        rowSpacing: 14
+        MagUi.Card {
+            Layout.preferredWidth: 520
+            ServiceFields {
+                title: qsTr("航线模型")
+                endpoint: settings.apiEndpoint
+                modelName: settings.modelName
+                apiKey: settings.apiKey
+            }
+        }
+        MagUi.Card {
+            Layout.preferredWidth: 520
+            ServiceFields {
+                title: qsTr("语音转写")
+                endpoint: settings.sttEndpoint
+                modelName: settings.sttModel
+                apiKey: settings.sttApiKey
+            }
+        }
+    }
 
-                    QGCLabel {
-                        text:               qsTr("接口地址")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.apiEndpoint
-                    }
-                    QGCLabel {
-                        text:               qsTr("模型")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.modelName
-                    }
-                    QGCLabel {
-                        text:               qsTr("密钥")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.apiKey
-                        echoMode:           TextInput.Password
-                    }
-                    QGCLabel {
-                        text:               qsTr("默认速度")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.defaultFlightSpeed
-                    }
-                    QGCLabel {
-                        text:               qsTr("高度参考")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactComboBox {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.defaultAltitudeMode
-                    }
+    MagUi.Card {
+        MagUi.Heading { text: qsTr("规划参数") }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.width >= 640 ? 4 : 2
+            columnSpacing: 14
+            rowSpacing: 10
+            MagUi.Caption { text: qsTr("速度 (m/s)") }
+            Input { fact: settings.defaultFlightSpeed }
+            MagUi.Caption { text: qsTr("高度参考") }
+            MagUi.Choice {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 240
+                model: [qsTr("相对起飞点"), qsTr("海拔高度")]
+                currentIndex: settings.defaultAltitudeMode.rawValue
+                onActivated: index => settings.defaultAltitudeMode.rawValue = index
+            }
+        }
+        MagUi.Caption { text: qsTr("规划提示词") }
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 150
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            background: Rectangle {
+                radius: 6
+                color: "#F7FAFC"
+                border.color: prompt.activeFocus ? "#087B7B" : "#DCE5ED"
+            }
+            TextArea {
+                id: prompt
+                padding: 10
+                rightPadding: 20
+                color: "#18344D"
+                selectionColor: "#087B7B"
+                font.pixelSize: 14
+                background: null
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                selectByMouse: true
+                text: settings.systemPrompt.valueString
+                onEditingFinished: {
+                    if (text !== settings.systemPrompt.valueString)
+                        settings.systemPrompt.value = text
                 }
             }
-
-            // ---- STT Section -----------------------------------------------
-            QGCLabel {
-                text:           qsTr("语音转写")
-                font.pointSize: ScreenTools.largeFontPointSize
-            }
-            Rectangle {
-                Layout.fillWidth:   true
-                implicitHeight:     sttGrid.implicitHeight + (settingsRoot._margins * 2)
-                color:              qgcPal.windowShade
-                radius:             10
-
-                GridLayout {
-                    id:             sttGrid
-                    width:          parent.width - _margins * 2
-                    anchors.left:   parent.left
-                    anchors.top:    parent.top
-                    anchors.margins: _margins
-                    columns:        settingsRoot._narrow ? 1 : 2
-                    columnSpacing:  _margins
-                    rowSpacing:     ScreenTools.defaultFontPixelHeight
-
-                    QGCLabel {
-                        text:               qsTr("接口地址")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.sttEndpoint
-                    }
-                    QGCLabel {
-                        text:               qsTr("模型")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.sttModel
-                    }
-                    QGCLabel {
-                        text:               qsTr("密钥")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        fact:               _llmSettings.sttApiKey
-                        echoMode:           TextInput.Password
-                    }
-                }
-            }
-
-            // ---- System Prompt Section -------------------------------------
-            QGCLabel {
-                text:           qsTr("规划规则")
-                font.pointSize: ScreenTools.largeFontPointSize
-            }
-            Rectangle {
-                Layout.fillWidth:   true
-                implicitHeight:     promptGrid.implicitHeight + (settingsRoot._margins * 2)
-                color:              qgcPal.windowShade
-                radius:             10
-
-                GridLayout {
-                    id:             promptGrid
-                    width:          parent.width - _margins * 2
-                    anchors.left:   parent.left
-                    anchors.top:    parent.top
-                    anchors.margins: _margins
-                    columns:        settingsRoot._narrow ? 1 : 2
-                    columnSpacing:  _margins
-                    rowSpacing:     ScreenTools.defaultFontPixelHeight
-
-                    QGCLabel {
-                        text:               qsTr("提示词")
-                        Layout.minimumWidth: _labelWidth
-                    }
-                    FactTextField {
-                        Layout.fillWidth:   true
-                        Layout.minimumHeight: ScreenTools.defaultFontPixelHeight * 6
-                        fact:               _llmSettings.systemPrompt
-                    }
-                }
-            }
-
-            // Spacer at bottom
-            Item { Layout.fillHeight: true }
         }
     }
 }

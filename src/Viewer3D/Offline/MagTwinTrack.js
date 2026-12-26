@@ -99,7 +99,7 @@
     function create(status,send=post){
         let epoch=0,config='',latest=null,probe,scene,igrf,item,anchor,stopped=false;
         const trail=[],pending=new Map();
-        let quietUntil=0,transition=null,covariance=null,reference=[];
+        let quietUntil=0,predictionMs=null,transition=null,covariance=null,reference=[];
         const detector=global.MagTwinSignal.detector(peak,sensor);
         function sensor(p){
             const q=p.probes?.[probe==='a'?0:1]??p;
@@ -121,7 +121,7 @@
             trail.length=0;
             pending.clear();
             config='';
-            transition=covariance=null;
+            predictionMs=transition=covariance=null;
             reference=[];
             stopped=false;
             latest=anchor=scene=item=null;
@@ -130,7 +130,11 @@
             if(!config || packet.epoch!==epoch || !packet.points?.length)return;
             if(trail.length && packet.points.at(-1).id<trail.at(-1).id)return;
             covariance=packet.covariance;
-            if(item)transition={x:item.x,y:item.y,start:performance.now()};
+            if(item && Number.isFinite(item.key.ms)){
+                const prior=trail.at(-1);
+                transition={x:item.x,y:item.y,ms:item.key.ms,start:performance.now(),
+                    vx:trail.length>1?prior.vx:0,vy:trail.length>1?prior.vy:0};
+            }
             for(const point of packet.points){
                 const index=trail.findIndex(p=>p.id===point.id);
                 if(index>=0)trail[index]=point;
@@ -202,21 +206,27 @@
             const pin=demo && o.trackCompare && (state.comparePin||demo.target);
             const entry=pin?.userData?.entry;
             reference=entry?global.MagTwinField.referenceTrail(entry,latest.ms/1000):[];
+            // The survey clock also stops on pause. Never advance by solver or wall time.
+            const paused=state.stale || stopped || !Number.isFinite(p.x) || !Number.isFinite(p.y)
+                || !Number.isFinite(latest.ms);
+            if(!paused)predictionMs=latest.ms;
             if(!item){report(pending.size?'检测':'待检');return null;}
             const last=trail.at(-1),prior=trail.at(-2);
-            const age=Math.max(0,(latest.ms-last.ms)/1000);
-            const horizon=prior?Math.min(15,(last.ms-prior.ms)/1000):0;
-            const dt=Math.min(age,horizon);
-            const expired=state.stale || stopped || !Number.isFinite(p.x) || age>(prior?horizon:30);
-            report(expired?'暂停':prior?'跟踪':'初估');
+            const age=Math.max(0,((predictionMs??last.ms)-last.ms)/1000);
+            // The old time limit now only changes the badge. A delayed or rejected
+            // pass cannot stop the display or feed predictions back into the fit.
+            const overdue=prior && age>Math.min(15,(last.ms-prior.ms)/1000);
+            const dt=prior?age:0;
+            const expired=paused || (!prior && age>30);
+            report(expired?'暂停':overdue?'预测':prior?'跟踪':'初估');
             item.x=last.x+last.vx*dt;
             item.y=last.y+last.vy*dt;
             item.key.ms=last.ms+dt*1000;
             item.ellipse=o.trackEllipse?uncertainty(covariance,dt):null;
             item.comparison=null;
             if(entry){
-                // Evaluate at the estimate's timestamp, including a capped or
-                // frozen prediction. Display easing must never affect the error.
+                // Evaluate at the estimate's timestamp, including a paused
+                // prediction. Display easing must never affect the error.
                 const truth=global.MagTwinField.referenceMotion(entry,item.key.ms/1000);
                 item.comparison={truth,
                     position:Math.hypot(item.x-truth.x,item.y-truth.y),
@@ -225,8 +235,11 @@
             if(transition){
                 const t=Math.min(1,(now-transition.start)/320);
                 const blend=t*t*(3-2*t);
-                item.x=transition.x+(item.x-transition.x)*blend;
-                item.y=transition.y+(item.y-transition.y)*blend;
+                // Blend two moving positions evaluated at the same sample time.
+                const elapsed=Math.max(0,(item.key.ms-transition.ms)/1000);
+                const oldX=transition.x+transition.vx*elapsed,oldY=transition.y+transition.vy*elapsed;
+                item.x=oldX+(item.x-oldX)*blend;
+                item.y=oldY+(item.y-oldY)*blend;
                 if(t===1)transition=null;
             }
             // The initial single pass is position-only in the UI. Use the same

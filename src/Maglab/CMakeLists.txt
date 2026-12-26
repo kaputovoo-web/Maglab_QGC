@@ -242,6 +242,7 @@ qt_add_resources(${CMAKE_PROJECT_NAME} maglab_creator_images
 set_source_files_properties(Survey/SimpleTest/MediaCapturePage.qml PROPERTIES QT_RESOURCE_ALIAS MediaCapturePage.qml)
 set_source_files_properties(ExecutionObserver.qml PROPERTIES QT_RESOURCE_ALIAS ExecutionObserver.qml)
 set_source_files_properties(DiagnosticPage.qml PROPERTIES QT_RESOURCE_ALIAS DiagnosticPage.qml)
+set_source_files_properties(Survey/SimpleTest/MapSurveyRegion.qml PROPERTIES QT_RESOURCE_ALIAS MapSurveyRegion.qml)
 set_source_files_properties(Survey/SimpleTest/CollectionPage.qml PROPERTIES QT_RESOURCE_ALIAS CollectionPage.qml)
 set_source_files_properties(Survey/SimpleTest/MagMapGalleryPage.qml PROPERTIES QT_RESOURCE_ALIAS MagMapGalleryPage.qml)
 set_source_files_properties(MagLabPanel.qml PROPERTIES QT_RESOURCE_ALIAS MagLabPanel.qml)
@@ -258,7 +259,7 @@ set_source_files_properties(Images/maglab_splash.png PROPERTIES QT_RESOURCE_ALIA
 set_source_files_properties(StartupBrandOverlay.qml PROPERTIES QT_RESOURCE_ALIAS StartupBrandOverlay.qml)
 qt_add_resources(${CMAKE_PROJECT_NAME} maglab_collection_page
     PREFIX "/maglab"
-    FILES Survey/SimpleTest/CollectionPage.qml Survey/SimpleTest/MediaCapturePage.qml
+    FILES Survey/SimpleTest/CollectionPage.qml Survey/SimpleTest/MapSurveyRegion.qml Survey/SimpleTest/MediaCapturePage.qml
           Survey/SimpleTest/MagMapGalleryPage.qml MagLabPanel.qml MagUi.qml MagSurveyNamePopup.qml MagTrashPopup.qml MagRecycleBin.qml MagStoragePreview.qml
           MagFileBrowser.qml MagFilePicker.qml MagPlot.qml FigureSaveButton.qml StartupBrandOverlay.qml
           Images/Adjust.svg

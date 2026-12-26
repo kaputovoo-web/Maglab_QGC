@@ -6,6 +6,7 @@
 #include <QtGui/QCursor>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <algorithm>
 #include <cmath>
 
@@ -132,7 +133,7 @@ void drawCurve(QPainter& p, QSizeF size, const QVariantMap& plot, double rate, b
     const auto y = [&](double value) { return r.bottom() - (value - lo) * r.height() / (hi - lo); };
     const double stroke = std::max(1.25, fs * .083);
     const double tick = fs * .39;
-    if (turns && comparison) {
+    if (turns) {
         const auto spans = plot.value("turns").toList();
         for (const auto& span : spans) {
             const auto ends = span.toPointF();
@@ -224,12 +225,25 @@ void drawCurve(QPainter& p, QSizeF size, const QVariantMap& plot, double rate, b
     titles(p, r, fs, fs * .72, clock ? "Time (HHMMSS)" : "Time (s)", channel);
 }
 
-void drawMap(QPainter& p, const QRectF& r, int fs, const QVariantMap& plot)
+void drawMap(QPainter& p, const QRectF& r, int fs, const QVariantMap& plot, bool showTrajectory)
 {
     if (r.width() < 32)
         return;
     const auto raster = plot.value("raster").value<QImage>();
     p.drawImage(r, raster);
+    if (showTrajectory) {
+        const auto track = plot.value("trajectory").value<QPainterPath>();
+        if (!track.isEmpty()) {
+            const QTransform toPlot(r.width(), 0, 0, r.height(), r.left(), r.top());
+            const auto line = toPlot.map(track);
+            p.save();
+            p.setClipRect(r);
+            const qreal width = std::max(1.1, fs * .085);
+            p.strokePath(line, QPen(QColor(255, 255, 255, 195), width * 2.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.strokePath(line, QPen(QColor("#13374E"), width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.restore();
+        }
+    }
     const double minLon = plot.value("minLon").toDouble(), maxLon = plot.value("maxLon").toDouble();
     const double minLat = plot.value("minLat").toDouble(), maxLat = plot.value("maxLat").toDouble();
     const double minB = plot.value("minValue").toDouble(), maxB = plot.value("maxValue").toDouble();
@@ -315,7 +329,7 @@ void MagFigure::draw(QPainter& p, QSizeF size) const
         return;
     p.setRenderHint(QPainter::Antialiasing);
     if (isMap())
-        drawMap(p, mapRect(size), mapTickSize(size), _plot);
+        drawMap(p, mapRect(size), mapTickSize(size), _plot, _showTrajectory);
     else
         drawCurve(p, size, _plot, qMax(1., _plot.value("rate", _sampleRate).toDouble()), _clockLabels, _showTurns,
                   _centered);

@@ -115,3 +115,72 @@ console.log('PASS: deterministic turns, constant speed, depth limits, synchroniz
     run.dispose();
     console.log('PASS: drawn tracks, offsets, endpoint, shuttle, depth, validation and field linkage');
 }
+
+// The setup panel previews a single source even in a multi-target survey.
+{
+    const plan={...MagTwinPlan.defaults(),lat:35.765556,lon:119.951111,airframe:'Q3000',
+        length:120,spacing:8,rows:7,bearing:90,altitude:10,speed:6};
+    const t=plan.targets[0];
+    t.xy=[60,-24];
+    Object.assign(t.selection,{kind:'submarine',speed:.12,yaw:90});
+    const nodes=new Map();
+    let dashed=false,marker=null;
+    function node(){
+        const context=new Proxy({
+            createLinearGradient:()=>({addColorStop(){}}),
+            setLineDash(v){if(v.length)dashed=true;},
+            arc(x,y,r){if(r===8)marker=[x,y];}
+        },{get:(obj,key)=>obj[key]??(()=>{})});
+        return {width:800,height:570,getContext:()=>context,appendChild(){},setAttribute(){},setPointerCapture(){},
+            getBoundingClientRect:()=>({left:0,top:0,width:800,height:570})};
+    }
+    const clock=global.performance;
+    let now=1000;
+    global.performance={now:()=>now};
+    global.document={createElement:node};
+    function el(id){
+        if(!nodes.has(id))nodes.set(id,node());
+        return nodes.get(id);
+    }
+    const editor=MagTwinPlan.editor(T,el,()=>true,()=>{});
+    const chart=el('simChart'),curve=el('simWaveCurve'),out=el('simWaveValue');
+    function settle(){
+        for(let i=0;i<32;i++)editor.tick(now+=16);
+    }
+    const peak=v=>v.reduce((a,b)=>Math.abs(a)>Math.abs(b)?a:b);
+    editor.open(plan);settle();
+    const before=preview(plan,t);
+    assert.equal(before.values[0].length,3052);
+    for(const [channel,id] of ['simWaveA','simWaveB','simWaveD'].entries()){
+        el(id).onclick();
+        assert.equal(Number.parseFloat(out.textContent),+peak(before.values[channel]).toFixed(2));
+    }
+    el('simWaveB').onclick();
+    const initial=out.textContent;
+    const down={pointerId:1,button:0,clientX:400,clientY:285};
+    chart.onpointerdown(down);
+    const scale=650/128;
+    chart.onpointermove({...down,clientX:400+34*scale,clientY:285+16*scale});
+    editor.tick(now+=40);
+    assert.match(out.textContent,/^≈/);
+    chart.onpointerup(down);settle();
+    t.xy=[94,-40];
+    const after=preview(plan,t);
+    assert(dashed && out.textContent!==initial);
+    assert.equal(Number.parseFloat(out.textContent),+peak(after.values[1]).toFixed(2));
+    dashed=false;
+    editor.tick(now+=1900);
+    assert(!dashed);
+    curve.onpointermove({clientX:400});
+    const sample=MagTwinMarine.sampler(T,plan,MagTwinPlan.route(plan)).read(1526);
+    assert.equal(Number.parseFloat(out.textContent),+sample.bResidual.toFixed(2));
+    assert(Math.abs(marker[0]-(400+(sample.lon-60)*scale))<1e-6);
+    assert(Math.abs(marker[1]-(285-(sample.lat+24)*scale))<1e-6);
+    marker=null;curve.onpointerleave();
+    assert.equal(marker,null);
+    editor.close();settle();
+    assert(el('simWave').hidden && !out.textContent);
+    global.performance=clock;
+    delete global.document;
+    console.log('PASS: target drag comparison, channel peaks, preview refinement, linked cursor and cleanup');
+}
